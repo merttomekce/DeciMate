@@ -4,3 +4,4 @@
 
 - **Creation**. Established the proposal-backed [DeciMate OKF bundle](index.md), including scope, roadmap, workstreams, technical concepts, and demo checks.
 - **Update**. Added the shared design workflow and pinned Hallmark and Impeccable for the team.
+- **Update**. Added the local React and FastAPI scaffold and its API health check.

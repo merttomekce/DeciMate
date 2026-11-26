@@ -6,7 +6,38 @@ The first demonstration targets 6–10 candidates and Turkey-focused offers. A T
 
 ## Project status
 
-The repository contains the project kickoff and the shared knowledge base. Implementation begins with the first milestone in the roadmap. [Current status](knowledge/current.md)
+The repository contains the project kickoff, the shared knowledge base, and a runnable React and FastAPI scaffold. The web page reports whether it can reach the API. [Current status](knowledge/current.md)
+
+## Run locally
+
+Use Node.js 22.12 or newer, npm, and uv. The backend uses Python 3.13. Run the following commands in separate terminals from the repository root.
+
+**Backend**
+
+```sh
+cd backend
+uv sync --locked
+uv run --locked uvicorn decimate_api.main:app --host 127.0.0.1 --port 8000 --reload
+```
+
+**Frontend**
+
+```sh
+cd frontend
+npm ci
+npm run dev
+```
+
+Open [the frontend](http://127.0.0.1:5173/). It should show **API connected**. Vite forwards `/api` requests to FastAPI on port 8000 during local development. The [health response](http://127.0.0.1:8000/api/health) and [API documentation](http://127.0.0.1:8000/docs) are also available directly.
+
+## Verify changes
+
+Run these checks from the repository root.
+
+```sh
+uv --directory backend run --locked python -m unittest discover -s tests
+npm --prefix frontend run build
+```
 
 ## Start here
 

@@ -1,0 +1,12 @@
+[project]
+name = "decimate-api"
+version = "0.1.0"
+description = "DeciMate backend API"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "fastapi>=0.115,<1",
+    "uvicorn>=0.34,<1",
+]
+
+[dependency-groups]
+dev = ["httpx2>=2,<3"]

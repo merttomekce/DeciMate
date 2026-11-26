@@ -17,5 +17,6 @@ The repository contains the project kickoff and the shared knowledge base. Imple
 | Work for four contributors | [Roadmap](knowledge/roadmap.md) · [Team workstreams](knowledge/team.md) |
 | Demo checks and unresolved choices | [Acceptance](knowledge/acceptance.md) · [Open questions](knowledge/questions.md) |
 | Contributing | [Team workflow](CONTRIBUTING.md) · [Agent instructions](AGENTS.md) |
+| Interface design | [Shared design guidance](DESIGN.md) · [Team skills](CONTRIBUTING.md#design-work) |
 
 Project knowledge lives in Markdown and YAML using [Open Knowledge Format v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md). Open `knowledge/index.md` on GitHub or in a Markdown editor.

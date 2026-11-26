@@ -10,7 +10,7 @@ status: stable
 
 - DeciMate will start from the product research workflow in the [proposal](references/proposal.md).
 - The kickoff follows the TMS documentation layout and uses a shared [OKF v0.3 bundle](index.md). See [D-001](decisions/001-shared-knowledge.md).
-- The repository contains kickoff documentation. No application behavior or measured prototype results are recorded.
+- The repository contains kickoff documentation and shared Codex design skills for the landing page and application. No application behavior or measured prototype results are recorded.
 
 ## Proposed direction
 

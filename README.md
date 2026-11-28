@@ -6,7 +6,7 @@ The first demonstration targets 6–10 candidates and Turkey-focused offers. A T
 
 ## Project status
 
-The repository contains the project kickoff, the shared knowledge base, and a runnable React and FastAPI scaffold. The web page reports whether it can reach the API. [Current status](knowledge/current.md)
+The repository includes a runnable v0.1 workspace with a buying brief, demo catalog, decision map, and saved research. [Prototype scope](knowledge/playbooks/prototype-v0-1.md)
 
 ## Run locally
 
@@ -28,7 +28,11 @@ npm ci
 npm run dev
 ```
 
-Open [the frontend](http://127.0.0.1:5173/). It should show **API connected**. Vite forwards `/api` requests to FastAPI on port 8000 during local development. The [health response](http://127.0.0.1:8000/api/health) and [API documentation](http://127.0.0.1:8000/docs) are also available directly.
+Open [the frontend](http://127.0.0.1:5173/). Vite forwards `/api` requests to FastAPI on port 8000 during local development. The [health response](http://127.0.0.1:8000/api/health) and [API documentation](http://127.0.0.1:8000/docs) are also available directly.
+
+Enter **I want a TV, at least 50 inches, up to 30,000 TL for movies.** Review the draft, confirm it, and run demo research. Select a candidate to inspect its cause and evidence. Raise the budget to 35,000 TL to reconsider Vista 55 while Compact 43 stays eliminated. Try a manual elimination and undo, choose a final candidate, then reload the page.
+
+Demo research uses synthetic TV and laptop records. It runs without credentials, and all recorded decisions and observations are saved locally in `backend/data/decimate.sqlite3`. Set `DECIMATE_DB_PATH` when starting the API to use a different SQLite file. Other categories can be described in the brief and show an empty demo catalog.
 
 ## Verify changes
 

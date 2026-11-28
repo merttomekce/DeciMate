@@ -1,0 +1,103 @@
+from datetime import UTC, datetime
+from typing import Annotated, Literal
+from uuid import uuid4
+
+from pydantic import BaseModel, Field, StringConstraints, model_validator
+
+Category = Literal["television", "laptop", "monitor", "headphones", "smartphone", "other"]
+CandidateStatus = Literal["active", "pending", "eliminated", "shortlisted"]
+Constraint = Literal["budget", "screen"]
+EvidenceField = Literal["price_try", "screen_inches"]
+EventKind = Literal[
+    "brief_confirmed", "brief_changed", "research_completed", "candidate_evaluated",
+    "user_eliminated", "user_shortlisted", "decision_reversed",
+    "final_selected", "final_cleared",
+]
+ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]
+
+
+def now() -> datetime:
+    return datetime.now(UTC)
+
+
+def new_id() -> str:
+    return uuid4().hex
+
+
+class ResearchRequest(BaseModel):
+    request: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2_000)]
+
+
+class Brief(BaseModel):
+    category: Category = "other"
+    budget_try: int | None = Field(default=None, gt=0, le=100_000_000)
+    min_screen_inches: float | None = Field(default=None, gt=0, le=200)
+    preferences: list[ShortText] = Field(default_factory=list, max_length=12)
+
+
+class Evidence(BaseModel):
+    id: str
+    field: EvidenceField
+    value: int | float | None
+    verification: Literal["verified", "unknown", "conflicting"]
+    source_label: str
+    source_url: str | None = None
+    checked_at: datetime
+    mode: Literal["fixture", "live"]
+
+
+class Candidate(BaseModel):
+    id: str
+    name: str
+    note: str
+    evidence: list[Evidence]
+    status: CandidateStatus = "active"
+    failed_constraints: list[Constraint] = Field(default_factory=list)
+    reason: str = ""
+    can_undo: bool = False
+
+
+class DecisionEvent(BaseModel):
+    id: str = Field(default_factory=new_id)
+    at: datetime = Field(default_factory=now)
+    kind: EventKind
+    reason: str
+    candidate_id: str | None = None
+    previous_status: CandidateStatus | None = None
+    status: CandidateStatus | None = None
+    evidence_ids: list[str] = Field(default_factory=list)
+    reverses: str | None = None
+    brief: Brief | None = None
+
+
+class Research(BaseModel):
+    id: str = Field(default_factory=new_id)
+    request: str
+    brief: Brief
+    follow_up: str | None = None
+    confirmed: bool = False
+    researched: bool = False
+    candidates: list[Candidate] = Field(default_factory=list)
+    history: list[DecisionEvent] = Field(default_factory=list)
+    selection: str | None = None
+
+
+class ResearchSummary(BaseModel):
+    id: str
+    request: str
+    category: Category
+
+
+class DecisionRequest(BaseModel):
+    action: Literal["eliminate", "shortlist", "undo"]
+    reason: ShortText | None = None
+
+    @model_validator(mode="after")
+    def require_reason(self) -> "DecisionRequest":
+        if self.action == "eliminate" and self.reason is None:
+            raise ValueError("Give a reason for eliminating a candidate.")
+        return self
+
+
+class SelectionRequest(BaseModel):
+    candidate_id: str | None

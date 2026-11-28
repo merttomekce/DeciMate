@@ -6,6 +6,7 @@ description: Shared project context for planning, implementing, and verifying De
 # Start here
 
 - [Current state](current.md) - Established direction, repository status, and the next milestone.
+- [Prototype v0.1](playbooks/prototype-v0-1.md) - Compact scope, contracts, verification, and continuation point.
 - [Scope](scope.md) - Proposal requirements and prototype boundaries.
 - [Roadmap](roadmap.md) - Proposed milestones, dependencies, and exit checks.
 - [Team workstreams](team.md) - Four proposed ownership areas and their handoffs.

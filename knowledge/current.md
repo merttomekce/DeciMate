@@ -10,12 +10,12 @@ status: stable
 
 - DeciMate will start from the product research workflow in the [proposal](references/proposal.md).
 - The kickoff follows the TMS documentation layout and uses a shared [OKF v0.3 bundle](index.md). See [D-001](decisions/001-shared-knowledge.md).
-- The repository contains kickoff documentation, shared Codex design skills, and a local React and FastAPI scaffold with an API health check.
+- The local v0.1 workspace connects a confirmed brief, a synthetic TV or laptop catalog, the decision map, and SQLite history. The TV flow passed a browser walkthrough through selective reopening, undo, final choice, and reload.
 
 ## Proposed direction
 
-The [architecture](concepts/architecture.md) records the technologies from the deck. The [roadmap](roadmap.md) starts with a fixture-backed interaction so the team can validate the brief, map, and saved history before adding live research.
+The [architecture](concepts/architecture.md) and [roadmap](roadmap.md) describe the broader product. [Prototype v0.1](playbooks/prototype-v0-1.md) records the smaller delivery scope and verified behavior.
 
 ## Next milestone
 
-Review the proposed [workstreams](team.md), confirm the fixture and interface handoff, and connect the brief, candidate map, and saved decision in the [first milestone](playbooks/first-milestone.md). Track decisions in the [open questions](questions.md).
+Choose the first live adapter and verify its inputs, provenance, and failure behavior with the existing brief and research interfaces. Track provider choices and bounds in [open questions](questions.md).

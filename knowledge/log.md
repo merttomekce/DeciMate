@@ -1,5 +1,9 @@
 # Update log
 
+## 2026-11-28
+
+- **Update**. Established the [v0.1 prototype plan](playbooks/prototype-v0-1.md) and verified the local demo from brief confirmation through saved decision history.
+
 ## 2026-11-26
 
 - **Creation**. Established the proposal-backed [DeciMate OKF bundle](index.md), including scope, roadmap, workstreams, technical concepts, and demo checks.

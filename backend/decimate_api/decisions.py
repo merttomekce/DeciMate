@@ -2,7 +2,7 @@ from datetime import timedelta
 
 from .research_models import (
     Brief, Candidate, CandidateStatus, Constraint, DecisionEvent, DecisionRequest,
-    Evidence, Research, now,
+    Evidence, EvidenceField, ManualCandidateRequest, Research, new_id, now,
 )
 
 PRICE_MAX_AGE = timedelta(days=1)
@@ -85,7 +85,7 @@ def _record_evaluation(research: Research, candidate: Candidate) -> None:
 
 
 def confirm_brief(research: Research, brief: Brief) -> None:
-    if research.researched and brief.category != research.brief.category:
+    if (research.researched or research.candidates) and brief.category != research.brief.category:
         raise ValueError("Start a new research session to change the product category.")
     if research.confirmed and research.brief == brief:
         return
@@ -110,7 +110,7 @@ def confirm_brief(research: Research, brief: Brief) -> None:
 
 
 def complete_research(research: Research, candidates: list[Candidate]) -> None:
-    research.candidates = candidates
+    research.candidates.extend(candidates)
     research.researched = True
     research.history.append(DecisionEvent(
         kind="research_completed",
@@ -118,6 +118,45 @@ def complete_research(research: Research, candidates: list[Candidate]) -> None:
     ))
     for candidate in candidates:
         _record_evaluation(research, candidate)
+
+
+def add_candidate(research: Research, payload: ManualCandidateRequest) -> None:
+    if not research.confirmed:
+        raise ValueError("Confirm the brief before adding a candidate.")
+    candidate_id = "manual-" + new_id()
+    checked_at = now()
+    observations: tuple[tuple[EvidenceField, int | float | None], ...] = (
+        ("price_try", payload.price_try),
+        ("screen_inches", payload.screen_inches),
+    )
+    candidate = Candidate(
+        id=candidate_id,
+        name=payload.name,
+        model_code=payload.model_code,
+        note=payload.note or "",
+        evidence=[
+            Evidence(
+                id=f"{candidate_id}-{field}",
+                field=field,
+                value=value,
+                verification=("verified" if payload.source_checked else "unverified")
+                if value is not None else "unknown",
+                source_label="User-supplied source",
+                source_url=str(payload.source_url),
+                checked_at=checked_at,
+                mode="manual",
+            )
+            for field, value in observations
+        ],
+    )
+    research.candidates.append(candidate)
+    research.history.append(DecisionEvent(
+        kind="candidate_added",
+        candidate_id=candidate.id,
+        reason="User added a candidate from a source link.",
+        evidence_ids=_evidence_ids(candidate),
+    ))
+    _record_evaluation(research, candidate)
 
 
 def apply_choice(research: Research, candidate: Candidate, decision: DecisionRequest) -> None:

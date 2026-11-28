@@ -4,11 +4,11 @@ from collections.abc import Callable, Iterator
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 
-from .decisions import apply_choice, complete_research, confirm_brief, select_candidate
+from .decisions import add_candidate, apply_choice, complete_research, confirm_brief, select_candidate
 from .research_adapters import BriefInterpreter, ResearchCatalog
 from .research_models import (
-    Brief, Candidate, DecisionRequest, Evidence, Research, ResearchRequest, ResearchSummary,
-    SelectionRequest,
+    Brief, Candidate, DecisionRequest, Evidence, ManualCandidateRequest, Research, ResearchRequest,
+    ResearchSummary, SelectionRequest,
 )
 from .research_store import ResearchStore
 
@@ -94,6 +94,10 @@ def research_router(
                 if item.id == evidence_id:
                     return item
         raise HTTPException(404, "Evidence not found.")
+
+    @router.post("/{research_id}/candidates", status_code=201)
+    def create_candidate(research_id: str, payload: ManualCandidateRequest) -> Research:
+        return mutate(research_id, lambda state: add_candidate(state, payload))
 
     @router.post("/{research_id}/candidates/{candidate_id}/decision")
     def decide(research_id: str, candidate_id: str, decision: DecisionRequest) -> Research:

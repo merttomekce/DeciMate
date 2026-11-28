@@ -1,6 +1,6 @@
 # DeciMate design foundation
 
-This document records shared design guidance for the landing page and the application. The palette, typography, logo, and reusable component styles are open for the first design review. Record approved choices here and use one set of implementation tokens across both surfaces.
+This document records shared design guidance for the landing page and the application. The workspace uses the visual settings below. Record decisions that also apply to the landing page here.
 
 ## Landing page
 
@@ -15,5 +15,11 @@ This document records shared design guidance for the landing page and the applic
 - Label shortlisted, pending, and eliminated candidates in text. Use color as a secondary cue and keep keyboard focus visible. Explain uncertainty in the candidate's own context.
 - Put source URL, model code, and check time near the findings they support. Keep the decision history and undo action discoverable from the related decision.
 - Preserve access to candidate reasons and sources on narrow screens. Check keyboard navigation and the mobile layout on the first prototype.
+
+## Workspace theme
+
+- Use a warm sage background and white working surfaces. The forest-green sidebar groups saved sessions. The same green family marks current stages and primary actions.
+- Use system sans typography with a prominent task title, concise section labels, and visible native focus. Move the sidebar above the main stage on phones.
+- The decision map keeps a conventional layout and status text. Each stage uses source links or explicit fixture labels to explain where evidence came from.
 
 See the [acceptance scenarios](knowledge/acceptance.md) for the checks on brief confirmation, evidence, decision history, and loading saved research.

@@ -12,6 +12,7 @@ status: stable
 - The kickoff follows the TMS documentation layout and uses a shared [OKF v0.3 bundle](index.md). See [D-001](decisions/001-shared-knowledge.md).
 - The local v0.1 workspace connects a confirmed brief, a synthetic TV or laptop catalog, the decision map, and SQLite history. The TV flow passed a browser walkthrough through selective reopening, undo, final choice, and reload.
 - The original workspace is preserved in `prototypes/barebones/`, with its own frontend and API ports and SQLite file.
+- The main workspace organizes saved research, brief, candidates, comparison, final choice, and history. It accepts manual source links and stores their observations and user verification in SQLite.
 
 ## Proposed direction
 
@@ -19,4 +20,4 @@ The [architecture](concepts/architecture.md) and [roadmap](roadmap.md) describe 
 
 ## Next milestone
 
-Choose the first live adapter and verify its inputs, provenance, and failure behavior with the existing brief and research interfaces. Track provider choices and bounds in [open questions](questions.md).
+Choose the first live adapter and verify its inputs, provenance, and failure behavior with the existing brief and research interfaces. The demo catalog and manual source entry already exercise those boundaries. Track provider choices and bounds in [open questions](questions.md).

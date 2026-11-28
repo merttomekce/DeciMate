@@ -2,14 +2,14 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, Field, StringConstraints, model_validator
+from pydantic import BaseModel, Field, HttpUrl, StringConstraints, model_validator
 
 Category = Literal["television", "laptop", "monitor", "headphones", "smartphone", "other"]
 CandidateStatus = Literal["active", "pending", "eliminated", "shortlisted"]
 Constraint = Literal["budget", "screen"]
 EvidenceField = Literal["price_try", "screen_inches"]
 EventKind = Literal[
-    "brief_confirmed", "brief_changed", "research_completed", "candidate_evaluated",
+    "brief_confirmed", "brief_changed", "research_completed", "candidate_added", "candidate_evaluated",
     "user_eliminated", "user_shortlisted", "decision_reversed",
     "final_selected", "final_cleared",
 ]
@@ -39,17 +39,18 @@ class Evidence(BaseModel):
     id: str
     field: EvidenceField
     value: int | float | None
-    verification: Literal["verified", "unknown", "conflicting"]
+    verification: Literal["verified", "unverified", "unknown", "conflicting"]
     source_label: str
     source_url: str | None = None
     checked_at: datetime
-    mode: Literal["fixture", "live"]
+    mode: Literal["fixture", "manual", "live"]
 
 
 class Candidate(BaseModel):
     id: str
     name: str
     note: str
+    model_code: ShortText | None = None
     evidence: list[Evidence]
     status: CandidateStatus = "active"
     failed_constraints: list[Constraint] = Field(default_factory=list)
@@ -101,3 +102,13 @@ class DecisionRequest(BaseModel):
 
 class SelectionRequest(BaseModel):
     candidate_id: str | None
+
+
+class ManualCandidateRequest(BaseModel):
+    name: ShortText
+    model_code: ShortText | None = None
+    source_url: HttpUrl
+    price_try: int | None = Field(default=None, gt=0, le=100_000_000)
+    screen_inches: float | None = Field(default=None, gt=0, le=200)
+    note: ShortText | None = None
+    source_checked: bool = False

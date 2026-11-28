@@ -92,3 +92,34 @@ class ResearchTest(TestCase):
         self.assertEqual(research["brief"]["budget_try"], 35_000)
         self.confirm(url, research["brief"])
         self.assertEqual(self.run_catalog(url)["candidates"][0]["id"], "travel-14")
+
+    def test_manual_evidence_requires_confirmation_and_preserves_its_source(self) -> None:
+        research = self.create("I need a television under 30,000 TL.")
+        url = f"/api/research/{research['id']}"
+        payload = {
+            "name": "My candidate",
+            "model_code": "MODEL-55",
+            "source_url": "https://example.com/product",
+            "price_try": 32_000,
+            "screen_inches": 55,
+        }
+        self.assertEqual(self.client.post(f"{url}/candidates", json=payload).status_code, 409)
+        self.confirm(url, research["brief"])
+
+        rejected = {**payload, "source_url": "file:///etc/hosts"}
+        self.assertEqual(self.client.post(f"{url}/candidates", json=rejected).status_code, 422)
+
+        unchecked = self.client.post(f"{url}/candidates", json=payload)
+        self.assertEqual(unchecked.status_code, 201, unchecked.text)
+        record = unchecked.json()["candidates"][0]
+        self.assertEqual(record["status"], "pending")
+        self.assertEqual(record["evidence"][0]["verification"], "unverified")
+
+        checked = self.client.post(f"{url}/candidates", json={**payload, "source_checked": True})
+        self.assertEqual(checked.status_code, 201, checked.text)
+        record = checked.json()["candidates"][1]
+        self.assertEqual(record["model_code"], "MODEL-55")
+        self.assertEqual(record["failed_constraints"], ["budget"])
+        self.assertEqual(record["evidence"][0]["mode"], "manual")
+        self.assertEqual(record["evidence"][0]["source_url"], payload["source_url"])
+        self.assertEqual(self.run_catalog(url)["candidates"][1], record)

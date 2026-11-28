@@ -21,17 +21,18 @@ export interface Evidence {
   id: string;
   field: "price_try" | "screen_inches";
   value: number | null;
-  verification: "verified" | "unknown" | "conflicting";
+  verification: "verified" | "unverified" | "unknown" | "conflicting";
   source_label: string;
   source_url: string | null;
   checked_at: string;
-  mode: "fixture" | "live";
+  mode: "fixture" | "manual" | "live";
 }
 
 export interface Candidate {
   id: string;
   name: string;
   note: string;
+  model_code?: string | null;
   evidence: Evidence[];
   status: CandidateStatus;
   failed_constraints: ("budget" | "screen")[];
@@ -53,8 +54,36 @@ export interface Research {
   confirmed: boolean;
   researched: boolean;
   candidates: Candidate[];
-  history: { id: string; at: string; reason: string; candidate_id: string | null }[];
+  history: {
+    id: string;
+    at: string;
+    reason: string;
+    candidate_id: string | null;
+    brief: Brief | null;
+  }[];
   selection: string | null;
+}
+
+export interface ManualCandidate {
+  name: string;
+  model_code: string | null;
+  source_url: string;
+  price_try: number | null;
+  screen_inches: number | null;
+  note: string | null;
+  source_checked: boolean;
+}
+
+export function evidenceValue(item?: Evidence): string {
+  if (!item || item.value === null) return item?.verification === "conflicting" ? "Conflicting" : "Unknown";
+  const value = item.field === "price_try" ? item.value.toLocaleString() + " TL" : item.value + " in";
+  if (item.verification !== "verified") return value + " · " + item.verification;
+  const historical = item.field === "price_try" && Date.now() - new Date(item.checked_at).getTime() > 86_400_000;
+  return value + (historical ? " · historical" : "");
+}
+
+export function categoryLabel(category: Category): string {
+  return categories.find(([key]) => key === category)?.[1] ?? "Other";
 }
 
 const base = "/api/research";
@@ -94,6 +123,8 @@ export const saveDecision = (id: string, candidateId: string, action: "eliminate
   request<Research>("/" + id + "/candidates/" + candidateId + "/decision", json("POST", { action, reason }));
 export const saveSelection = (id: string, candidateId: string | null) =>
   request<Research>("/" + id + "/selection", json("PUT", { candidate_id: candidateId }));
+export const addCandidate = (id: string, candidate: ManualCandidate) =>
+  request<Research>("/" + id + "/candidates", json("POST", candidate));
 export const evidenceLink = (id: string, evidenceId: string) =>
   base + "/" + id + "/evidence/" + encodeURIComponent(evidenceId);
 

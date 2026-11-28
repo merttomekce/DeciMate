@@ -2,57 +2,67 @@ import { useCallback, useEffect, useState } from "react";
 
 import { CandidateDetails } from "./CandidateDetails";
 import { DecisionMap } from "./DecisionMap";
+import { BuyingBriefForm, fieldsFor, ManualCandidateForm, NewResearchForm, type BriefFields } from "./ResearchForms";
+import { CandidateComparison, DecisionSummary, ResearchHistory } from "./ResearchViews";
 import {
-  categories, draftResearch, listResearch, openResearch, runResearch, saveBrief, saveDecision,
-  saveSelection, type Brief, type Category, type Research, type ResearchSummary,
+  addCandidate, categoryLabel, draftResearch, listResearch, openResearch, runResearch, saveBrief,
+  saveDecision, saveSelection, type Research, type ResearchSummary,
 } from "./research";
 import "./styles.css";
 
-type BriefFields = { category: Category; budget: string; screen: string; preferences: string };
+const views = [
+  ["brief", "Brief"],
+  ["candidates", "Candidates"],
+  ["compare", "Compare"],
+  ["decision", "Decision"],
+  ["history", "History"],
+] as const;
+type View = (typeof views)[number][0];
+type UpdateOptions = { opening?: boolean; syncBrief?: boolean; destination?: View };
 
-function fieldsFor(brief: Brief): BriefFields {
-  return {
-    category: brief.category,
-    budget: brief.budget_try?.toString() ?? "",
-    screen: brief.min_screen_inches?.toString() ?? "",
-    preferences: brief.preferences.join("\n"),
-  };
-}
-
-function toBrief(fields: BriefFields): Brief {
-  return {
-    category: fields.category,
-    budget_try: fields.budget === "" ? null : Number(fields.budget),
-    min_screen_inches: fields.screen === "" ? null : Number(fields.screen),
-    preferences: fields.preferences.split("\n").map((item) => item.trim()).filter(Boolean),
-  };
+function setLocation(id: string | null, view?: View) {
+  const url = new URL(window.location.href);
+  if (id) url.searchParams.set("research", id);
+  else url.searchParams.delete("research");
+  if (view && id) url.searchParams.set("view", view);
+  else if (!id) url.searchParams.delete("view");
+  window.history.replaceState(null, "", url);
 }
 
 export function App() {
-  const [request, setRequest] = useState("");
   const [sessions, setSessions] = useState<ResearchSummary[]>([]);
   const [research, setResearch] = useState<Research | null>(null);
   const [fields, setFields] = useState<BriefFields | null>(null);
+  const [view, setView] = useState<View>("brief");
   const [candidateId, setCandidateId] = useState<string | null>(null);
+  const [compareIds, setCompareIds] = useState<string[]>([]);
   const [busy, setBusy] = useState<string | null>("Loading saved research…");
   const [error, setError] = useState("");
   const [progress, setProgress] = useState<string[]>([]);
 
-  const present = useCallback((next: Research, opening = false) => {
+  const present = useCallback((next: Research, options: UpdateOptions = {}) => {
     setResearch(next);
-    setFields(fieldsFor(next.brief));
+    if (options.opening || options.syncBrief) setFields(fieldsFor(next.brief));
     setCandidateId((previous) =>
-      (!opening && next.candidates.some((item) => item.id === previous) ? previous : null)
+      (!options.opening && next.candidates.some((item) => item.id === previous) ? previous : null)
       ?? next.selection ?? next.candidates[0]?.id ?? null,
     );
-    if (opening) setProgress([]);
+    const url = new URL(window.location.href);
+    const bookmarked = url.searchParams.get("research") === next.id ? url.searchParams.get("view") : null;
+    let destination = options.destination;
+    if (options.opening) {
+      setCompareIds([]);
+      setProgress([]);
+      const permitted = views.find(([key]) => key === bookmarked)?.[0];
+      destination ??= permitted && (permitted === "brief" || next.confirmed)
+        ? permitted : next.candidates.length ? "candidates" : "brief";
+    }
+    if (destination) setView(destination);
     setSessions((previous) => [
       { id: next.id, request: next.request, category: next.brief.category },
       ...previous.filter((item) => item.id !== next.id),
     ]);
-    const url = new URL(window.location.href);
-    url.searchParams.set("research", next.id);
-    window.history.replaceState(null, "", url);
+    setLocation(next.id, destination);
   }, []);
 
   useEffect(() => {
@@ -61,7 +71,7 @@ export function App() {
       try {
         setSessions(await listResearch(controller.signal));
         const id = new URLSearchParams(window.location.search).get("research");
-        if (id) present(await openResearch(id, controller.signal), true);
+        if (id) present(await openResearch(id, controller.signal), { opening: true });
       } catch (problem) {
         if (!controller.signal.aborted) {
           setError(problem instanceof Error ? problem.message : "Could not restore research.");
@@ -74,153 +84,158 @@ export function App() {
     return () => controller.abort();
   }, [present]);
 
-  async function perform(label: string, action: () => Promise<Research>, opening = false) {
+  async function perform(label: string, action: () => Promise<Research>, options: UpdateOptions = {}) {
     setBusy(label);
     setError("");
     try {
-      present(await action(), opening);
+      const next = await action();
+      present(next, options);
+      return next;
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : "The request failed.");
+      return null;
     } finally {
       setBusy(null);
     }
   }
 
+  function navigate(destination: View) {
+    setView(destination);
+    setLocation(research?.id ?? null, destination);
+  }
+
+  function startNew() {
+    setResearch(null);
+    setFields(null);
+    setCandidateId(null);
+    setCompareIds([]);
+    setProgress([]);
+    setError("");
+    setView("brief");
+    setLocation(null);
+  }
+
+  function openCandidate(id: string) {
+    setCandidateId(id);
+    navigate("candidates");
+  }
+
   const candidate = research?.candidates.find((item) => item.id === candidateId);
-  const final = research?.candidates.find((item) => item.id === research.selection);
-  const edited = fields && research && JSON.stringify(toBrief(fields)) !== JSON.stringify(research.brief);
 
   return (
-    <main className="workspace">
-      <header className="header">
-        <h1>DeciMate</h1>
-        <label>
-          Saved research
-          <select disabled={!!busy || !sessions.length} value={research?.id ?? ""} onChange={(event) => {
-            const id = event.target.value;
-            if (id) void perform("Opening saved research…", () => openResearch(id), true);
-          }}>
-            <option value="" disabled>Open a session</option>
-            {sessions.map((item) => <option key={item.id} value={item.id}>{item.request.slice(0, 80)}</option>)}
-          </select>
-        </label>
-      </header>
-      <p className="demo-note">Demo data · Synthetic products and prices. Television and laptop catalogs available.</p>
-      <form className="request" onSubmit={(event) => {
-        event.preventDefault();
-        if (request.trim()) void perform("Drafting brief…", () => draftResearch(request), true);
-      }}>
-        <label>
-          What are you looking to buy?
-          <textarea value={request} onChange={(event) => setRequest(event.target.value)} maxLength={2000}
-            placeholder="I want a TV, at least 50 inches, up to 30,000 TL for movies." rows={2} required />
-        </label>
-        <button className="primary" disabled={!!busy || !request.trim()}>Draft brief</button>
-      </form>
-      <div role="status">{busy}</div>
-      {error && <p role="alert" className="error">{error}</p>}
-      {research && fields && (
-        <>
-          <section className="section">
-            <h2>Buying brief</h2>
-            <p className="muted">{research.request}</p>
-            {research.follow_up && <p>{research.follow_up}</p>}
-            <form onSubmit={(event) => {
-              event.preventDefault();
-              void perform("Saving brief…", () => saveBrief(research.id, toBrief(fields)));
-            }}>
-              <fieldset disabled={!!busy}>
-                <div className="fields">
-                  <label>Category
-                    <select value={fields.category} disabled={research.researched} onChange={(event) =>
-                      setFields({ ...fields, category: event.target.value as Category })}>
-                      {categories.map(([key, label]) => <option value={key} key={key}>{label}</option>)}
-                    </select>
-                  </label>
-                  <label>Maximum budget (TL)
-                    <input type="number" min={1} max={100000000} value={fields.budget} onChange={(event) =>
-                      setFields({ ...fields, budget: event.target.value })} />
-                  </label>
-                  <label>Minimum screen size (in)
-                    <input type="number" min={0.1} max={200} step="any" value={fields.screen} onChange={(event) =>
-                      setFields({ ...fields, screen: event.target.value })} />
-                  </label>
+    <div className="app-shell">
+      <aside className="sidebar" aria-label="Saved research">
+        <div className="wordmark"><span className="brand-mark" aria-hidden="true" />DeciMate</div>
+        <button className="new-session" disabled={!!busy} onClick={startNew}>
+          <span aria-hidden="true">+</span> New research
+        </button>
+        <h2>Saved research</h2>
+        {sessions.length ? (
+          <ul className="session-list">
+            {sessions.map((item) => (
+              <li key={item.id}>
+                <button className="session" aria-current={research?.id === item.id ? "true" : undefined}
+                  disabled={!!busy} onClick={() => {
+                    if (research?.id !== item.id) void perform("Opening saved research…", () => openResearch(item.id), { opening: true });
+                  }}>
+                  <span>{item.request}</span><small>{categoryLabel(item.category)}</small>
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : <p className="sidebar-empty">Your research sessions will appear here.</p>}
+      </aside>
+
+      <main className="workspace">
+        <header className="page-heading">
+          <div>
+            <h1>{research ? categoryLabel(research.brief.category) + " research" : "Start product research"}</h1>
+            <p>{research?.request ?? "Describe a purchase, build your brief, and compare the options."}</p>
+          </div>
+          <span className="workspace-label">Local prototype</span>
+        </header>
+        <p className="live-status" role="status">{busy}</p>
+        {error && <p role="alert" className="error">{error}</p>}
+
+        {!research && <NewResearchForm busy={!!busy} onDraft={(message) =>
+          void perform("Drafting brief…", () => draftResearch(message), { opening: true, destination: "brief" })} />}
+
+        {research && fields && (
+          <>
+            <nav className="stage-nav" aria-label="Research stages">
+              {views.map(([key, label]) => (
+                <button key={key} aria-current={view === key ? "page" : undefined}
+                  disabled={(key !== "brief" && !research.confirmed)
+                    || ((key === "compare" || key === "decision") && !research.candidates.length)}
+                  onClick={() => navigate(key)}>{label}</button>
+              ))}
+            </nav>
+
+            {view === "brief" && (
+              <BuyingBriefForm research={research} fields={fields} busy={!!busy} onChange={setFields}
+                onSave={(brief) => void perform("Saving brief…", () => saveBrief(research.id, brief), { syncBrief: true })}
+                onRun={() => {
+                  setProgress([]);
+                  void perform("Running demo research…", () =>
+                    runResearch(research.id, (message) => setProgress((previous) => [...previous, message])),
+                  { destination: "candidates" });
+                }}
+                onCandidates={() => navigate("candidates")}
+                progress={progress}
+              />
+            )}
+
+            {view === "candidates" && (
+              <div className="candidate-workspace">
+                <section className="panel">
+                  <div className="section-head"><h2>Decision map</h2><small>{research.candidates.length} candidates</small></div>
+                  {research.candidates.length ? (
+                    <>
+                      <DecisionMap key={research.id + ":" + research.candidates.length}
+                        research={research} selected={candidateId} onSelect={setCandidateId} />
+                      <ul className="candidate-list" aria-label="Candidates">
+                        {research.candidates.map((item) => <li key={item.id}>
+                          <button aria-pressed={candidateId === item.id} onClick={() => setCandidateId(item.id)}>
+                            <span>{item.name}</span><span className={"state " + item.status}>{item.status}</span>
+                          </button>
+                        </li>)}
+                      </ul>
+                    </>
+                  ) : <p className="empty">Add a candidate from a source you checked, or run the TV or laptop demo from the brief.</p>}
+                  {!!progress.length && <details className="job-progress">
+                    <summary>Research progress</summary><ul>{progress.map((message) => <li key={message}>{message}</li>)}</ul>
+                  </details>}
+                </section>
+                <div className="candidate-side">
+                  {candidate && <CandidateDetails
+                    key={candidate.id} candidate={candidate} researchId={research.id} busy={!!busy}
+                    selected={research.selection === candidate.id}
+                    onDecide={(action, reason) => void perform("Saving decision…", () =>
+                      saveDecision(research.id, candidate.id, action, reason))}
+                    onSelect={() => void perform("Saving final choice…", () =>
+                      saveSelection(research.id, research.selection === candidate.id ? null : candidate.id))}
+                  />}
+                  <ManualCandidateForm key={research.id} busy={!!busy} onAdd={async (input) => {
+                    const next = await perform("Saving candidate…", () => addCandidate(research.id, input));
+                    if (next) setCandidateId(next.candidates.at(-1)?.id ?? null);
+                    return next !== null;
+                  }} />
                 </div>
-                <label>Preferences (one per line)
-                  <textarea value={fields.preferences} rows={2} onChange={(event) =>
-                    setFields({ ...fields, preferences: event.target.value })} />
-                </label>
-                <div className="actions">
-                  <button className="primary" disabled={research.confirmed && !edited}>
-                    {research.confirmed ? "Save brief changes" : "Confirm brief"}
-                  </button>
-                  {research.confirmed && !edited && <span className="muted">Confirmed</span>}
-                  {research.confirmed && !research.researched && (
-                    <button type="button" disabled={!!edited} onClick={() => {
-                      setProgress([]);
-                      void perform("Running demo research…", () =>
-                        runResearch(research.id, (message) => setProgress((previous) => [...previous, message])));
-                    }}>Run demo research</button>
-                  )}
-                </div>
-              </fieldset>
-            </form>
-            {!!progress.length && <ul aria-label="Research progress">{progress.map((message) => <li key={message}>{message}</li>)}</ul>}
-          </section>
-          {research.researched && !research.candidates.length && (
-            <p>No demo catalog for this category. Start a television or laptop session to explore the map.</p>
-          )}
-          {!!research.candidates.length && (
-            <section className="section">
-              <h2>Decision map</h2>
-              <div className="results">
-                <div>
-                  <DecisionMap key={research.id} research={research} selected={candidateId} onSelect={setCandidateId} />
-                  <ul className="candidate-list" aria-label="Candidates">
-                    {research.candidates.map((item) => <li key={item.id}>
-                      <button aria-pressed={candidateId === item.id} onClick={() => setCandidateId(item.id)}>
-                        {item.name} <span className={"state " + item.status}>{item.status}</span>
-                      </button>
-                    </li>)}
-                  </ul>
-                </div>
-                {candidate && <CandidateDetails
-                  key={candidate.id}
-                  candidate={candidate}
-                  researchId={research.id}
-                  busy={!!busy}
-                  selected={research.selection === candidate.id}
-                  onDecide={(action, reason) => void perform("Saving decision…", () =>
-                    saveDecision(research.id, candidate.id, action, reason))}
-                  onSelect={() => void perform("Saving final choice…", () =>
-                    saveSelection(research.id, research.selection === candidate.id ? null : candidate.id))}
-                />}
               </div>
-            </section>
-          )}
-          {final && (
-            <section className="section">
-              <h2>Final choice</h2>
-              <button onClick={() => setCandidateId(final.id)}>{final.name}</button>
-              <p>{final.reason} {final.note}</p>
-              <ul>{research.candidates.filter((item) => item.status === "pending" || item.status === "eliminated")
-                .map((item) => <li key={item.id}><strong>{item.name}</strong> · {item.reason}</li>)}</ul>
-            </section>
-          )}
-          {!!research.history.length && (
-            <section className="section">
-              <h2>Decision history</h2>
-              <ol className="history">
-                {[...research.history].reverse().map((event) => <li key={event.id}>
-                  <time dateTime={event.at}>{new Date(event.at).toLocaleString()}</time>
-                  {" · "}{research.candidates.find((item) => item.id === event.candidate_id)?.name ?? "Research"}
-                  {" · "}{event.reason}
-                </li>)}
-              </ol>
-            </section>
-          )}
-        </>
-      )}
-    </main>
+            )}
+
+            {view === "compare" && <CandidateComparison
+              candidates={research.candidates} selectedIds={compareIds} onOpen={openCandidate}
+              onToggle={(id) => setCompareIds((ids) => ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id])}
+            />}
+            {view === "decision" && <DecisionSummary
+              research={research} busy={!!busy} onOpen={openCandidate}
+              onChoose={(id) => void perform("Saving final choice…", () => saveSelection(research.id, id))}
+            />}
+            {view === "history" && <ResearchHistory key={research.id} research={research} />}
+          </>
+        )}
+      </main>
+    </div>
   );
 }

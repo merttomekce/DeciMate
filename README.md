@@ -6,7 +6,7 @@ The first demonstration targets 6–10 candidates and Turkey-focused offers. A T
 
 ## Project status
 
-The repository includes a runnable v0.1 workspace with a buying brief, demo catalog, decision map, and saved research. [Prototype scope](knowledge/playbooks/prototype-v0-1.md)
+The repository includes a local buying workspace with saved research, a brief editor, candidate comparison, a decision map, and decision history. Start a TV or laptop demo or add a candidate from a source you checked. [Current status](knowledge/current.md)
 
 The original v0.1 demo is also available as the [standalone Barebones Prototype](prototypes/barebones/README.md). Its ports and database are separate from the app at the repository root.
 
@@ -32,9 +32,11 @@ npm run dev
 
 Open [the frontend](http://127.0.0.1:5173/). Vite forwards `/api` requests to FastAPI on port 8000 during local development. The [health response](http://127.0.0.1:8000/api/health) and [API documentation](http://127.0.0.1:8000/docs) are also available directly.
 
-Enter **I want a TV, at least 50 inches, up to 30,000 TL for movies.** Review the draft, confirm it, and run demo research. Select a candidate to inspect its cause and evidence. Raise the budget to 35,000 TL to reconsider Vista 55 while Compact 43 stays eliminated. Try a manual elimination and undo, choose a final candidate, then reload the page.
+Choose the **Television** example. Draft and confirm the brief, then run demo research. Inspect an elimination in **Candidates** and compare up to three candidates in **Compare**. Raise the budget to 35,000 TL to reconsider Vista 55 while Compact 43 stays eliminated. Try a manual elimination and undo, then save a final choice and reopen the research.
 
-Demo research uses synthetic TV and laptop records. It runs without credentials, and all recorded decisions and observations are saved locally in `backend/data/decimate.sqlite3`. Set `DECIMATE_DB_PATH` when starting the API to use a different SQLite file. Other categories can be described in the brief and show an empty demo catalog.
+The **Candidates** view also accepts a product name, source URL, and optional price, model code, and screen size. Only mark the source checked when you verified the observations. Unchecked prices and specifications remain pending when required by the brief. The app records source links for your review, and demo research uses synthetic TV and laptop records.
+
+Research is saved locally in `backend/data/decimate.sqlite3`. Set `DECIMATE_DB_PATH` when starting the API to use a different SQLite file. The demo and manual research flow run without provider credentials.
 
 ## Verify changes
 

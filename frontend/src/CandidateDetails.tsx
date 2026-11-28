@@ -1,12 +1,26 @@
 import { useState } from "react";
 
-import { evidenceLink, type Candidate, type Evidence } from "./research";
+import { evidenceLink, evidenceValue, type Candidate } from "./research";
 
-function valueOf(item: Evidence) {
-  if (item.value === null || item.verification !== "verified") return item.verification;
-  if (item.field === "screen_inches") return item.value + " in";
-  const old = Date.now() - new Date(item.checked_at).getTime() > 86_400_000;
-  return item.value.toLocaleString() + " TL" + (old ? " (historical)" : "");
+export function CandidateEvidence({ candidate, researchId }: { candidate: Candidate; researchId: string }) {
+  return (
+    <ul className="evidence">
+      {candidate.evidence.map((item) => (
+        <li key={item.id}>
+          <div className="evidence-value">
+            <strong>{item.field === "price_try" ? "Price" : "Screen size"}</strong>
+            <span>{evidenceValue(item)}</span>
+          </div>
+          <small>
+            <a href={item.source_url ?? evidenceLink(researchId, item.id)} target="_blank" rel="noreferrer">
+              {item.source_label}
+            </a>
+            {" · "}<time dateTime={item.checked_at}>{new Date(item.checked_at).toLocaleString()}</time>
+          </small>
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 export function CandidateDetails({
@@ -23,26 +37,18 @@ export function CandidateDetails({
   const eligible = candidate.status === "active" || candidate.status === "shortlisted";
   return (
     <section className="details" aria-label="Candidate details">
-      <h3>{candidate.name}</h3>
-      <p><strong className={"state " + candidate.status}>{candidate.status}</strong> {candidate.reason}</p>
-      <p>{candidate.note}</p>
-      <ul className="evidence">
-        {candidate.evidence.map((item) => (
-          <li key={item.id}>
-            <strong>{item.field === "price_try" ? "Price" : "Screen"}</strong> {valueOf(item)}
-            <small>
-              <a href={item.source_url ?? evidenceLink(researchId, item.id)} target="_blank" rel="noreferrer">
-                {item.source_label}
-              </a>
-              {" · "}{new Date(item.checked_at).toLocaleString()}
-            </small>
-          </li>
-        ))}
-      </ul>
+      <div className="details-heading">
+        <h3>{candidate.name}</h3>
+        <span className={"state " + candidate.status}>{candidate.status}</span>
+      </div>
+      {candidate.model_code && <p className="muted">{candidate.model_code}</p>}
+      <p>{candidate.reason}</p>
+      {candidate.note && <p className="muted">{candidate.note}</p>}
+      <CandidateEvidence candidate={candidate} researchId={researchId} />
       <div className="actions">
         {candidate.status === "active" && <button disabled={busy} onClick={() => onDecide("shortlist")}>Shortlist</button>}
         {candidate.can_undo && <button disabled={busy} onClick={() => onDecide("undo")}>Undo last decision</button>}
-        {eligible && <button disabled={busy} onClick={onSelect}>{selected ? "Clear final choice" : "Choose as final"}</button>}
+        {eligible && <button className={selected ? "" : "primary"} disabled={busy} onClick={onSelect}>{selected ? "Clear final choice" : "Choose as final"}</button>}
       </div>
       {candidate.status !== "eliminated" && (
         <form className="eliminate" onSubmit={(event) => {

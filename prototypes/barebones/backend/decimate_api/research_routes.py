@@ -1,0 +1,110 @@
+import json
+from collections.abc import Callable, Iterator
+
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import StreamingResponse
+
+from .decisions import apply_choice, complete_research, confirm_brief, select_candidate
+from .research_adapters import BriefInterpreter, ResearchCatalog
+from .research_models import (
+    Brief, Candidate, DecisionRequest, Evidence, Research, ResearchRequest, ResearchSummary,
+    SelectionRequest,
+)
+from .research_store import ResearchStore
+
+
+def _sse(event: str, data: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+def _candidate(research: Research, candidate_id: str) -> Candidate:
+    for item in research.candidates:
+        if item.id == candidate_id:
+            return item
+    raise HTTPException(404, "Candidate not found.")
+
+
+def research_router(
+    store: ResearchStore, interpreter: BriefInterpreter, catalog: ResearchCatalog,
+) -> APIRouter:
+    router = APIRouter(prefix="/api/research", tags=["research"])
+
+    def load(research_id: str) -> tuple[Research, int]:
+        result = store.get(research_id)
+        if result is None:
+            raise HTTPException(404, "Research session not found.")
+        return result
+
+    def mutate(research_id: str, change: Callable[[Research], None]) -> Research:
+        state, revision = load(research_id)
+        try:
+            change(state)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        if not store.save(state, revision):
+            raise HTTPException(409, "Research changed in another request. Reload and retry.")
+        return state
+
+    @router.get("")
+    def list_sessions() -> list[ResearchSummary]:
+        return store.list()
+
+    @router.post("", status_code=201)
+    def create_session(payload: ResearchRequest) -> Research:
+        draft, follow_up = interpreter.draft(payload.request)
+        state = Research(request=payload.request, brief=draft, follow_up=follow_up)
+        store.create(state)
+        return state
+
+    @router.get("/{research_id}")
+    def get_session(research_id: str) -> Research:
+        return load(research_id)[0]
+
+    @router.put("/{research_id}/brief")
+    def update_brief(research_id: str, brief: Brief) -> Research:
+        return mutate(research_id, lambda state: confirm_brief(state, brief))
+
+    @router.post("/{research_id}/run")
+    def run(research_id: str) -> StreamingResponse:
+        state, revision = load(research_id)
+        if not state.confirmed:
+            raise HTTPException(409, "Confirm the brief before starting research.")
+        if state.researched:
+            raise HTTPException(409, "This session already has demo research.")
+
+        def events() -> Iterator[str]:
+            yield _sse("progress", {"message": "Reading the confirmed brief."})
+            candidates = catalog.discover(state.brief)
+            yield _sse("progress", {"message": f"Loaded {len(candidates)} synthetic candidate records."})
+            complete_research(state, candidates)
+            if not store.save(state, revision):
+                yield _sse("error", {"message": "Research changed in another request. Reload and retry."})
+                return
+            yield _sse("complete", state.model_dump(mode="json"))
+
+        return StreamingResponse(
+            events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"},
+        )
+
+    @router.get("/{research_id}/evidence/{evidence_id}")
+    def evidence(research_id: str, evidence_id: str) -> Evidence:
+        state, _ = load(research_id)
+        for candidate in state.candidates:
+            for item in candidate.evidence:
+                if item.id == evidence_id:
+                    return item
+        raise HTTPException(404, "Evidence not found.")
+
+    @router.post("/{research_id}/candidates/{candidate_id}/decision")
+    def decide(research_id: str, candidate_id: str, decision: DecisionRequest) -> Research:
+        return mutate(research_id, lambda state: apply_choice(state, _candidate(state, candidate_id), decision))
+
+    @router.put("/{research_id}/selection")
+    def final_selection(research_id: str, payload: SelectionRequest) -> Research:
+        def change(state: Research) -> None:
+            candidate = _candidate(state, payload.candidate_id) if payload.candidate_id is not None else None
+            select_candidate(state, candidate)
+
+        return mutate(research_id, change)
+
+    return router

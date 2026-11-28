@@ -11,3 +11,4 @@ dist/
 __pycache__/
 *.py[cod]
 backend/data/
+prototypes/barebones/backend/data/

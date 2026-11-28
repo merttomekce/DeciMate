@@ -8,6 +8,8 @@ The first demonstration targets 6–10 candidates and Turkey-focused offers. A T
 
 The repository includes a runnable v0.1 workspace with a buying brief, demo catalog, decision map, and saved research. [Prototype scope](knowledge/playbooks/prototype-v0-1.md)
 
+The original v0.1 demo is also available as the [standalone Barebones Prototype](prototypes/barebones/README.md). Its ports and database are separate from the app at the repository root.
+
 ## Run locally
 
 Use Node.js 22.12 or newer, npm, and uv. The backend uses Python 3.13. Run the following commands in separate terminals from the repository root.

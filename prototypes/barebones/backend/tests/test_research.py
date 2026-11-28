@@ -1,0 +1,94 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+
+from fastapi.testclient import TestClient
+
+from decimate_api.main import create_app
+
+
+class ResearchTest(TestCase):
+    def setUp(self) -> None:
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.database = Path(directory.name) / "research.db"
+        self.client = self.enterContext(TestClient(create_app(self.database)))
+
+    def create(self, message: str) -> dict:
+        response = self.client.post("/api/research", json={"request": message})
+        self.assertEqual(response.status_code, 201, response.text)
+        return response.json()
+
+    def confirm(self, url: str, brief: dict) -> dict:
+        response = self.client.put(f"{url}/brief", json=brief)
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def run_catalog(self, url: str) -> dict:
+        response = self.client.post(f"{url}/run")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIn("event: progress", response.text)
+        self.assertIn("event: complete", response.text)
+        return self.client.get(url).json()
+
+    def test_tv_journey_preserves_evidence_and_decisions_across_restart(self) -> None:
+        research = self.create("I want a TV, at least 50 inches, up to 30,000 TL for movies.")
+        url = f"/api/research/{research['id']}"
+        brief = research["brief"]
+        self.assertEqual(brief["category"], "television")
+        self.assertEqual(brief["budget_try"], 30_000)
+        self.assertEqual(brief["min_screen_inches"], 50)
+        self.assertIn("Movies", brief["preferences"])
+        self.assertEqual(self.client.post(f"{url}/run").status_code, 409)
+        self.confirm(url, brief)
+
+        research = self.run_catalog(url)
+        candidates = {item["id"]: item for item in research["candidates"]}
+        self.assertEqual(len(candidates), 6)
+        self.assertEqual(candidates["vista-55"]["failed_constraints"], ["budget"])
+        self.assertEqual(candidates["compact-43"]["failed_constraints"], ["screen"])
+        self.assertEqual(candidates["unclear-50"]["status"], "pending")
+        self.assertEqual(candidates["archive-55"]["status"], "pending")
+        evidence = candidates["vista-55"]["evidence"][0]
+        self.assertEqual(evidence["mode"], "fixture")
+        self.assertTrue(evidence["checked_at"])
+        self.assertEqual(self.client.get(f"{url}/evidence/{evidence['id']}").json(), evidence)
+
+        brief["budget_try"] = 35_000
+        research = self.confirm(url, brief)
+        updated = {item["id"]: item for item in research["candidates"]}
+        self.assertEqual(updated["vista-55"]["status"], "active")
+        self.assertEqual(updated["compact-43"], candidates["compact-43"])
+        self.assertEqual(updated["archive-55"]["status"], "pending")
+
+        response = self.client.post(
+            f"{url}/candidates/vista-55/decision",
+            json={"action": "eliminate", "reason": "Prefer a smaller TV."},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        eliminated = response.json()
+        decision = eliminated["history"][-1]
+        self.assertEqual(decision["kind"], "user_eliminated")
+        self.assertEqual(eliminated["candidates"][0]["status"], "eliminated")
+        undo = self.client.post(
+            f"{url}/candidates/vista-55/decision", json={"action": "undo"}
+        )
+        self.assertEqual(undo.status_code, 200, undo.text)
+        self.assertEqual(undo.json()["history"][-1]["reverses"], decision["id"])
+        self.assertEqual(undo.json()["candidates"][0]["status"], "active")
+        final = self.client.put(f"{url}/selection", json={"candidate_id": "vista-55"})
+        self.assertEqual(final.status_code, 200, final.text)
+        self.assertEqual(final.json()["selection"], "vista-55")
+        self.assertEqual(self.client.post(f"{url}/run").status_code, 409)
+
+        with TestClient(create_app(self.database)) as restarted:
+            self.assertEqual(restarted.get(url).json(), final.json())
+            self.assertEqual(restarted.get("/api/research").json()[0]["id"], research["id"])
+
+    def test_turkish_laptop_request_uses_another_catalog(self) -> None:
+        research = self.create("35.000 TL bütçeli, taşınabilir bir dizüstü arıyorum.")
+        url = f"/api/research/{research['id']}"
+        self.assertEqual(research["brief"]["category"], "laptop")
+        self.assertEqual(research["brief"]["budget_try"], 35_000)
+        self.confirm(url, research["brief"])
+        self.assertEqual(self.run_catalog(url)["candidates"][0]["id"], "travel-14")

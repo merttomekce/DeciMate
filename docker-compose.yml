@@ -1,0 +1,51 @@
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.13.4
+    ports:
+      - "6333:6333"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: ./backend
+    ports:
+      - "8000:8000"
+    environment:
+      DECIMATE_DATABASE_URL: sqlite:////app/data/decimate.db
+      DECIMATE_QDRANT_URL: http://qdrant:6333
+      DECIMATE_QDRANT_PATH: ""
+      DECIMATE_CORS_ORIGINS: '["http://localhost:8080","http://127.0.0.1:8080","http://localhost:5173"]'
+      DECIMATE_SEARCH_PROVIDER: ${DECIMATE_SEARCH_PROVIDER:-none}
+      DECIMATE_TAVILY_API_KEY: ${DECIMATE_TAVILY_API_KEY:-}
+      DECIMATE_SEARXNG_URL: ${DECIMATE_SEARXNG_URL:-}
+      DECIMATE_RAG_ENABLED: ${DECIMATE_RAG_ENABLED:-true}
+      DECIMATE_ADMIN_TOKEN: ${DECIMATE_ADMIN_TOKEN:-}
+      DECIMATE_ADMIN_USERNAME: ${DECIMATE_ADMIN_USERNAME:-admin}
+      DECIMATE_ADMIN_PASSWORD: ${DECIMATE_ADMIN_PASSWORD:-}
+    volumes:
+      - backend_data:/app/data
+    depends_on:
+      - qdrant
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+    ports:
+      - "8080:80"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+  searxng:
+    image: searxng/searxng:latest
+    profiles: ["searxng"]
+    ports:
+      - "8888:8080"
+    restart: unless-stopped
+
+volumes:
+  backend_data:
+  qdrant_data:

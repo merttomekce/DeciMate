@@ -6,11 +6,17 @@ status: draft
 ---
 # Shared database
 
-SQLite schema version 1 adds the brief_revision table and backfills confirmed briefs from existing research snapshots in one transaction.
+SQLite schema version 2 adds `research_candidate` and `research_evidence` alongside `research` and the `brief_revision` table introduced in version 1. Startup upgrades unversioned and version 1 databases in a single transaction. The migration backfills records from the original snapshots and reuses their IDs. The snapshot continues to carry the full research session for the existing API.
 
 | Record | Identity and access |
 | --- | --- |
 | Research session | `research.id`. Use `ResearchStore.list()` for summaries and `ResearchStore.get(id)` for the session and its write revision. |
 | Confirmed brief revision | `(research_id, number)`, with a stable confirmation event ID. Use `ResearchStore.list_brief_revisions(id)` for the ordered confirmation events and their recorded briefs. |
+| Candidate | `(research_id, candidate_id)`. Use `ResearchStore.get_candidate(research_id, candidate_id)` for current candidate state and `find_candidates_by_model(research_id, model_code)` for exact code matching. Several candidates can share a code. |
+| Evidence observation | `(research_id, evidence_id)`, linked to the candidate in the same session. Use `ResearchStore.get_evidence(research_id, evidence_id)` or `GET /api/research/{id}/evidence/{evidence_id}` for current or historical observations. |
 
 The write revision detects concurrent changes to the entire session. The brief revision number advances only on confirmation or a changed confirmed brief. The store writes the snapshot and its brief revisions in one transaction. Developers should use `PUT /api/research/{id}/brief` for the application confirmation flow and load the complete state with `GET /api/research/{id}`. Internally, Python applies the change before the store persists it.
+
+Adapters pass typed candidates and evidence into the existing research flow. For example, a price observation can set `field="price_try"`, `source_id="seller-a:VISTA-55"`, and `source_passage="31,000 TL"` alongside the source URL, check time, and verification state. For a refresh, create a new evidence ID and replace the active observation in the candidate. Reuse its source ID when it comes from the same source. The store persists the new candidate state and evidence in one revision-checked transaction. Earlier evidence IDs remain available to decision history. Reusing an evidence ID for a changed observation rolls back the write.
+
+The [shared database roadmap](../roadmap.md#shared-database-foundation) covers dedicated product identities, run records, source documents and passages, review themes, and decision relationships as subsequent increments. Existing fixture and manual records may lack source IDs or passages. Provider credentials stay in [session memory](model-sessions.md).

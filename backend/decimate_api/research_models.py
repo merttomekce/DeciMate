@@ -42,6 +42,8 @@ class Evidence(BaseModel):
     verification: Literal["verified", "unverified", "unknown", "conflicting"]
     source_label: str
     source_url: str | None = None
+    source_id: ShortText | None = None
+    source_passage: str | None = None
     checked_at: datetime
     mode: Literal["fixture", "manual", "live"]
 

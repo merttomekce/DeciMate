@@ -88,11 +88,10 @@ def research_router(
 
     @router.get("/{research_id}/evidence/{evidence_id}")
     def evidence(research_id: str, evidence_id: str) -> Evidence:
-        state, _ = load(research_id)
-        for candidate in state.candidates:
-            for item in candidate.evidence:
-                if item.id == evidence_id:
-                    return item
+        item = store.get_evidence(research_id, evidence_id)
+        if item is not None:
+            return item
+        load(research_id)
         raise HTTPException(404, "Evidence not found.")
 
     @router.post("/{research_id}/candidates", status_code=201)

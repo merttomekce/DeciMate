@@ -13,6 +13,7 @@ status: stable
 - The local v0.1 workspace connects a confirmed brief, a synthetic TV or laptop catalog, the decision map, and SQLite history. The TV flow passed a browser walkthrough through selective reopening, undo, final choice, and reload.
 - The original workspace is preserved in `prototypes/barebones/`, with its own frontend and API ports and SQLite file.
 - The main workspace organizes saved research, brief, candidates, comparison, final choice, and history. It accepts manual source links and stores their observations and user verification in SQLite.
+- The main backend has a [versioned SQLite baseline](concepts/database.md) with queryable brief revisions, candidates, and current and historical evidence. It retains the existing research snapshot API.
 
 ## Proposed direction
 
@@ -20,4 +21,4 @@ The [architecture](concepts/architecture.md) and [roadmap](roadmap.md) describe 
 
 ## Next milestone
 
-Choose the first live adapter and verify its inputs, provenance, and failure behavior with the existing brief and research interfaces. The demo catalog and manual source entry already exercise those boundaries. Track provider choices and bounds in [open questions](questions.md).
+Extend the [shared database foundation](roadmap.md#shared-database-foundation) with reusable source documents and passages for retrieval and review analysis. In parallel, choose the first live adapter and verify its inputs, provenance, and failure behavior with the existing brief and research interfaces. Track provider choices and bounds in [open questions](questions.md).

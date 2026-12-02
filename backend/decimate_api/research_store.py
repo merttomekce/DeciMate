@@ -3,12 +3,12 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from sqlalchemy import JSON, URL, ForeignKey, create_engine, event, select, update
+from sqlalchemy import JSON, URL, ForeignKey, ForeignKeyConstraint, Index, create_engine, event, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
-from .research_models import DecisionEvent, Research, ResearchSummary, now
+from .research_models import Candidate, DecisionEvent, Evidence, Research, ResearchSummary, now
 
 
 class Base(DeclarativeBase):
@@ -31,6 +31,77 @@ class BriefRevisionRow(Base):
     number: Mapped[int] = mapped_column(primary_key=True)
     event_id: Mapped[str] = mapped_column(unique=True)
     confirmation: Mapped[dict] = mapped_column(JSON)
+
+
+class CandidateRow(Base):
+    __tablename__ = "research_candidate"
+    __table_args__ = (Index("ix_research_candidate_model", "research_id", "model_code"),)
+
+    research_id: Mapped[str] = mapped_column(ForeignKey("research.id"), primary_key=True)
+    candidate_id: Mapped[str] = mapped_column(primary_key=True)
+    model_code: Mapped[str | None]
+    candidate: Mapped[dict] = mapped_column(JSON)
+
+
+class EvidenceRow(Base):
+    __tablename__ = "research_evidence"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["research_id", "candidate_id"],
+            ["research_candidate.research_id", "research_candidate.candidate_id"],
+        ),
+    )
+
+    research_id: Mapped[str] = mapped_column(primary_key=True)
+    evidence_id: Mapped[str] = mapped_column(primary_key=True)
+    candidate_id: Mapped[str]
+    observation: Mapped[dict] = mapped_column(JSON)
+
+
+def _write_candidates_and_evidence(connection: Connection | Session, research: Research) -> None:
+    if not research.candidates:
+        return
+    statement = insert(CandidateRow)
+    connection.execute(
+        statement.on_conflict_do_update(
+            index_elements=["research_id", "candidate_id"],
+            set_={"model_code": statement.excluded.model_code, "candidate": statement.excluded.candidate},
+        ),
+        [
+            {
+                "research_id": research.id,
+                "candidate_id": candidate.id,
+                "model_code": candidate.model_code,
+                "candidate": candidate.model_dump(mode="json"),
+            }
+            for candidate in research.candidates
+        ],
+    )
+    existing = {
+        evidence_id: (candidate_id, observation)
+        for evidence_id, candidate_id, observation in connection.execute(
+            select(EvidenceRow.evidence_id, EvidenceRow.candidate_id, EvidenceRow.observation)
+            .where(EvidenceRow.research_id == research.id)
+        )
+    }
+    new_observations = []
+    for candidate in research.candidates:
+        for observation in candidate.evidence:
+            payload = observation.model_dump(mode="json")
+            record = (candidate.id, payload)
+            if observation.id in existing:
+                if existing[observation.id] != record:
+                    raise ValueError(f"Evidence ID {observation.id} already identifies a different observation.")
+                continue
+            existing[observation.id] = record
+            new_observations.append({
+                "research_id": research.id,
+                "evidence_id": observation.id,
+                "candidate_id": candidate.id,
+                "observation": payload,
+            })
+    if new_observations:
+        connection.execute(insert(EvidenceRow), new_observations)
 
 
 def _write_brief_revisions(connection: Connection | Session, research: Research) -> None:
@@ -61,16 +132,22 @@ def _enable_foreign_keys(dbapi_connection, _connection_record) -> None:
 def _upgrade_schema(connection: Connection) -> None:
     connection.exec_driver_sql("BEGIN IMMEDIATE")
     version = connection.exec_driver_sql("PRAGMA user_version").scalar_one()
-    if version == 1:
+    if version == 2:
         return
-    if version != 0:
+    if version not in (0, 1):
         raise RuntimeError(f"Unsupported DeciMate database schema version: {version}")
 
-    ResearchRow.__table__.create(connection, checkfirst=True)
-    BriefRevisionRow.__table__.create(connection)
+    if version == 0:
+        ResearchRow.__table__.create(connection, checkfirst=True)
+        BriefRevisionRow.__table__.create(connection)
+    CandidateRow.__table__.create(connection)
+    EvidenceRow.__table__.create(connection)
     for snapshot in connection.scalars(select(ResearchRow.snapshot)):
-        _write_brief_revisions(connection, Research.model_validate(snapshot))
-    connection.exec_driver_sql("PRAGMA user_version = 1")
+        research = Research.model_validate(snapshot)
+        if version == 0:
+            _write_brief_revisions(connection, research)
+        _write_candidates_and_evidence(connection, research)
+    connection.exec_driver_sql("PRAGMA user_version = 2")
 
 
 class ResearchStore:
@@ -94,6 +171,7 @@ class ResearchStore:
             ))
             session.flush()
             _write_brief_revisions(session, research)
+            _write_candidates_and_evidence(session, research)
             session.commit()
 
     def get(self, research_id: str) -> tuple[Research, int] | None:
@@ -118,6 +196,25 @@ class ResearchStore:
             )
             return [DecisionEvent.model_validate(confirmation) for confirmation in confirmations]
 
+    def get_candidate(self, research_id: str, candidate_id: str) -> Candidate | None:
+        with Session(self.engine) as session:
+            row = session.get(CandidateRow, (research_id, candidate_id))
+            return Candidate.model_validate(row.candidate) if row else None
+
+    def find_candidates_by_model(self, research_id: str, model_code: str) -> list[Candidate]:
+        with Session(self.engine) as session:
+            records = session.scalars(
+                select(CandidateRow.candidate)
+                .where(CandidateRow.research_id == research_id, CandidateRow.model_code == model_code)
+                .order_by(CandidateRow.candidate_id)
+            )
+            return [Candidate.model_validate(record) for record in records]
+
+    def get_evidence(self, research_id: str, evidence_id: str) -> Evidence | None:
+        with Session(self.engine) as session:
+            row = session.get(EvidenceRow, (research_id, evidence_id))
+            return Evidence.model_validate(row.observation) if row else None
+
     def save(self, research: Research, revision: int) -> bool:
         with Session(self.engine) as session:
             result = session.execute(
@@ -128,5 +225,6 @@ class ResearchStore:
             if result.rowcount != 1:
                 return False
             _write_brief_revisions(session, research)
+            _write_candidates_and_evidence(session, research)
             session.commit()
             return True

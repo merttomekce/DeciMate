@@ -4,8 +4,9 @@ from sqlite3 import connect
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
-from decimate_api.decisions import confirm_brief
-from decimate_api.research_models import Brief, Research, now
+from decimate_api.decisions import complete_research, confirm_brief
+from decimate_api.research_adapters import FixtureCatalog
+from decimate_api.research_models import Brief, Evidence, Research, now
 from decimate_api.research_store import ResearchStore
 
 
@@ -45,3 +46,54 @@ class ResearchStoreTest(TestCase):
         self.assertFalse(store.save(competing, 2))
         self.assertEqual(store.get(research.id), (research, 3))
         self.assertEqual(store.list_brief_revisions(research.id), research.history)
+
+    def test_v1_backfill_and_offer_history_are_scoped_to_the_research(self) -> None:
+        directory = self.enterContext(TemporaryDirectory())
+        path = Path(directory) / "research.db"
+        store = ResearchStore(path)
+        self.addCleanup(store.close)
+        store.start()
+
+        brief = Brief(category="television", budget_try=30_000)
+        research = Research(request="TV for movies", brief=brief)
+        confirm_brief(research, brief)
+        candidates = FixtureCatalog().discover(brief)
+        candidates[0].model_code = "VISTA-55"
+        complete_research(research, candidates)
+        store.create(research)
+        store.close()
+
+        # Reproduce the v1 schema with the saved research snapshot and brief history.
+        with connect(path, autocommit=False) as database:
+            database.execute("DROP TABLE research_evidence")
+            database.execute("DROP TABLE research_candidate")
+            database.execute("PRAGMA user_version = 1")
+        database.close()
+        store.start()
+        candidate = candidates[0]
+        old_offer = candidate.evidence[0]
+        self.assertEqual(store.get_candidate(research.id, candidate.id), candidate)
+        self.assertEqual(store.find_candidates_by_model(research.id, "VISTA-55"), [candidate])
+        self.assertEqual(store.find_candidates_by_model(research.id, "VISTA-55B"), [])
+        self.assertEqual(store.get_evidence(research.id, old_offer.id), old_offer)
+        self.assertEqual(store.list_brief_revisions(research.id), [research.history[0]])
+
+        refreshed = Evidence(
+            id="new-offer", field="price_try", value=31_000, verification="verified",
+            source_label="Sample seller", source_url="https://example.com/offer",
+            source_id="seller-offer", source_passage="31,000 TL", checked_at=now(), mode="fixture",
+        )
+        candidate.evidence[0] = refreshed
+        self.assertTrue(store.save(research, 1))
+        store.close()
+        store.start()
+        self.assertEqual(store.get_candidate(research.id, candidate.id), candidate)
+        self.assertEqual(store.get_evidence(research.id, old_offer.id), old_offer)
+        self.assertEqual(store.get_evidence(research.id, refreshed.id), refreshed)
+        self.assertIsNone(store.get_evidence("another-research", old_offer.id))
+
+        candidate.evidence[0] = refreshed.model_copy(update={"id": old_offer.id})
+        with self.assertRaisesRegex(ValueError, "already identifies a different observation"):
+            store.save(research, 2)
+        self.assertEqual(store.get(research.id)[1], 2)
+        self.assertEqual(store.get_candidate(research.id, candidate.id).evidence[0], refreshed)

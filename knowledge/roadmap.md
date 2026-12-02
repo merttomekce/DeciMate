@@ -36,7 +36,7 @@ Prepare the shared SQLite and SQLAlchemy persistence contract before wiring live
 3. Verify that a legacy session opens, a new session survives reload, concurrent writes preserve the existing revision check, and a refreshed offer leaves the evidence behind an earlier decision accessible. Use a shared fixture to exercise both the API and the adapter write path.
 4. Build passage retrieval and review synthesis on this contract. Qdrant indexes passages by stable IDs and can be rebuilt from persisted source data. Python applies decision transitions and provider credentials stay in backend session memory.
 
-The first database increment adds a versioned SQLite migration and queryable confirmed brief revisions. See the [database handoff](concepts/database.md) for the implemented contract and remaining work.
+The first database increment adds a versioned SQLite migration and queryable confirmed brief revisions. The second adds exact model lookup and persistent evidence observations that outlive refreshes. See the [database handoff](concepts/database.md) for the implemented contract and remaining work.
 
 Start with the [M1 kickoff](playbooks/first-milestone.md) and use [workstreams](team.md) to coordinate parallel contributions.
 

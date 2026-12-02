@@ -8,6 +8,10 @@ For knowledge changes, update the closest existing note and link new notes from 
 
 Keep provider keys, tokens, browser sessions, and private user research out of commits, review text, and examples. Use synthetic fixtures or public source references for shared testing.
 
+## Architecture diagrams
+
+Use [Visualize 1.0.109](.agents/skills/visualize/SKILL.md) to review shared database relationships and handoffs between source collection, retrieval, and agents. The repository pins the Codex Visualize plugin skill so teammates can use the same diagram workflow. Start with a Mermaid diagram for static relationships and use an interactive visual when the team needs to explore how a change propagates.
+
 ## Design work
 
 Open the repository in Codex after cloning or pulling. Codex discovers the shared skills from the repository root. If a personal copy also appears in the skill picker, select the entry under this repository's `.agents/skills/`.

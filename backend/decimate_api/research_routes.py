@@ -1,5 +1,6 @@
 import json
 from collections.abc import Callable, Iterator
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
@@ -27,6 +28,7 @@ def _candidate(research: Research, candidate_id: str) -> Candidate:
 
 def research_router(
     store: ResearchStore, interpreter: BriefInterpreter, catalog: ResearchCatalog,
+    semantic_search: Callable[[str, str, list[SourcePassage], str, int], list[SourcePassage]] | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/api/research", tags=["research"])
 
@@ -95,9 +97,15 @@ def research_router(
 
     @router.get("/{research_id}/passages/search")
     def search(research_id: str, model_code: str, q: str = Query(min_length=1, max_length=500),
-               limit: int = Query(default=5, ge=1, le=20)) -> list[SourcePassage]:
+               limit: int = Query(default=5, ge=1, le=20),
+               method: Literal["bm25", "semantic"] = "bm25") -> list[SourcePassage]:
         load(research_id)
-        return search_passages(store.list_passages(research_id, model_code), q, limit)
+        records = store.list_passages(research_id, model_code)
+        if method == "semantic":
+            if semantic_search is None:
+                raise HTTPException(503, "Configure DECIMATE_EMBEDDING_DIR to enable semantic retrieval.")
+            return semantic_search(research_id, model_code, records, q, limit)
+        return search_passages(records, q, limit)
 
     @router.get("/{research_id}/evidence/{evidence_id}")
     def evidence(research_id: str, evidence_id: str) -> Evidence:

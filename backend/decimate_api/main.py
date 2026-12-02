@@ -28,7 +28,13 @@ def create_app(
             store.close()
 
     api = FastAPI(title="DeciMate API", version="0.1.0", lifespan=lifespan)
-    api.include_router(research_router(store, interpreter or DemoBriefInterpreter(), catalog or FixtureCatalog()))
+    semantic_search = None
+    if model_dir := environ.get("DECIMATE_EMBEDDING_DIR"):
+        from .semantic_search import SemanticSearch
+        semantic_search = SemanticSearch(Path(model_dir)).search
+    api.include_router(research_router(
+        store, interpreter or DemoBriefInterpreter(), catalog or FixtureCatalog(), semantic_search,
+    ))
 
     @api.get("/api/health")
     async def health() -> dict[str, str]:

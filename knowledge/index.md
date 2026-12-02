@@ -20,4 +20,5 @@ description: Shared project context for planning, implementing, and verifying De
 - [References](references/) - Proposal provenance and technology references.
 - [Playbooks](playbooks/) - First milestone kickoff and knowledge maintenance.
 - [Templates](templates/) - Starting points for decision records and verification notes.
+- [Evaluation records](evaluations/index.md) - Measured benchmark results.
 - [Update log](log.md) - Substantive bundle changes.

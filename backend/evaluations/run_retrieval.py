@@ -1,4 +1,5 @@
 """Run from backend with python -m evaluations.run_retrieval."""
+import argparse
 import json
 from collections import defaultdict
 from pathlib import Path
@@ -8,6 +9,14 @@ from decimate_api.research_models import SourcePassage
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--semantic-model-dir", type=Path)
+    args = parser.parse_args()
+    semantic = None
+    if args.semantic_model_dir:
+        from decimate_api.semantic_search import SemanticSearch
+        semantic = SemanticSearch(args.semantic_model_dir)
+
     suite = json.loads(Path(__file__).with_name("tv_reviews.json").read_text(encoding="utf-8"))
     corpus = defaultdict(list)
     for review in suite["reviews"]:
@@ -26,7 +35,10 @@ def main() -> None:
         expected = set(question["expected"])
         if not passages or not expected.issubset(p.id for p in passages):
             raise ValueError(f"Invalid model or citation in {question}")
-        hits = search_passages(passages, question["query"], limit=3)
+        if semantic:
+            hits = semantic.search("benchmark", question["model"], passages, question["query"], 3)
+        else:
+            hits = search_passages(passages, question["query"], limit=3)
         actual = [p.id for p in hits]
         exact = set(actual) == expected
         matches += exact

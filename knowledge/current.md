@@ -21,4 +21,4 @@ The [architecture](concepts/architecture.md) and [roadmap](roadmap.md) describe 
 
 ## Next milestone
 
-The main backend stores source documents and paragraphs for new TV demo runs. Build retrieval over the persisted passage IDs and verify exact-model citations. In parallel, choose the first live adapter and verify its inputs, provenance, and failure behavior with the existing brief and research interfaces. Track provider choices and bounds in [open questions](questions.md).
+The main backend stores source documents and paragraphs for new TV demo runs. The first retrieval endpoint ranks exact-model passages by lexical relevance. Compare its citations with Qwen embedding and Qdrant retrieval on the same fixtures next. In parallel, choose the first live adapter and verify its inputs, provenance, and failure behavior with the existing brief and research interfaces. Track provider choices and bounds in [open questions](questions.md).

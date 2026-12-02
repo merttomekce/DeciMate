@@ -2,6 +2,8 @@
 
 ## 2026-12-02
 
+- **Update**. Added bounded lexical passage search with session and model isolation and persisted citations.
+
 - **Update**. Added version 3 source documents, citable passages, and exact-model retrieval for synthetic TV reviews. See the [database handoff](concepts/database.md).
 
 - **Update**. Added [SQLite schema version 2](concepts/database.md) with candidate lookup by exact model code and historical evidence lookup through the existing API.

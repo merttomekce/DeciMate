@@ -24,3 +24,5 @@ Schema version 3 adds `source_document` and `source_passage`. Existing saved ses
 Use `GET /api/research/{id}/passages?model_code=VISTA-55` to read passages with their provenance. A changed source text or check time produces a new observation. Review frequency calculations should distinguish repeat observations of the same review by source.
 
 The [shared database roadmap](../roadmap.md#shared-database-foundation) covers dedicated product identities, run records, review themes, and decision relationships as subsequent increments. Existing fixture and manual records may lack source IDs or passages. Provider credentials stay in [session memory](model-sessions.md).
+
+The offline retrieval baseline accepts `GET /api/research/{id}/passages/search?model_code=VISTA-55&q=kurulumu&limit=3`. It ranks whole-word matches with BM25 within the session and model. Hits carry the original SQLite passage IDs and provenance. An empty list means no lexical match. Semantic similarity and Turkish stemming are outside this baseline.

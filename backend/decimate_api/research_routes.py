@@ -1,10 +1,11 @@
 import json
 from collections.abc import Callable, Iterator
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from .decisions import add_candidate, apply_choice, complete_research, confirm_brief, select_candidate
+from .passage_search import search_passages
 from .research_adapters import BriefInterpreter, DocumentCatalog, ResearchCatalog
 from .research_models import (
     Brief, Candidate, DecisionRequest, Evidence, ManualCandidateRequest, Research, ResearchRequest,
@@ -91,6 +92,12 @@ def research_router(
     def passages(research_id: str, model_code: str) -> list[SourcePassage]:
         load(research_id)
         return store.list_passages(research_id, model_code)
+
+    @router.get("/{research_id}/passages/search")
+    def search(research_id: str, model_code: str, q: str = Query(min_length=1, max_length=500),
+               limit: int = Query(default=5, ge=1, le=20)) -> list[SourcePassage]:
+        load(research_id)
+        return search_passages(store.list_passages(research_id, model_code), q, limit)
 
     @router.get("/{research_id}/evidence/{evidence_id}")
     def evidence(research_id: str, evidence_id: str) -> Evidence:

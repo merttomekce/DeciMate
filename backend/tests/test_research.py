@@ -58,6 +58,13 @@ class ResearchTest(TestCase):
             self.assertTrue(row["checked_at"])
         with TestClient(create_app(self.database)) as reopened:
             self.assertEqual(passages(reopened, "VISTA-55"), large)
+            params = {"model_code": "VISTA-55", "q": "KURULUMU KOLAYDI", "limit": 1}
+            hits = reopened.get(f"{url}/passages/search", params=params).json()
+            self.assertEqual(hits, [row for row in large if row["text"] == "Kurulumu kolaydı."])
+            params["model_code"] = "VISTA-50"
+            self.assertEqual(reopened.get(f"{url}/passages/search", params=params).json(), [])
+            params["limit"] = 0
+            self.assertEqual(reopened.get(f"{url}/passages/search", params=params).status_code, 422)
 
     def test_tv_journey_preserves_evidence_and_decisions_across_restart(self) -> None:
         research = self.create("I want a TV, at least 50 inches, up to 30,000 TL for movies.")

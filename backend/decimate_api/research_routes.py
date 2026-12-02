@@ -5,10 +5,10 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 
 from .decisions import add_candidate, apply_choice, complete_research, confirm_brief, select_candidate
-from .research_adapters import BriefInterpreter, ResearchCatalog
+from .research_adapters import BriefInterpreter, DocumentCatalog, ResearchCatalog
 from .research_models import (
     Brief, Candidate, DecisionRequest, Evidence, ManualCandidateRequest, Research, ResearchRequest,
-    ResearchSummary, SelectionRequest,
+    ResearchSummary, SelectionRequest, SourcePassage,
 )
 from .research_store import ResearchStore
 
@@ -77,7 +77,8 @@ def research_router(
             candidates = catalog.discover(state.brief)
             yield _sse("progress", {"message": f"Loaded {len(candidates)} synthetic candidate records."})
             complete_research(state, candidates)
-            if not store.save(state, revision):
+            sources = catalog.documents(candidates) if isinstance(catalog, DocumentCatalog) else []
+            if not store.save(state, revision, sources):
                 yield _sse("error", {"message": "Research changed in another request. Reload and retry."})
                 return
             yield _sse("complete", state.model_dump(mode="json"))
@@ -85,6 +86,11 @@ def research_router(
         return StreamingResponse(
             events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"},
         )
+
+    @router.get("/{research_id}/passages")
+    def passages(research_id: str, model_code: str) -> list[SourcePassage]:
+        load(research_id)
+        return store.list_passages(research_id, model_code)
 
     @router.get("/{research_id}/evidence/{evidence_id}")
     def evidence(research_id: str, evidence_id: str) -> Evidence:

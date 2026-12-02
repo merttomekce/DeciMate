@@ -2,6 +2,8 @@
 
 ## 2026-12-02
 
+- **Update**. Added version 3 source documents, citable passages, and exact-model retrieval for synthetic TV reviews. See the [database handoff](concepts/database.md).
+
 - **Update**. Added [SQLite schema version 2](concepts/database.md) with candidate lookup by exact model code and historical evidence lookup through the existing API.
 
 - **Update**. Added the [shared database baseline](concepts/database.md) with schema versioning and queryable brief confirmations. Pinned Visualize for team review of database and agent relationships.

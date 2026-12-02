@@ -31,6 +31,34 @@ class ResearchTest(TestCase):
         self.assertIn("event: complete", response.text)
         return self.client.get(url).json()
 
+    def test_fixture_review_citations_survive_restart_and_match_exact_variant(self) -> None:
+        state = self.create("TV under 30,000 TL")
+        url = f"/api/research/{state['id']}"
+        self.confirm(url, state["brief"])
+        self.run_catalog(url)
+
+        def passages(client, model):
+            response = client.get(f"{url}/passages", params={"model_code": model})
+            self.assertEqual(response.status_code, 200)
+            return response.json()
+
+        large = passages(self.client, "VISTA-55")
+        small = passages(self.client, "VISTA-50")
+        self.assertEqual({row["text"] for row in large}, {
+            "Kurulumu kolaydı.", "Karanlık sahnelerde ayrıntılar belirgin.", "Ayakları kolayca taktım.",
+        })
+        self.assertEqual(len({row["document_id"] for row in large}), 2)
+        self.assertEqual(len(small), 2)
+        self.assertEqual({row["model_code"] for row in small}, {"VISTA-50"})
+        self.assertEqual(passages(self.client, "VISTA"), [])
+        for row in large:
+            self.assertEqual(row["mode"], "fixture")
+            self.assertEqual(row["kind"], "review")
+            self.assertTrue(row["source_url"].startswith("https://example.invalid/reviews/vista-55/"))
+            self.assertTrue(row["checked_at"])
+        with TestClient(create_app(self.database)) as reopened:
+            self.assertEqual(passages(reopened, "VISTA-55"), large)
+
     def test_tv_journey_preserves_evidence_and_decisions_across_restart(self) -> None:
         research = self.create("I want a TV, at least 50 inches, up to 30,000 TL for movies.")
         url = f"/api/research/{research['id']}"

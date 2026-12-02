@@ -47,6 +47,28 @@ class ResearchStoreTest(TestCase):
         self.assertEqual(store.get(research.id), (research, 3))
         self.assertEqual(store.list_brief_revisions(research.id), research.history)
 
+    def test_version_two_upgrade_preserves_existing_research_without_fabricating_reviews(self) -> None:
+        directory = self.enterContext(TemporaryDirectory())
+        path = Path(directory) / "research.db"
+        store = ResearchStore(path)
+        self.addCleanup(store.close)
+        store.start()
+        brief = Brief(category="television")
+        research = Research(request="TV", brief=brief)
+        confirm_brief(research, brief)
+        complete_research(research, FixtureCatalog().discover(brief))
+        store.create(research)
+        store.close()
+        with connect(path, autocommit=False) as database:
+            database.execute("DROP TABLE source_passage")
+            database.execute("DROP TABLE source_document")
+            database.execute("PRAGMA user_version = 2")
+        database.close()
+
+        store.start()
+        self.assertEqual(store.get(research.id), (research, 1))
+        self.assertEqual(store.list_passages(research.id, "VISTA-55"), [])
+
     def test_v1_backfill_and_offer_history_are_scoped_to_the_research(self) -> None:
         directory = self.enterContext(TemporaryDirectory())
         path = Path(directory) / "research.db"
@@ -65,6 +87,8 @@ class ResearchStoreTest(TestCase):
 
         # Reproduce the v1 schema with the saved research snapshot and brief history.
         with connect(path, autocommit=False) as database:
+            database.execute("DROP TABLE source_passage")
+            database.execute("DROP TABLE source_document")
             database.execute("DROP TABLE research_evidence")
             database.execute("DROP TABLE research_candidate")
             database.execute("PRAGMA user_version = 1")

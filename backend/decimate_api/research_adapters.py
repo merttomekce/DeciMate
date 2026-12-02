@@ -1,9 +1,9 @@
 import re
 from datetime import timedelta
 from decimal import Decimal
-from typing import NamedTuple, Protocol
+from typing import NamedTuple, Protocol, runtime_checkable
 
-from .research_models import Brief, Candidate, Category, Evidence, EvidenceField, now
+from .research_models import Brief, Candidate, Category, Evidence, EvidenceField, SourceDocument, now
 
 
 class BriefInterpreter(Protocol):
@@ -95,7 +95,7 @@ _TELEVISIONS = (
     Item("compact-43", "Compact 43", 24_000, 43, "Lower sample cost in a smaller size."),
     Item("frame-55", "Frame 55", 29_900, 55, "Larger screen within the sample budget."),
     Item("unclear-50", "Unclear 50", 27_500, None, "Screen size needs verification."),
-    Item("balanced-50", "Balanced 50", 28_500, 50, "Mid-range sample cost."),
+    Item("balanced-50", "Vista 50", 28_500, 50, "Mid-range sample cost."),
     Item("archive-55", "Archive 55", 25_000, 55, "Only a historical sample price.", True),
 )
 _LAPTOPS = (
@@ -108,7 +108,33 @@ _LAPTOPS = (
 )
 
 
+_REVIEWS = {
+    "vista-55": ("VISTA-55", ("Kurulumu kolaydı.\n\nKaranlık sahnelerde ayrıntılar belirgin.", "Ayakları kolayca taktım.")),
+    "balanced-50": ("VISTA-50", ("Menü geçişleri yavaş.", "Ekran küçük odama uygun.")),
+}
+
+
+@runtime_checkable
+class DocumentCatalog(Protocol):
+    def documents(self, candidates: list[Candidate]) -> list[tuple[str, SourceDocument]]: ...
+
+
 class FixtureCatalog:
+    def documents(self, candidates: list[Candidate]) -> list[tuple[str, SourceDocument]]:
+        documents = []
+        checked_at = now()
+        for candidate in candidates:
+            if candidate.id not in _REVIEWS:
+                continue
+            model_code, reviews = _REVIEWS[candidate.id]
+            for index, text in enumerate(reviews, start=1):
+                document = SourceDocument(
+                    model_code=model_code, kind="review", mode="fixture", checked_at=checked_at,
+                    source_url=f"https://example.invalid/reviews/{candidate.id}/{index}", text=text,
+                )
+                documents.append((candidate.id, document))
+        return documents
+
     def discover(self, brief: Brief) -> list[Candidate]:
         entries = {"television": _TELEVISIONS, "laptop": _LAPTOPS}.get(brief.category, ())
         checked_at = now()
@@ -129,5 +155,10 @@ class FixtureCatalog:
                     if field == "price_try" and item.old_price else checked_at,
                     mode="fixture",
                 ))
-            candidates.append(Candidate(id=item.id, name=item.name, note=item.note, evidence=evidence))
+            reviews = _REVIEWS.get(item.id)
+            model_code = reviews[0] if reviews else None
+            candidates.append(Candidate(
+                id=item.id, name=item.name, note=item.note, evidence=evidence,
+                model_code=model_code,
+            ))
         return candidates

@@ -8,7 +8,8 @@ from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
-from .research_models import Candidate, DecisionEvent, Evidence, Research, ResearchSummary, now
+from .research_models import Candidate, DecisionEvent, Evidence, Research, ResearchSummary, SourceDocument, SourcePassage, now
+from .source_store import read_passages, record_documents, source_tables
 
 
 class Base(DeclarativeBase):
@@ -22,6 +23,9 @@ class ResearchRow(Base):
     revision: Mapped[int]
     updated_at: Mapped[datetime]
     snapshot: Mapped[dict] = mapped_column(JSON)
+
+
+documents, passages = source_tables(Base.metadata)
 
 
 class BriefRevisionRow(Base):
@@ -132,11 +136,18 @@ def _enable_foreign_keys(dbapi_connection, _connection_record) -> None:
 def _upgrade_schema(connection: Connection) -> None:
     connection.exec_driver_sql("BEGIN IMMEDIATE")
     version = connection.exec_driver_sql("PRAGMA user_version").scalar_one()
-    if version == 2:
+    if version == 3:
         return
-    if version not in (0, 1):
+    if version in (0, 1):
+        _upgrade_to_v2(connection, version)
+    elif version != 2:
         raise RuntimeError(f"Unsupported DeciMate database schema version: {version}")
+    documents.create(connection)
+    passages.create(connection)
+    connection.exec_driver_sql("PRAGMA user_version = 3")
 
+
+def _upgrade_to_v2(connection: Connection, version: int) -> None:
     if version == 0:
         ResearchRow.__table__.create(connection, checkfirst=True)
         BriefRevisionRow.__table__.create(connection)
@@ -215,7 +226,12 @@ class ResearchStore:
             row = session.get(EvidenceRow, (research_id, evidence_id))
             return Evidence.model_validate(row.observation) if row else None
 
-    def save(self, research: Research, revision: int) -> bool:
+    def list_passages(self, research_id: str, model_code: str) -> list[SourcePassage]:
+        with Session(self.engine) as session:
+            return read_passages(session, research_id, model_code, documents, passages)
+
+    def save(self, research: Research, revision: int,
+             sources: list[tuple[str, SourceDocument]] | None = None) -> bool:
         with Session(self.engine) as session:
             result = session.execute(
                 update(ResearchRow)
@@ -226,5 +242,7 @@ class ResearchStore:
                 return False
             _write_brief_revisions(session, research)
             _write_candidates_and_evidence(session, research)
+            if sources:
+                record_documents(session, research, sources, documents, passages)
             session.commit()
             return True

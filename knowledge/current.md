@@ -21,4 +21,4 @@ The [architecture](concepts/architecture.md) and [roadmap](roadmap.md) describe 
 
 ## Next milestone
 
-Extend the [shared database foundation](roadmap.md#shared-database-foundation) with reusable source documents and passages for retrieval and review analysis. In parallel, choose the first live adapter and verify its inputs, provenance, and failure behavior with the existing brief and research interfaces. Track provider choices and bounds in [open questions](questions.md).
+The main backend stores source documents and paragraphs for new TV demo runs. Build retrieval over the persisted passage IDs and verify exact-model citations. In parallel, choose the first live adapter and verify its inputs, provenance, and failure behavior with the existing brief and research interfaces. Track provider choices and bounds in [open questions](questions.md).

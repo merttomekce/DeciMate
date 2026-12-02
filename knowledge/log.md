@@ -2,6 +2,8 @@
 
 ## 2026-12-02
 
+- **Evaluation**. Recorded the [Turkish review benchmark](acceptance.md#turkish-review-retrieval-benchmark) and measured seven exact citation sets across ten BM25 queries.
+
 - **Update**. Added bounded lexical passage search with session and model isolation and persisted citations.
 
 - **Update**. Added version 3 source documents, citable passages, and exact-model retrieval for synthetic TV reviews. See the [database handoff](concepts/database.md).

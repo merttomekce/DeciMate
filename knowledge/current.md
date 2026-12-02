@@ -21,4 +21,4 @@ The [architecture](concepts/architecture.md) and [roadmap](roadmap.md) describe 
 
 ## Next milestone
 
-The main backend stores source documents and paragraphs for new TV demo runs. The first retrieval endpoint ranks exact-model passages by lexical relevance. Compare its citations with Qwen embedding and Qdrant retrieval on the same fixtures next. In parallel, choose the first live adapter and verify its inputs, provenance, and failure behavior with the existing brief and research interfaces. Track provider choices and bounds in [open questions](questions.md).
+The main backend stores source documents and paragraphs for new TV demo runs. The first retrieval endpoint ranks exact-model passages by lexical relevance. The [Turkish review benchmark](acceptance.md#turkish-review-retrieval-benchmark) records baseline results for ten questions. Compare Qwen embedding and Qdrant retrieval against those labels next. In parallel, choose the first live adapter and verify its inputs, provenance, and failure behavior with the existing brief and research interfaces. Track provider choices and bounds in [open questions](questions.md).

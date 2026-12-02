@@ -1,5 +1,11 @@
 # Update log
 
+## 2026-12-02
+
+- **Update**. Added the [shared database baseline](concepts/database.md) with schema versioning and queryable brief confirmations. Pinned Visualize for team review of database and agent relationships.
+
+- **Update**. Expanded the [roadmap](roadmap.md#shared-database-foundation) with the proposed shared database contract, developer handoffs, and migration checks for the existing prototype.
+
 ## 2026-11-28
 
 - **Update**. Established the [v0.1 prototype plan](playbooks/prototype-v0-1.md) and verified the local demo from brief confirmation through saved decision history.

@@ -13,6 +13,7 @@ from .research_models import (
     ResearchSummary, SelectionRequest, SourcePassage,
 )
 from .research_store import ResearchStore
+from .review_agent import Classifier, ReviewAgentError, ReviewSummary, fixture_themes, summarize
 
 
 def _sse(event: str, data: dict) -> str:
@@ -29,6 +30,7 @@ def _candidate(research: Research, candidate_id: str) -> Candidate:
 def research_router(
     store: ResearchStore, interpreter: BriefInterpreter, catalog: ResearchCatalog,
     semantic_search: Callable[[str, str, list[SourcePassage], str, int], list[SourcePassage]] | None = None,
+    review_model: Classifier | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/api/research", tags=["research"])
 
@@ -89,6 +91,18 @@ def research_router(
         return StreamingResponse(
             events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"},
         )
+
+    @router.get("/{research_id}/review-summary")
+    def review_summary(research_id: str, model_code: str,
+                       method: Literal["fixture", "model"] = "fixture") -> ReviewSummary:
+        load(research_id)
+        classifier = fixture_themes if method == "fixture" else review_model
+        if classifier is None:
+            raise HTTPException(503, "Configure a review model to enable model synthesis.")
+        try:
+            return summarize(model_code, store.list_passages(research_id, model_code), classifier)
+        except ReviewAgentError as exc:
+            raise HTTPException(502, str(exc)) from exc
 
     @router.get("/{research_id}/passages")
     def passages(research_id: str, model_code: str) -> list[SourcePassage]:

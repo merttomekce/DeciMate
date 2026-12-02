@@ -44,6 +44,13 @@ class ResearchTest(TestCase):
 
         large = passages(self.client, "VISTA-55")
         small = passages(self.client, "VISTA-50")
+        response = self.client.get(f"{url}/review-summary", params={"model_code": "VISTA-55"})
+        self.assertEqual(response.status_code, 200)
+        summary = response.json()
+        self.assertEqual(summary["review_count"], 2)
+        setup = next(theme for theme in summary["themes"] if theme["label"] == "Kurulum")
+        self.assertEqual(setup["positive"]["review_count"], 2)
+        self.assertTrue(all(citation in large for citation in setup["positive"]["citations"]))
         self.assertEqual({row["text"] for row in large}, {
             "Kurulumu kolaydı.", "Karanlık sahnelerde ayrıntılar belirgin.", "Ayakları kolayca taktım.",
         })

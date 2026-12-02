@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from .research_adapters import BriefInterpreter, DemoBriefInterpreter, FixtureCatalog, ResearchCatalog
 from .research_routes import research_router
 from .research_store import ResearchStore
+from .review_agent import LocalReviewModel
 
 DEFAULT_DATABASE = Path(__file__).resolve().parents[1] / "data" / "decimate.sqlite3"
 
@@ -32,8 +33,11 @@ def create_app(
     if model_dir := environ.get("DECIMATE_EMBEDDING_DIR"):
         from .semantic_search import SemanticSearch
         semantic_search = SemanticSearch(Path(model_dir)).search
+    review_model = None
+    if review_url := environ.get("DECIMATE_REVIEW_BASE_URL"):
+        review_model = LocalReviewModel(review_url, environ["DECIMATE_REVIEW_MODEL"])
     api.include_router(research_router(
-        store, interpreter or DemoBriefInterpreter(), catalog or FixtureCatalog(), semantic_search,
+        store, interpreter or DemoBriefInterpreter(), catalog or FixtureCatalog(), semantic_search, review_model,
     ))
 
     @api.get("/api/health")

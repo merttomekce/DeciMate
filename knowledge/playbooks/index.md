@@ -6,3 +6,4 @@
 - [Knowledge maintenance](knowledge-maintenance.md) - Authoring, provenance, and validation for the shared bundle.
 
 - [Semantic retrieval](semantic-retrieval.md) - Local setup, indexing and benchmark commands.
+- [Review synthesis](review-synthesis.md) - Fixture and local model modes, source resolution, and distinct review counts.

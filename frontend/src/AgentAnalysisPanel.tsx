@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-import { analyzeResearch, explainResearch, type AgentAnalysis } from "./agentModel";
+import { analyzeResearch, type AgentAnalysis, type AgentAnalysisResult } from "./agentModel";
 import { evidenceLink, type Research } from "./research";
 
 const nextSteps: Record<NonNullable<AgentAnalysis["advice"]>["next_step"], string> = {
@@ -12,23 +12,34 @@ const nextSteps: Record<NonNullable<AgentAnalysis["advice"]>["next_step"], strin
   review_decisions: "Review previous decisions before reconsidering the remaining candidates.",
 };
 
-export function AgentAnalysisPanel({ research, connected }: { research: Research; connected: boolean }) {
-  const [report, setReport] = useState<AgentAnalysis | null>(null);
-  const [explanation, setExplanation] = useState("");
+const specialistLabels: Record<AgentAnalysis["specialists"][number]["name"], string> = {
+  specifications: "Specifications",
+  prices: "Prices",
+  experiences: "User reviews",
+};
+
+export function AgentAnalysisPanel({ research, connected, onUpdate }: {
+  research: Research;
+  connected: boolean;
+  onUpdate: (next: Research) => void;
+}) {
+  const [result, setResult] = useState<AgentAnalysisResult | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const current = result?.research.history.at(-1)?.id === research.history.at(-1)?.id ? result : null;
+  const report = current?.report;
   const advice = report?.advice;
   const usesModel = research.mode === "model";
+  const explain = usesModel && connected;
 
   async function run() {
     setError("");
     setBusy(true);
-    setExplanation("");
+    setResult(null);
     try {
-      setReport(await analyzeResearch(research.id));
-      if (usesModel) {
-        setExplanation((await explainResearch(research.id)).text);
-      }
+      const next = await analyzeResearch(research.id, explain);
+      setResult(next);
+      onUpdate(next.research);
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : "The analysis did not finish.");
     } finally {
@@ -47,12 +58,13 @@ export function AgentAnalysisPanel({ research, connected }: { research: Research
     <section className="panel agent-panel">
       <div className="section-head">
         <h2>Agent analysis</h2>
-        <button disabled={busy || (usesModel && !connected)} onClick={() => void run()}>
-          {busy ? "Analyzing…" : usesModel ? "Analyze with model" : "Analyze candidates"}
+        <button disabled={busy} onClick={() => void run()}>
+          {busy ? "Analyzing…" : explain ? "Analyze with model" : "Analyze candidates"}
         </button>
       </div>
-      {usesModel && !connected && <p className="notice">Connect a model to analyze this research.</p>}
+      {usesModel && !connected && <p className="notice">Connect a model for an explanation.</p>}
       {error && <p role="alert" className="error">{error}</p>}
+      {current?.explanation_error && <p role="alert" className="error">{current.explanation_error}</p>}
       {report?.status === "awaiting_confirmation" && <p className="notice">Confirm the buying brief first.</p>}
       {advice && (
         <>
@@ -61,6 +73,18 @@ export function AgentAnalysisPanel({ research, connected }: { research: Research
           {!!advice.tradeoffs.length && <ul className="agent-tradeoffs">{advice.tradeoffs.map((item) =>
             <li key={item.field + ":" + item.candidate_ids.join(":")}>{item.description}{sources(item.evidence_ids)}</li>,
           )}</ul>}
+          {!!report?.specialists.length && <ul aria-label="Specialist results">
+            {report.specialists.map((item) => <li key={item.name}>
+              {specialistLabels[item.name]} · {item.status}
+            </li>)}
+          </ul>}
+          {!!advice.preference_findings.length && <ul aria-label="Review findings">
+            {advice.preference_findings.map((item) => <li key={item.id}>
+              <strong>{research.candidates.find((candidate) => candidate.id === item.candidate_id)?.name ?? item.candidate_id}</strong>
+              {" · "}{item.preference}{" · "}{item.summary}{" "}
+              <a href={item.source_url} target="_blank" rel="noreferrer">Source</a>
+            </li>)}
+          </ul>}
           {!!report?.compatibility.length && <details>
             <summary>Compatibility checks</summary>
             <ul className="agent-checks">{report.compatibility.map((item) => {
@@ -73,8 +97,8 @@ export function AgentAnalysisPanel({ research, connected }: { research: Research
               </li>;
             })}</ul>
           </details>}
-          {explanation && <div className="notice model-explanation">
-            <strong>Model explanation</strong><p>{explanation}</p>
+          {current?.explanation && <div className="notice model-explanation">
+            <strong>Model explanation</strong><p>{current.explanation}</p>
           </div>}
         </>
       )}

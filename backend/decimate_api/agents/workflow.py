@@ -1,8 +1,11 @@
 from typing import Literal, NotRequired, TypedDict
+from datetime import datetime
 
 from langgraph.graph import END, START, StateGraph
+from pydantic import HttpUrl
 
 from ..compatibility import CompatibilityAssessment, assess_compatibility
+from ..decisions import is_user_excluded
 from ..research_models import Candidate, Constraint, Evidence, EvidenceField, Research, now
 from .contracts import (
     EvidenceSpecialist, ExperienceSpecialist, PreferenceFinding, SpecialistRun,
@@ -14,6 +17,7 @@ from .decision_support import build_decision_advice
 class WorkflowState(TypedDict):
     research: Research
     candidates: NotRequired[list[Candidate]]
+    user_exclusions: NotRequired[set[str]]
     assessments: NotRequired[list[CompatibilityAssessment]]
     findings: NotRequired[list[PreferenceFinding]]
     specialists: NotRequired[list[SpecialistRun]]
@@ -25,7 +29,7 @@ def _unresolved(state: WorkflowState, constraint: Constraint) -> list[Candidate]
     at = now()
     result = []
     for candidate in state["candidates"]:
-        if candidate.status == "eliminated":
+        if candidate.id in state["user_exclusions"]:
             continue
         assessment = assess_compatibility(brief, candidate, at=at)
         if assessment.status == "pending" and any(
@@ -33,6 +37,20 @@ def _unresolved(state: WorkflowState, constraint: Constraint) -> list[Candidate]
         ):
             result.append(candidate)
     return result
+
+
+def _validate_live_observation(item: Evidence, at: datetime) -> Evidence:
+    item = Evidence.model_validate(item.model_dump())
+    url = HttpUrl(item.source_url or "")
+    if (item.mode != "live" or not item.id.strip() or not item.source_label.strip()
+            or url.username is not None or url.password is not None
+            or item.checked_at.utcoffset() is None or item.checked_at > at):
+        raise ValueError("Specialist evidence needs valid live provenance.")
+    if item.value is not None and not 0 < item.value < float("inf"):
+        raise ValueError("Specialist evidence needs a positive, finite value when supplied.")
+    if item.verification == "verified" and (item.value is None or not (item.quote or "").strip()):
+        raise ValueError("Verified specialist evidence needs a value and source passage.")
+    return item
 
 
 def _enrich(
@@ -51,7 +69,7 @@ def _enrich(
             state["research"].brief.model_copy(deep=True),
             tuple(candidate.model_copy(deep=True) for candidate in requested),
         )
-    except SpecialistUnavailable:
+    except (SpecialistUnavailable, TimeoutError):
         return {"specialists": [*state["specialists"], SpecialistRun(name=name, status="unavailable", candidate_ids=ids)]}
     if any(candidate_id not in ids for candidate_id in observations):
         raise ValueError(f"{name} returned evidence for a candidate outside its request.")
@@ -60,12 +78,15 @@ def _enrich(
         evidence.id: (candidate.id, evidence)
         for candidate in state["candidates"] for evidence in candidate.evidence
     }
+    at = now()
     candidates = []
     for candidate in state["candidates"]:
         additions = []
         for item in observations.get(candidate.id, ()):
             if item.field != field:
                 raise ValueError(f"{name} returned evidence for an unexpected field.")
+            if state["research"].mode == "model":
+                item = _validate_live_observation(item, at)
             previous = known.get(item.id)
             if previous is not None and previous != (candidate.id, item):
                 raise ValueError(f"{name} reused an evidence ID for a different observation.")
@@ -87,8 +108,10 @@ def build_research_graph(
 ):
     """Compile the workflow. Invoke with a research snapshot and consume its report."""
     def prepare(state: WorkflowState) -> dict:
+        research = state["research"]
         return {
-            "candidates": [candidate.model_copy(deep=True) for candidate in state["research"].candidates],
+            "candidates": [candidate.model_copy(deep=True) for candidate in research.candidates],
+            "user_exclusions": {item.id for item in research.candidates if is_user_excluded(research, item)},
             "specialists": [],
             "findings": [],
         }
@@ -120,7 +143,7 @@ def build_research_graph(
 
     def eligible_candidates(state: WorkflowState) -> list[Candidate]:
         ids = {assessment.candidate_id for assessment in state["assessments"] if assessment.status == "eligible"}
-        return [candidate for candidate in state["candidates"] if candidate.id in ids and candidate.status != "eliminated"]
+        return [item for item in state["candidates"] if item.id in ids and item.id not in state["user_exclusions"]]
 
     def after_compatibility(state: WorkflowState) -> Literal["experiences", "decision_support"]:
         if experiences is not None and state["research"].brief.preferences and eligible_candidates(state):
@@ -137,7 +160,7 @@ def build_research_graph(
                 brief.model_copy(deep=True),
                 tuple(candidate.model_copy(deep=True) for candidate in candidates),
             )
-        except SpecialistUnavailable:
+        except (SpecialistUnavailable, TimeoutError):
             return {"specialists": [
                 *state["specialists"], SpecialistRun(name="experiences", status="unavailable", candidate_ids=ids),
             ]}
@@ -158,7 +181,9 @@ def build_research_graph(
         return {"report": WorkflowReport(
             status="ready",
             compatibility=state["assessments"],
-            advice=build_decision_advice(state["candidates"], state["assessments"], state["findings"]),
+            advice=build_decision_advice(
+                state["candidates"], state["assessments"], state["findings"], state["user_exclusions"],
+            ),
             specialists=state["specialists"],
         )}
 

@@ -15,6 +15,7 @@ status: stable
 - The main workspace organizes saved research, brief, candidates, comparison, final choice, and history. It accepts manual source links and stores their observations and user verification in SQLite.
 - The main workspace uses the connected model to draft briefs, extract candidates from supplied product excerpts, and explain the LangGraph report. New research uses the demo workflow when there is no model connection. Local accounts keep research and reusable connection settings separate in SQLite. Provider keys expire with the [model session](concepts/model-sessions.md). The [handoff checklist](playbooks/mert-agent-workflow.md) defines specialist adapter inputs and report outputs.
 - Local visitors start on a dedicated sign-in screen. Registration and guest access have separate pages. Signing in opens the account workspace.
+- The Decision analysis route accepts configured specialist adapters for model research. It records validated evidence in SQLite and can explain the same report with a connected model. API tests exercise the integration with local callbacks.
 
 ## Proposed direction
 
@@ -22,4 +23,4 @@ The [architecture](concepts/architecture.md) and [roadmap](roadmap.md) describe 
 
 ## Next milestone
 
-Choose the first live adapter and verify its inputs, provenance, and failure behavior with the existing brief and research interfaces. The demo catalog and manual source entry already exercise those boundaries. Track provider choices and bounds in [open questions](questions.md).
+Agree on the shared evidence fields and connect the first real specialist adapter. Verify provenance, failure behavior, and progress on a real-source run. Track provider choices and bounds in [open questions](questions.md).

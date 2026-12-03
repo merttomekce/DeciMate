@@ -111,6 +111,28 @@ class AgentWorkflowTest(TestCase):
         self.assertEqual(report.advice.next_step, "verify_evidence")
         self.assertEqual(report.specialists[0].status, "unavailable")
 
+    def test_stale_automatic_rejection_is_refreshed_but_user_exclusion_stays(self) -> None:
+        expired = candidate("expired", observation("expired-price", "price_try", 33_000),
+                            observation("expired-screen", "screen_inches", 55))
+        excluded = candidate("excluded", observation("excluded-screen", "screen_inches", 55))
+        research = self.session()
+        complete_research(research, [expired, excluded])
+        self.assertEqual(expired.status, "eliminated")
+        expired.evidence[0].checked_at -= timedelta(days=2)
+        excluded.status = "eliminated"
+
+        requested = []
+
+        def prices(_, candidates):
+            requested.extend(item.id for item in candidates)
+            return {"expired": [observation("fresh-price", "price_try", 28_000)]}
+
+        report = build_research_graph(prices=prices).invoke({"research": research})["report"]
+        self.assertEqual(requested, ["expired"])
+        self.assertEqual(report.advice.eligible_candidate_ids, ["expired"])
+        self.assertEqual(report.advice.pending_candidate_ids, [])
+        self.assertEqual(expired.status, "eliminated")
+
     def test_live_price_without_source_cannot_use_a_fixture_as_fallback(self) -> None:
         live = observation("source-missing", "price_try", 32_000).model_copy(update={"mode": "live"})
         item = candidate(

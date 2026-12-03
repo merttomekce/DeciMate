@@ -29,6 +29,11 @@ export type ModelSource = { url: string; text: string; checked: boolean };
 
 export interface AgentAnalysis {
   status: "awaiting_confirmation" | "ready";
+  specialists: {
+    name: "specifications" | "prices" | "experiences";
+    status: "completed" | "unavailable";
+    candidate_ids: string[];
+  }[];
   compatibility: {
     candidate_id: string;
     status: "eligible" | "incompatible" | "pending";
@@ -50,8 +55,23 @@ export interface AgentAnalysis {
       description: string;
       evidence_ids: string[];
     }[];
+    preference_findings: {
+      id: string;
+      candidate_id: string;
+      preference: string;
+      summary: string;
+      source_url: string;
+      checked_at: string;
+    }[];
     user_confirmation_required: true;
   } | null;
+}
+
+export interface AgentAnalysisResult {
+  research: Research;
+  report: AgentAnalysis;
+  explanation: string | null;
+  explanation_error: string | null;
 }
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
@@ -75,10 +95,8 @@ export const saveModelProfile = (profile: ModelProfile) => request<ModelProfile[
 export const draftWithModel = (message: string) => request<Research>("/research", post({ request: message }));
 export const runWithModel = (id: string, sources: ModelSource[]) =>
   request<Research>("/research/" + encodeURIComponent(id) + "/run", post({ sources }));
-export const analyzeResearch = (id: string) =>
-  request<AgentAnalysis>("/research/" + encodeURIComponent(id) + "/analysis");
-export const explainResearch = (id: string) =>
-  request<{ text: string }>("/research/" + encodeURIComponent(id) + "/explanation", { method: "POST" });
+export const analyzeResearch = (id: string, explain: boolean) =>
+  request<AgentAnalysisResult>("/research/" + encodeURIComponent(id) + "/analysis", post({ explain }));
 
 function post(payload: object): RequestInit {
   return { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) };

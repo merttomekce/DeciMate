@@ -328,8 +328,9 @@ function Workspace({ account, onAccountChange }: {
             />}
             {view === "decision" && <>
               <AgentAnalysisPanel
-                key={[research.id, research.history.at(-1)?.id].join(":")}
+                key={research.id}
                 research={research} connected={connected}
+                onUpdate={(next) => setResearch((current) => current === research ? next : current)}
               />
               <DecisionSummary research={research} busy={!!busy} onOpen={openCandidate}
                 onChoose={(id) => void perform("Saving final choice…", () => saveSelection(research.id, id))}

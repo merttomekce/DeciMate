@@ -1,5 +1,5 @@
 from collections.abc import Mapping, Sequence
-from typing import Literal, Protocol
+from typing import Literal, Protocol, TypedDict
 
 from pydantic import AwareDatetime, BaseModel, Field, HttpUrl
 
@@ -32,6 +32,12 @@ class ExperienceSpecialist(Protocol):
     def __call__(
         self, brief: Brief, candidates: tuple[Candidate, ...], /,
     ) -> Sequence[PreferenceFinding]: ...
+
+
+class SpecialistAdapters(TypedDict, total=False):
+    specifications: EvidenceSpecialist
+    prices: EvidenceSpecialist
+    experiences: ExperienceSpecialist
 
 
 class SpecialistRun(BaseModel):

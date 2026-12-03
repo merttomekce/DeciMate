@@ -10,6 +10,7 @@ Constraint = Literal["budget", "screen"]
 EvidenceField = Literal["price_try", "screen_inches"]
 EventKind = Literal[
     "brief_confirmed", "brief_changed", "research_completed", "candidate_added", "candidate_evaluated",
+    "evidence_collected",
     "user_eliminated", "user_shortlisted", "decision_reversed",
     "final_selected", "final_cleared",
 ]

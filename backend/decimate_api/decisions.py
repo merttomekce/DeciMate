@@ -14,6 +14,13 @@ def _latest_choice(research: Research, candidate: Candidate) -> DecisionEvent | 
     ), None)
 
 
+def is_user_excluded(research: Research, candidate: Candidate) -> bool:
+    if candidate.status != "eliminated":
+        return False
+    choice = _latest_choice(research, candidate)
+    return not candidate.failed_constraints or (choice is not None and choice.kind == "user_eliminated")
+
+
 def _evaluate(research: Research, candidate: Candidate) -> None:
     choice = _latest_choice(research, candidate)
     assessment = assess_compatibility(research.brief, candidate)
@@ -90,6 +97,25 @@ def complete_research(
     ))
     for candidate in candidates:
         _record_evaluation(research, candidate)
+
+
+def record_specialist_evidence(research: Research, candidates: list[Candidate]) -> bool:
+    changed = False
+    for candidate, enriched in zip(research.candidates, candidates, strict=True):
+        additions = enriched.evidence[len(candidate.evidence):]
+        if not additions:
+            continue
+        changed = True
+        candidate.evidence.extend(additions)
+        research.history.append(DecisionEvent(
+            kind="evidence_collected", candidate_id=candidate.id,
+            reason=f"Recorded {len(additions)} specialist observations.",
+            evidence_ids=[item.id for item in additions],
+        ))
+        _record_evaluation(research, candidate)
+    if changed:
+        _clear_ineligible_selection(research)
+    return changed
 
 
 def add_candidate(research: Research, payload: ManualCandidateRequest) -> None:

@@ -37,9 +37,10 @@ def build_decision_advice(
     candidates: list[Candidate],
     assessments: list[CompatibilityAssessment],
     findings: list[PreferenceFinding],
+    user_exclusions: set[str],
 ) -> DecisionAdvice:
     statuses = {item.candidate_id: item.status for item in assessments}
-    visible = [candidate for candidate in candidates if candidate.status != "eliminated"]
+    visible = [candidate for candidate in candidates if candidate.id not in user_exclusions]
     eligible = [candidate for candidate in visible if statuses[candidate.id] == "eligible"]
     pending = [candidate.id for candidate in visible if statuses[candidate.id] == "pending"]
     incompatible = [item.candidate_id for item in assessments if item.status == "incompatible"]

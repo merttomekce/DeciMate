@@ -1,5 +1,15 @@
 # Update log
 
+## 2026-12-03
+
+- **Integration**. Merged account-scoped research and specialist analysis with SQLite passage storage and historical evidence.
+
+- **Update**. Connected Decision analysis to optional research specialists, revision-checked evidence persistence, and an explanation of the same report. Tested the [adapter handoff](playbooks/mert-agent-workflow.md) with local callbacks.
+- **Verification**. A local browser smoke test displayed a cited review and an eligible TV after its price was collected from a test callback. The TV remained eligible after reload.
+- **Update**. Added dedicated sign-in and registration screens, with an explicit guest workspace entry.
+- **Update**. Added local sign-in and account-scoped research and connection settings. Existing research remains available in the guest workspace.
+- **Verification**. Ran brief drafting, candidate extraction, compatibility checks and the decision explanation against local oMLX with two synthetic excerpts. [Model sessions](concepts/model-sessions.md)
+
 ## 2026-12-02
 
 - **Update**. Added the [review synthesis agent](playbooks/review-synthesis.md) with model-scoped citations, distinct review counts, and refresh handling.
@@ -17,6 +27,13 @@
 - **Update**. Added the [shared database baseline](concepts/database.md) with schema versioning and queryable brief confirmations. Pinned Visualize for team review of database and agent relationships.
 
 - **Update**. Expanded the [roadmap](roadmap.md#shared-database-foundation) with the proposed shared database contract, developer handoffs, and migration checks for the existing prototype.
+
+## 2026-12-01
+
+- **Update**. Added the [agent workflow and team handoffs](playbooks/mert-agent-workflow.md). The compatibility evaluator also serves the existing Python decision rules.
+- **Update**. Connected the agent report to Decision and added optional cloud BYOK and local model sessions. Verified the local OpenAI-compatible HTTP path and the cloud adapter contract.
+- **Fix**. Preserved the original Host through Vite so browser-origin model requests pass the same-origin check.
+- **Update**. Connected model research to brief drafting, source extraction and the decision explanation. Added local presets for endpoint and model settings while keeping API keys in session memory.
 
 ## 2026-11-28
 

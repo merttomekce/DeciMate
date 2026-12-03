@@ -1,12 +1,8 @@
-from datetime import timedelta
-
+from .compatibility import assess_compatibility
 from .research_models import (
     Brief, Candidate, CandidateStatus, Constraint, DecisionEvent, DecisionRequest,
     Evidence, EvidenceField, ManualCandidateRequest, Research, new_id, now,
 )
-
-PRICE_MAX_AGE = timedelta(days=1)
-
 
 def _latest_choice(research: Research, candidate: Candidate) -> DecisionEvent | None:
     reversed_ids = {event.reverses for event in research.history if event.reverses}
@@ -18,50 +14,31 @@ def _latest_choice(research: Research, candidate: Candidate) -> DecisionEvent | 
     ), None)
 
 
-def _assessment(candidate: Candidate, brief: Brief) -> tuple[list[Constraint], list[str], list[str]]:
-    evidence = {item.field: item for item in candidate.evidence}
-    price = evidence.get("price_try")
-    screen = evidence.get("screen_inches")
-    failed: list[Constraint] = []
-    reasons = []
-    pending = []
-    if brief.budget_try is not None:
-        if price is not None and now() - price.checked_at > PRICE_MAX_AGE:
-            pending.append("Price is historical and needs a fresh check.")
-        elif not _verified(price):
-            pending.append("Price needs verification.")
-        elif price.value > brief.budget_try:
-            failed.append("budget")
-            reasons.append(f"Price {price.value:,.0f} TL exceeds the {brief.budget_try:,.0f} TL limit.")
-    if brief.min_screen_inches is not None:
-        if not _verified(screen):
-            pending.append("Screen size needs verification.")
-        elif screen.value < brief.min_screen_inches:
-            failed.append("screen")
-            reasons.append(f"Screen {screen.value:g} in is below the {brief.min_screen_inches:g} in minimum.")
-    return failed, reasons, pending
-
-
-def _verified(evidence: Evidence | None) -> bool:
-    return evidence is not None and evidence.verification == "verified" and evidence.value is not None
+def is_user_excluded(research: Research, candidate: Candidate) -> bool:
+    if candidate.status != "eliminated":
+        return False
+    choice = _latest_choice(research, candidate)
+    return not candidate.failed_constraints or (choice is not None and choice.kind == "user_eliminated")
 
 
 def _evaluate(research: Research, candidate: Candidate) -> None:
     choice = _latest_choice(research, candidate)
-    failed, reasons, pending = _assessment(candidate, research.brief)
+    assessment = assess_compatibility(research.brief, candidate)
+    failed = [check for check in assessment.checks if check.outcome == "fail"]
+    pending = [check for check in assessment.checks if check.outcome == "pending"]
     status: CandidateStatus
     if failed:
-        status, reason = "eliminated", " ".join(reasons)
+        status, reason = "eliminated", " ".join(check.reason for check in failed)
     elif choice and choice.kind == "user_eliminated":
         status, reason = "eliminated", choice.reason
     elif pending:
-        status, reason = "pending", " ".join(pending)
+        status, reason = "pending", " ".join(check.reason for check in pending)
     elif choice and choice.kind == "user_shortlisted":
         status, reason = "shortlisted", choice.reason
     else:
         status, reason = "active", "Meets the confirmed hard conditions in the available evidence."
     candidate.status = status
-    candidate.failed_constraints = failed
+    candidate.failed_constraints = [check.constraint for check in failed]
     candidate.reason = reason
     candidate.can_undo = choice is not None
 
@@ -109,18 +86,41 @@ def confirm_brief(research: Research, brief: Brief) -> None:
         _clear_ineligible_selection(research)
 
 
-def complete_research(research: Research, candidates: list[Candidate]) -> None:
+def complete_research(
+    research: Research, candidates: list[Candidate], *, source_label: str = "the synthetic demo catalog",
+) -> None:
     research.candidates.extend(candidates)
     research.researched = True
     research.history.append(DecisionEvent(
         kind="research_completed",
-        reason=f"Recorded {len(candidates)} candidates from the synthetic demo catalog.",
+        reason=f"Recorded {len(candidates)} candidates from {source_label}.",
     ))
     for candidate in candidates:
         _record_evaluation(research, candidate)
 
 
+def record_specialist_evidence(research: Research, candidates: list[Candidate]) -> bool:
+    changed = False
+    for candidate, enriched in zip(research.candidates, candidates, strict=True):
+        additions = enriched.evidence[len(candidate.evidence):]
+        if not additions:
+            continue
+        changed = True
+        candidate.evidence.extend(additions)
+        research.history.append(DecisionEvent(
+            kind="evidence_collected", candidate_id=candidate.id,
+            reason=f"Recorded {len(additions)} specialist observations.",
+            evidence_ids=[item.id for item in additions],
+        ))
+        _record_evaluation(research, candidate)
+    if changed:
+        _clear_ineligible_selection(research)
+    return changed
+
+
 def add_candidate(research: Research, payload: ManualCandidateRequest) -> None:
+    if research.mode == "model":
+        raise ValueError("Use the connected model to research product sources for this session.")
     if not research.confirmed:
         raise ValueError("Confirm the brief before adding a candidate.")
     candidate_id = "manual-" + new_id()

@@ -26,3 +26,5 @@ Use `GET /api/research/{id}/passages?model_code=VISTA-55` to read passages with 
 The [shared database roadmap](../roadmap.md#shared-database-foundation) covers dedicated product identities, run records, review themes, and decision relationships as subsequent increments. Existing fixture and manual records may lack source IDs or passages. Provider credentials stay in [session memory](model-sessions.md).
 
 The offline retrieval baseline accepts `GET /api/research/{id}/passages/search?model_code=VISTA-55&q=kurulumu&limit=3`. It ranks whole-word matches with BM25 within the session and model. Hits carry the original SQLite passage IDs and provenance. An empty list means no lexical match. Semantic similarity and Turkish stemming are outside this baseline.
+
+Schema version 4 retains existing guest ownership and adds the owner index to databases created before local accounts. The research API verifies the session owner before serving candidate evidence, passages, search results, and review summaries.

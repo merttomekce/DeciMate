@@ -47,6 +47,28 @@ class ResearchStoreTest(TestCase):
         self.assertEqual(store.get(research.id), (research, 3))
         self.assertEqual(store.list_brief_revisions(research.id), research.history)
 
+    def test_v3_guest_evidence_remains_writable_after_ownership_migration(self) -> None:
+        path = Path(self.enterContext(TemporaryDirectory())) / "research.db"
+        store = ResearchStore(path)
+        self.addCleanup(store.close)
+        store.start()
+        brief = Brief(category="television")
+        research = Research(request="TV", brief=brief)
+        confirm_brief(research, brief)
+        complete_research(research, FixtureCatalog().discover(brief))
+        store.create(research)
+        store.close()
+        with connect(path, autocommit=False) as db:
+            db.execute("DROP INDEX ix_research_owner_updated")
+            db.execute("ALTER TABLE research DROP COLUMN owner")
+            db.execute("UPDATE research_evidence SET observation=json_remove(observation, '$.quote')")
+            db.execute("PRAGMA user_version = 3")
+        db.close()
+        store.start()
+        self.assertEqual(store.get(research.id), (research, 1))
+        self.assertTrue(store.save(research, 1))
+        self.assertIsNone(store.get(research.id, owner="another-account"))
+
     def test_version_two_upgrade_preserves_existing_research_without_fabricating_reviews(self) -> None:
         directory = self.enterContext(TemporaryDirectory())
         path = Path(directory) / "research.db"

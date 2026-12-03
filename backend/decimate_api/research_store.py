@@ -23,6 +23,7 @@ class ResearchRow(Base):
     revision: Mapped[int]
     updated_at: Mapped[datetime]
     snapshot: Mapped[dict] = mapped_column(JSON)
+    owner: Mapped[str] = mapped_column(server_default="")
 
 
 documents, passages = source_tables(Base.metadata)
@@ -82,7 +83,7 @@ def _write_candidates_and_evidence(connection: Connection | Session, research: R
         ],
     )
     existing = {
-        evidence_id: (candidate_id, observation)
+        evidence_id: (candidate_id, Evidence.model_validate(observation).model_dump(mode="json"))
         for evidence_id, candidate_id, observation in connection.execute(
             select(EvidenceRow.evidence_id, EvidenceRow.candidate_id, EvidenceRow.observation)
             .where(EvidenceRow.research_id == research.id)
@@ -136,15 +137,20 @@ def _enable_foreign_keys(dbapi_connection, _connection_record) -> None:
 def _upgrade_schema(connection: Connection) -> None:
     connection.exec_driver_sql("BEGIN IMMEDIATE")
     version = connection.exec_driver_sql("PRAGMA user_version").scalar_one()
-    if version == 3:
+    if version == 4:
         return
     if version in (0, 1):
         _upgrade_to_v2(connection, version)
-    elif version != 2:
+    elif version not in (2, 3):
         raise RuntimeError(f"Unsupported DeciMate database schema version: {version}")
-    documents.create(connection)
-    passages.create(connection)
-    connection.exec_driver_sql("PRAGMA user_version = 3")
+    if version < 3:
+        documents.create(connection)
+        passages.create(connection)
+    columns = connection.exec_driver_sql("PRAGMA table_info(research)").fetchall()
+    if not any(column[1] == "owner" for column in columns):
+        connection.exec_driver_sql("ALTER TABLE research ADD COLUMN owner TEXT NOT NULL DEFAULT ''")
+    connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_research_owner_updated ON research (owner, updated_at)")
+    connection.exec_driver_sql("PRAGMA user_version = 4")
 
 
 def _upgrade_to_v2(connection: Connection, version: int) -> None:
@@ -172,27 +178,30 @@ class ResearchStore:
         with self.engine.begin() as connection:
             _upgrade_schema(connection)
 
+
     def close(self) -> None:
         self.engine.dispose()
 
-    def create(self, research: Research) -> None:
+    def create(self, research: Research, owner: str = "") -> None:
         with Session(self.engine) as session:
             session.add(ResearchRow(
-                id=research.id, revision=1, updated_at=now(), snapshot=research.model_dump(mode="json"),
+                id=research.id, revision=1, updated_at=now(), snapshot=research.model_dump(mode="json"), owner=owner,
             ))
             session.flush()
             _write_brief_revisions(session, research)
             _write_candidates_and_evidence(session, research)
             session.commit()
 
-    def get(self, research_id: str) -> tuple[Research, int] | None:
+    def get(self, research_id: str, owner: str = "") -> tuple[Research, int] | None:
         with Session(self.engine) as session:
-            row = session.get(ResearchRow, research_id)
+            row = session.scalar(select(ResearchRow).where(ResearchRow.id == research_id, ResearchRow.owner == owner))
             return (Research.model_validate(row.snapshot), row.revision) if row else None
 
-    def list(self) -> list[ResearchSummary]:
+    def list(self, owner: str = "") -> list[ResearchSummary]:
         with Session(self.engine) as session:
-            snapshots = session.scalars(select(ResearchRow.snapshot).order_by(ResearchRow.updated_at.desc()))
+            snapshots = session.scalars(
+                select(ResearchRow.snapshot).where(ResearchRow.owner == owner).order_by(ResearchRow.updated_at.desc()),
+            )
             return [
                 ResearchSummary(id=data["id"], request=data["request"], category=data["brief"]["category"])
                 for data in snapshots
@@ -231,11 +240,11 @@ class ResearchStore:
             return read_passages(session, research_id, model_code, documents, passages)
 
     def save(self, research: Research, revision: int,
-             sources: list[tuple[str, SourceDocument]] | None = None) -> bool:
+             owner: str = "", *, sources: list[tuple[str, SourceDocument]] | None = None) -> bool:
         with Session(self.engine) as session:
             result = session.execute(
                 update(ResearchRow)
-                .where(ResearchRow.id == research.id, ResearchRow.revision == revision)
+                .where(ResearchRow.id == research.id, ResearchRow.revision == revision, ResearchRow.owner == owner)
                 .values(revision=revision + 1, updated_at=now(), snapshot=research.model_dump(mode="json"))
             )
             if result.rowcount != 1:

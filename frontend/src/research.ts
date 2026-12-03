@@ -24,6 +24,7 @@ export interface Evidence {
   verification: "verified" | "unverified" | "unknown" | "conflicting";
   source_label: string;
   source_url: string | null;
+  quote?: string | null;
   checked_at: string;
   mode: "fixture" | "manual" | "live";
 }
@@ -49,6 +50,7 @@ export interface ResearchSummary {
 export interface Research {
   id: string;
   request: string;
+  mode: "demo" | "model";
   brief: Brief;
   follow_up: string | null;
   confirmed: boolean;

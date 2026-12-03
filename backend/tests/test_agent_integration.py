@@ -1,0 +1,136 @@
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import AsyncMock, patch
+
+from fastapi.testclient import TestClient
+
+from decimate_api.agents.contracts import PreferenceFinding
+from decimate_api.decisions import complete_research
+from decimate_api.main import create_app
+from decimate_api.model_connection.gateway import ModelUnavailable
+from decimate_api.research_models import Brief, Candidate, Evidence, Research, now
+from decimate_api.research_store import ResearchStore
+
+
+class AgentIntegrationTest(TestCase):
+    def setUp(self) -> None:
+        directory = self.enterContext(TemporaryDirectory())
+        self.database = Path(directory) / "research.sqlite3"
+        self.gateway = self.enterContext(patch("decimate_api.model_connection.routes.ModelGateway"))
+        self.gateway.return_value.complete = AsyncMock(return_value="Read the cited findings.")
+        self.store = ResearchStore(self.database)
+        self.addCleanup(self.store.close)
+
+    def start(self, **specialists) -> TestClient:
+        return self.enterContext(TestClient(
+            create_app(self.database, specialists=specialists), base_url="http://127.0.0.1:8000",
+        ))
+
+    def seed(self, *, confirmed: bool = True, mode: str = "model") -> str:
+        research = Research(
+            request="TV for films", mode=mode, confirmed=confirmed,
+            brief=Brief(category="television", budget_try=30_000, min_screen_inches=50, preferences=["Movies"]),
+        )
+        complete_research(research, [Candidate(id="tv-55", name="TV 55", model_code="TV-55", note="", evidence=[])])
+        self.store.create(research)
+        return research.id
+
+    def price(self, **changes) -> Evidence:
+        return Evidence(id="offer-1", field="price_try", value=28_000, mode="live", verification="verified",
+                        source_label="Retailer", source_url="https://seller.example/tv-55", quote="28,000 TL",
+                        checked_at=now()).model_copy(update=changes)
+
+    def test_analysis_saves_evidence_and_explains_the_same_report(self) -> None:
+        calls = []
+
+        def specs(_, candidates):
+            calls.append("specifications")
+            return {candidates[0].id: [Evidence(
+                id="spec-1", field="screen_inches", value=55, mode="live", verification="verified",
+                source_label="Manufacturer", source_url="https://maker.example/tv-55", quote="55 inches", checked_at=now(),
+            )]}
+
+        def prices(_, candidates):
+            calls.append("prices")
+            return {candidates[0].id: [self.price()]}
+
+        def experiences(_, candidates):
+            calls.append("experiences")
+            return [PreferenceFinding(id="finding-1", candidate_id=candidates[0].id, preference="Movies",
+                                      summary="Strong contrast in the tested scene.",
+                                      source_url="https://review.example/tv-55", checked_at=now())]
+
+        client = self.start(specifications=specs, prices=prices, experiences=experiences)
+        research_id = self.seed()
+        path = f"/api/agent-model/research/{research_id}/analysis"
+        self.assertEqual(client.get(path).json()["advice"]["pending_candidate_ids"], ["tv-55"])
+        self.assertEqual(calls, [])
+        self.assertEqual(client.post("/api/agent-model/session", json={
+            "mode": "local", "base_url": "http://localhost:11434", "model": "test-model",
+        }).status_code, 200)
+
+        response = client.post(path, json={"explain": True})
+        self.assertEqual(response.status_code, 200, response.text)
+        result = response.json()
+        self.assertEqual(calls, ["specifications", "prices", "experiences"])
+        self.assertEqual(result["report"]["advice"]["eligible_candidate_ids"], ["tv-55"])
+        self.assertEqual(result["report"]["advice"]["preference_findings"][0]["id"], "finding-1")
+        self.assertEqual(result["research"]["candidates"][0]["status"], "active")
+        self.assertEqual(result["research"]["history"][-1]["evidence_ids"], ["spec-1", "offer-1"])
+        self.assertIsNone(result["research"]["selection"])
+        self.assertEqual(result["explanation"], "Read the cited findings.")
+        prompt = json.loads(self.gateway.return_value.complete.await_args.args[2])
+        self.assertEqual(prompt, {"candidate_names": {"tv-55": "TV 55"}, **result["report"]})
+        saved_path = f"/api/research/{research_id}"
+        self.assertEqual(client.get(saved_path).json(), result["research"])
+        self.assertEqual(client.get(f"{saved_path}/evidence/offer-1").json()["quote"], "28,000 TL")
+
+    def test_temporary_failure_and_model_error_keep_deterministic_report(self) -> None:
+        def prices(*_):
+            raise TimeoutError
+
+        client = self.start(prices=prices)
+        draft = self.seed(confirmed=False)
+        analysis = lambda id_: f"/api/agent-model/research/{id_}/analysis"
+        self.assertEqual(client.post(analysis(draft)).json()["report"]["status"], "awaiting_confirmation")
+        demo = self.seed(mode="demo")
+        self.assertEqual(client.post(analysis(demo)).json()["report"]["specialists"], [])
+        research_id = self.seed()
+        self.assertEqual(client.post("/api/agent-model/session", json={
+            "mode": "local", "base_url": "http://localhost:11434", "model": "test-model",
+        }).status_code, 200)
+        self.gateway.return_value.complete.side_effect = ModelUnavailable
+        response = client.post(analysis(research_id), json={"explain": True})
+        self.assertEqual(response.status_code, 200, response.text)
+        run = response.json()
+        self.assertEqual(run["report"]["specialists"], [
+            {"name": "prices", "status": "unavailable", "candidate_ids": ["tv-55"]},
+        ])
+        self.assertEqual(run["report"]["advice"]["pending_candidate_ids"], ["tv-55"])
+        self.assertIsNone(run["explanation"])
+        self.assertIn("could not respond", run["explanation_error"])
+        self.assertEqual(self.store.get(research_id)[1], 1)
+
+    def test_invalid_evidence_is_not_saved(self) -> None:
+        client = self.start(prices=lambda _, candidates: {candidates[0].id: [self.price(source_url=None)]})
+        research_id = self.seed()
+        response = client.post(f"/api/agent-model/research/{research_id}/analysis")
+        self.assertEqual(response.status_code, 502, response.text)
+        self.assertEqual(self.store.get(research_id)[0].candidates[0].evidence, [])
+
+    def test_in_flight_analysis_cannot_overwrite_a_newer_brief(self) -> None:
+        def prices(_, candidates):
+            changed, revision = self.store.get(research_id)
+            changed.brief.budget_try = 27_000
+            self.assertTrue(self.store.save(changed, revision))
+            return {candidates[0].id: [self.price()]}
+
+        client = self.start(prices=prices)
+        research_id = self.seed()
+        response = client.post(f"/api/agent-model/research/{research_id}/analysis")
+        self.assertEqual(response.status_code, 409, response.text)
+        saved, _ = self.store.get(research_id)
+        self.assertEqual(saved.brief.budget_try, 27_000)
+        self.assertEqual(saved.candidates[0].evidence, [])

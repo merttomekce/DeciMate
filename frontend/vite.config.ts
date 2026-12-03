@@ -8,7 +8,11 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     proxy: {
-      "/api": "http://127.0.0.1:8000",
+      "/api": {
+        target: "http://127.0.0.1:8000",
+        // Keep the browser-facing host for the model API's same-origin check.
+        changeOrigin: false,
+      },
     },
   },
 });

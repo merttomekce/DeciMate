@@ -10,6 +10,7 @@ Constraint = Literal["budget", "screen"]
 EvidenceField = Literal["price_try", "screen_inches"]
 EventKind = Literal[
     "brief_confirmed", "brief_changed", "research_completed", "candidate_added", "candidate_evaluated",
+    "evidence_collected",
     "user_eliminated", "user_shortlisted", "decision_reversed",
     "final_selected", "final_cleared",
 ]
@@ -44,6 +45,7 @@ class Evidence(BaseModel):
     source_url: str | None = None
     source_id: ShortText | None = None
     source_passage: str | None = None
+    quote: str | None = None
     checked_at: datetime
     mode: Literal["fixture", "manual", "live"]
 
@@ -98,6 +100,7 @@ class DecisionEvent(BaseModel):
 class Research(BaseModel):
     id: str = Field(default_factory=new_id)
     request: str
+    mode: Literal["demo", "model"] = "demo"
     brief: Brief
     follow_up: str | None = None
     confirmed: bool = False

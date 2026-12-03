@@ -1,0 +1,118 @@
+import { useState } from "react";
+
+import { authenticate, signOut, type AccountStatus } from "./localAccount";
+
+export function accountHref(path: "/" | "/login" | "/register" | "/guest") {
+  const url = new URL(window.location.href);
+  url.pathname = path;
+  return url.pathname + url.search + url.hash;
+}
+
+export function AccountPage({ creating, onAuthenticated }: {
+  creating: boolean;
+  onAuthenticated: (status: AccountStatus) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const title = creating ? "Create account" : "Sign in";
+
+  return (
+    <main className="auth-page">
+      <div className="auth-layout">
+        <div className="wordmark"><span className="brand-mark" aria-hidden="true" />DeciMate</div>
+        <section className="panel auth-panel" aria-labelledby="auth-title">
+          <h1 id="auth-title">{title}</h1>
+          <p className="muted">Access your saved research and model settings.</p>
+          <form aria-labelledby="auth-title" aria-busy={busy} onSubmit={async (event) => {
+            event.preventDefault();
+            const form = event.currentTarget;
+            const data = new FormData(form);
+            const username = String(data.get("username") ?? "").trim();
+            const password = String(data.get("password") ?? "");
+            if (creating && password !== data.get("confirmation")) {
+              setError("Passwords do not match.");
+              return;
+            }
+            setError("");
+            setBusy(true);
+            try {
+              const status = await authenticate(creating ? "register" : "login", username, password);
+              form.reset();
+              onAuthenticated(status);
+            } catch (problem) {
+              setError(problem instanceof Error ? problem.message : "The account request failed.");
+            } finally {
+              setBusy(false);
+            }
+          }}>
+            <fieldset disabled={busy}>
+              <label>Username
+                <input name="username" autoComplete="username" autoCapitalize="none" spellCheck={false}
+                  minLength={3} maxLength={32} pattern={"[A-Za-z0-9_.\\-]+"}
+                  title="Use 3 to 32 letters, digits, periods, underscores or hyphens." required />
+              </label>
+              <label>Password
+                <input name="password" type="password" minLength={8} maxLength={128}
+                  autoComplete={creating ? "new-password" : "current-password"}
+                  aria-describedby={creating ? "local-password-hint" : undefined} required />
+                {creating && <small id="local-password-hint" className="muted">At least 8 characters.</small>}
+              </label>
+              {creating && <label>Confirm password
+                <input name="confirmation" type="password" autoComplete="new-password" maxLength={128} required />
+              </label>}
+              {error && <p className="error" role="alert">{error}</p>}
+              <button className="primary" type="submit">
+                {busy ? (creating ? "Creating account…" : "Signing in…") : title}
+              </button>
+            </fieldset>
+          </form>
+          <p className="auth-switch">
+            {creating ? "Already have an account? " : "New to DeciMate? "}
+            <a href={accountHref(creating ? "/login" : "/register")}>{creating ? "Sign in" : "Create an account"}</a>
+          </p>
+        </section>
+        <div className="auth-guest">
+          <a href={accountHref("/guest")}>Continue as guest</a>
+          <small>Guest research is shared on this device.</small>
+        </div>
+      </div>
+    </main>
+  );
+}
+
+export function WorkspaceAccount({ status, disabled, onSignOut }: {
+  status: AccountStatus;
+  disabled: boolean;
+  onSignOut: (status: AccountStatus) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  if (!status.available) return null;
+  if (!status.account) return <div className="workspace-account">
+    <span className="muted">Guest workspace</span>
+    <a href={accountHref("/login")}>Sign in</a>
+  </div>;
+
+  async function logout() {
+    setError("");
+    setBusy(true);
+    try {
+      onSignOut(await signOut());
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "Could not sign out.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="workspace-account">
+      <span>{status.account.username}</span>
+      <button type="button" disabled={busy || disabled} onClick={() => void logout()}>
+        {busy ? "Signing out…" : "Sign out"}
+      </button>
+      {error && <p className="error" role="alert">{error}</p>}
+    </div>
+  );
+}

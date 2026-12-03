@@ -17,6 +17,7 @@ export function CandidateEvidence({ candidate, researchId }: { candidate: Candid
             </a>
             {" · "}<time dateTime={item.checked_at}>{new Date(item.checked_at).toLocaleString()}</time>
           </small>
+          {item.quote && <p className="muted">“{item.quote}”</p>}
         </li>
       ))}
     </ul>

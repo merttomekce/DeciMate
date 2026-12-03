@@ -14,6 +14,9 @@ status: stable
 - The original workspace is preserved in `prototypes/barebones/`, with its own frontend and API ports and SQLite file.
 - The main workspace organizes saved research, brief, candidates, comparison, final choice, and history. It accepts manual source links and stores their observations and user verification in SQLite.
 - The main backend has a [versioned SQLite baseline](concepts/database.md) with queryable brief revisions, candidates, and current and historical evidence. It retains the existing research snapshot API.
+- The main workspace uses the connected model to draft briefs, extract candidates from supplied product excerpts, and explain the LangGraph report. New research uses the demo workflow when there is no model connection. Local accounts keep research and reusable connection settings separate in SQLite. Provider keys expire with the [model session](concepts/model-sessions.md). The [handoff checklist](playbooks/mert-agent-workflow.md) defines specialist adapter inputs and report outputs.
+- Local visitors start on a dedicated sign-in screen. Registration and guest access have separate pages. Signing in opens the account workspace.
+- The Decision analysis route accepts configured specialist adapters for model research. It records validated evidence in SQLite and can explain the same report with a connected model. API tests exercise the integration with local callbacks.
 
 ## Proposed direction
 

@@ -2,6 +2,8 @@
 
 ## 2026-12-03
 
+- **Update**. Added persistent needs replies, a single shopping conversation, and automatic product discovery after brief confirmation.
+
 - **Update**. Moved workspace account access to the lower-left and condensed the desktop research navigation into an icon rail with a labeled History action and an expanded view for the saved library.
 
 - **Update**. Added an opening-screen example brief that updates when visitors try the television or laptop request, with motion tied to the selection.

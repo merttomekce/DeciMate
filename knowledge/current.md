@@ -17,6 +17,8 @@ status: stable
 - Local visitors start on a dedicated sign-in screen. Registration and guest access have separate pages. Signing in opens the account workspace.
 - The Decision analysis route accepts configured specialist adapters for model research. It records validated evidence in SQLite and can explain the same report with a connected model. API tests exercise the integration with local callbacks.
 
+- The shopping conversation keeps needs replies in the same draft and runs product discovery after explicit confirmation. The customer sees a product list and source details. Connected-model discovery can use a backend-configured Tavily adapter.
+
 ## Proposed direction
 
 The [architecture](concepts/architecture.md) and [roadmap](roadmap.md) describe the broader product. [Prototype v0.1](playbooks/prototype-v0-1.md) records the smaller delivery scope and verified behavior.

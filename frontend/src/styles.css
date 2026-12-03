@@ -392,7 +392,7 @@ button.session:disabled { color: var(--sidebar-muted); }
   align-items: center;
   gap: clamp(1.5rem, 4vw, 3.75rem);
 }
-.model-connection + .new-research { margin-top: clamp(1.65rem, 5vh, 4rem); }
+.workspace-heading + .live-status:empty + .new-research { margin-top: clamp(1.65rem, 5vh, 4rem); }
 .welcome-entry { min-width: 0; }
 .welcome { margin-bottom: 1.75rem; }
 .welcome h1 { font-size: clamp(2.55rem, 5.6vw, 4.9rem); font-weight: 650; text-wrap: balance; }
@@ -912,3 +912,30 @@ button.text-button:hover { text-decoration: underline; }
   button { transition: none; }
   button:enabled:active { transform: none; }
 }
+
+.shopping-chat { display: grid; gap: 1rem; width: min(100%, 760px); margin: 1.5rem auto 0; }
+.chat-transcript { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.75rem; }
+.chat-turn { display: grid; gap: 0.75rem; }
+.chat-message { width: fit-content; max-width: min(92%, 62ch); padding: 0.7rem 0.95rem; border-radius: 16px; overflow-wrap: anywhere; }
+.chat-message strong { display: block; font-size: 0.78rem; color: var(--brand-hover); }
+.chat-message p { margin: 0.16rem 0 0; white-space: pre-wrap; }
+.chat-user { justify-self: end; background: var(--mint-soft); border-bottom-right-radius: 5px; }
+.chat-assistant { background: var(--surface); border: 1px solid var(--line); border-bottom-left-radius: 5px; }
+.reply-box textarea { margin: 0.45rem 0 0.65rem; }
+.reply-box button svg { width: 1rem; height: 1rem; flex: none; }
+.shopping-needs { margin: 0.6rem 0 1rem; display: grid; gap: 0.55rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); }
+.shopping-needs div { padding: 0.55rem 0; border-bottom: 1px solid var(--line); min-width: 0; }
+.shopping-needs dt { color: var(--muted); font-size: 0.83rem; }
+.shopping-needs dd { margin: 0; font-weight: 620; overflow-wrap: anywhere; }
+.shopping-edit { margin-top: 0.75rem; }
+.shopping-edit summary, .shopping-compare summary, .shopping-excluded summary, .shopping-product summary { padding-block: 0.55rem; }
+.shopping-edit form { margin-top: 0.5rem; }
+.shopping-progress { margin: 0.55rem 0 0; }
+.shopping-results { display: grid; gap: 0.8rem; }
+.shopping-results > .section-head, .shopping-results > .notice { margin-bottom: 0; }
+.shopping-products { display: grid; gap: 0.65rem; }
+.shopping-product { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 0.9rem; overflow-wrap: anywhere; }
+.shopping-product h3 { margin: 0; }
+.shopping-product .actions { margin-top: 0.6rem; }
+.shopping-compare > .panel { border: 0; padding-inline: 0; }
+.shopping-excluded .shopping-products { margin-top: 0.5rem; }

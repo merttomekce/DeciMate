@@ -32,9 +32,7 @@ npm run dev
 
 Open [the frontend](http://127.0.0.1:5173/). Vite forwards `/api` requests to FastAPI on port 8000 during local development. The [health response](http://127.0.0.1:8000/api/health) and [API documentation](http://127.0.0.1:8000/docs) are also available directly.
 
-Choose the **Television** example. Draft and confirm the brief, then run demo research. Inspect an elimination in **Candidates** and compare up to three candidates in **Compare**. Raise the budget to 35,000 TL to reconsider Vista 55 while Compact 43 stays eliminated. Try a manual elimination and undo, then save a final choice and reopen the research.
-
-The **Candidates** view also accepts a product name, source URL, and optional price, model code, and screen size. Only mark the source checked when you verified the observations. Unchecked prices and specifications remain pending when required by the brief. The app records source links for your review, and demo research uses synthetic TV and laptop records.
+Choose **Television** or **Laptop**, or describe your own purchase. The conversation remembers the original request and any answers in the same saved session. DeciMate asks one follow-up at a time if a constraint is missing. Review or edit the draft, then select **Confirm and find products**. The demo uses synthetic records. Compare results, inspect evidence, and save a choice in the same session.
 
 Research is saved locally in `backend/data/decimate.sqlite3`. Set `DECIMATE_DB_PATH` when starting the API to use a different SQLite file. The demo and manual research flow run without provider credentials.
 
@@ -51,6 +49,9 @@ In **Decision**, select **Analyze with model**. DeciMate checks the candidates u
 On the **Sign in** screen, select **Create an account**, choose a username and password, and confirm your password. Research and history created while signed in belong to that account. Select **Continue as guest** on the sign-in screen to open the shared guest workspace and its existing research.
 
 While signed in, select **Save settings** in **Model connection** to save the endpoint, model ID and provider to your account. Your latest saved settings fill the form after sign-in. Settings saved by earlier versions in the shared profile store can be entered and saved again in your account. Enter any required model API key again after sign-out, disconnect, expiration or an API restart. When no model is connected, **New research** opens the demo workflow.
+
+For connected-model product search, set `DECIMATE_TAVILY_API_KEY` in the backend process environment. The browser does not collect search credentials or product excerpts. Automatic search sends only the supported product category and numeric constraints to Tavily, and the model extracts observations from returned excerpts. These observations remain unverified. When search is unavailable, the confirmed brief remains saved for retry. The existing API also accepts manually supplied excerpts for integration tests and operator workflows.
+
 
 ## Verify changes
 

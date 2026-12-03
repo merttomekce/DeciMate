@@ -47,12 +47,15 @@ export interface ResearchSummary {
   category: Category;
 }
 
+export type NeedsReply = { turn_count: number; answer: string | null };
+
 export interface Research {
   id: string;
   request: string;
   mode: "demo" | "model";
   brief: Brief;
   follow_up: string | null;
+  needs_turns: { field: string; question: string; answer: string | null }[];
   confirmed: boolean;
   researched: boolean;
   candidates: Candidate[];
@@ -119,6 +122,8 @@ export const listResearch = (signal: AbortSignal) => request<ResearchSummary[]>(
 export const openResearch = (id: string, signal?: AbortSignal) =>
   request<Research>("/" + encodeURIComponent(id), { signal });
 export const draftResearch = (message: string) => request<Research>("", json("POST", { request: message }));
+export const replyToNeeds = (id: string, payload: NeedsReply) =>
+  request<Research>("/" + encodeURIComponent(id) + "/needs-reply", json("POST", payload));
 export const saveBrief = (id: string, brief: Brief) =>
   request<Research>("/" + id + "/brief", json("PUT", brief));
 export const saveDecision = (id: string, candidateId: string, action: "eliminate" | "shortlist" | "undo", reason?: string) =>

@@ -1,4 +1,4 @@
-import type { Research } from "./research";
+import type { NeedsReply, Research } from "./research";
 
 export const cloudProviders = [
   ["openai", "OpenAI"],
@@ -93,8 +93,10 @@ export const disconnectModel = () => request<ModelStatus>("/session", { method: 
 export const listModelProfiles = (signal?: AbortSignal) => request<ModelProfile[]>("/profiles", { signal });
 export const saveModelProfile = (profile: ModelProfile) => request<ModelProfile[]>("/profiles", post(profile));
 export const draftWithModel = (message: string) => request<Research>("/research", post({ request: message }));
-export const runWithModel = (id: string, sources: ModelSource[]) =>
-  request<Research>("/research/" + encodeURIComponent(id) + "/run", post({ sources }));
+export const replyWithModel = (id: string, payload: NeedsReply) =>
+  request<Research>("/research/" + encodeURIComponent(id) + "/needs-reply", post(payload));
+export const runWithModel = (id: string) =>
+  request<Research>("/research/" + encodeURIComponent(id) + "/run", { method: "POST" });
 export const analyzeResearch = (id: string, explain: boolean) =>
   request<AgentAnalysisResult>("/research/" + encodeURIComponent(id) + "/analysis", post({ explain }));
 

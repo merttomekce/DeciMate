@@ -11,7 +11,7 @@ BRIEF_PROMPT = (
     "Turn the user's buying request into JSON with keys brief and follow_up. "
     "brief keys: category (television, laptop, monitor, headphones, smartphone, or other), "
     "budget_try (maximum TRY integer or null), min_screen_inches (number or null), and preferences (list of strings). "
-    "Respect explicit hard requirements. Leave unspecified limits null. "
+    "Respect explicit hard requirements. Leave unspecified or approximate limits null and record soft targets as preferences. "
     "Use follow_up for one useful question or null. Return JSON only."
 )
 SOURCE_PROMPT = (
@@ -90,7 +90,9 @@ def _grounded(item: ExtractedValue, field: EvidenceField, source: Source) -> boo
     return values == {Decimal(str(item.value))}
 
 
-def ground_candidates(extracted: ExtractedResearch, sources: list[Source]) -> list[Candidate]:
+def ground_candidates(
+    extracted: ExtractedResearch, sources: list[Source], *, source_label: str = "Supplied source excerpt",
+) -> list[Candidate]:
     candidates = []
     for item in extracted.candidates:
         if item.source_index >= len(sources):
@@ -111,7 +113,7 @@ def ground_candidates(extracted: ExtractedResearch, sources: list[Source]) -> li
                 field=field,
                 value=grounded.value if grounded else None,
                 verification=("verified" if source.checked else "unverified") if grounded else "unknown",
-                source_label="Supplied source excerpt",
+                source_label=source_label,
                 source_url=source_url,
                 quote=grounded.quote if grounded else None,
                 checked_at=now(),

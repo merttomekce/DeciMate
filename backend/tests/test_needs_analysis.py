@@ -1,0 +1,51 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+
+from fastapi.testclient import TestClient
+
+from decimate_api.main import create_app
+
+
+class NeedsAnalysisTest(TestCase):
+    def setUp(self) -> None:
+        directory = self.enterContext(TemporaryDirectory())
+        self.client = self.enterContext(TestClient(create_app(Path(directory) / "research.db")))
+
+    def draft(self, message: str) -> tuple[dict, str]:
+        response = self.client.post("/api/research", json={"request": message})
+        self.assertEqual(response.status_code, 201, response.text)
+        draft = response.json()
+        return draft, f"/api/research/{draft['id']}"
+
+    def test_answers_continue_existing_draft_without_asking_for_known_values(self) -> None:
+        draft, url = self.draft("Film ve PS5 için en az 50 inç televizyon arıyorum.")
+        self.assertEqual(draft["needs_field"], "budget")
+        self.assertEqual(self.client.post(url + "/run").status_code, 409)
+        response = self.client.post(url + "/needs-reply", json={"turn_count": 0, "answer": "35 bin"})
+        self.assertEqual(response.status_code, 200, response.text)
+        replied = response.json()
+        self.assertEqual(replied["id"], draft["id"])
+        self.assertEqual(replied["brief"]["budget_try"], 35_000)
+        self.assertEqual(replied["brief"]["min_screen_inches"], 50)
+        self.assertEqual(replied["brief"]["preferences"], ["Movies", "Gaming"])
+        self.assertIsNone(replied["follow_up"])
+        self.assertEqual(replied["needs_turns"][0]["answer"], "35 bin")
+        self.assertEqual(self.client.get(url).json(), replied)
+        self.assertEqual(self.client.post(url + "/needs-reply", json={"turn_count": 0, "answer": "40 bin"}).status_code, 409)
+        self.assertEqual(self.client.put(url + "/brief", json=replied["brief"]).status_code, 200)
+        self.assertIn("event: complete", self.client.post(url + "/run").text)
+
+    def test_soft_budget_stays_a_preference_and_optional_answer_can_be_skipped(self) -> None:
+        draft, url = self.draft("35 bin lira civarı bir laptop arıyorum.")
+        self.assertIsNone(draft["brief"]["budget_try"])
+        self.assertEqual(draft["brief"]["preferences"], ["Prefer a price around 35,000 TL"])
+        reply = self.client.post(url + "/needs-reply", json={"turn_count": 0, "answer": None})
+        self.assertEqual(reply.status_code, 200)
+        self.assertIsNone(reply.json()["follow_up"])
+        self.assertEqual(reply.json()["brief"], draft["brief"])
+
+    def test_first_message_can_finish_analysis_without_extra_input(self) -> None:
+        draft, _ = self.draft("En fazla 30.000 TL, en az 50 inç televizyon. Film izlemek için.")
+        self.assertIsNone(draft["follow_up"])
+        self.assertEqual(draft["needs_turns"], [])

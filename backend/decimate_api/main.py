@@ -7,6 +7,7 @@ from fastapi import FastAPI
 
 from .agents.contracts import SpecialistAdapters
 from .local_accounts import LocalAccounts, local_account_router
+from .model_connection.discovery import build_discovery
 from .model_connection.routes import agent_model_router
 from .model_connection.sessions import ModelSessions
 
@@ -40,7 +41,9 @@ def create_app(
     api = FastAPI(title="DeciMate API", version="0.1.0", lifespan=lifespan)
     api.include_router(local_account_router(accounts, models.disconnect_owner))
     api.include_router(research_router(store, interpreter or DemoBriefInterpreter(), catalog or FixtureCatalog(), accounts))
-    api.include_router(agent_model_router(store, accounts, sessions=models, specialists=specialists))
+    api.include_router(agent_model_router(
+        store, accounts, sessions=models, specialists=specialists, discover_sources=build_discovery(),
+    ))
 
     @api.get("/api/health")
     async def health() -> dict[str, str]:

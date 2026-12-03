@@ -3,6 +3,7 @@ from datetime import timedelta
 from decimal import Decimal
 from typing import NamedTuple, Protocol
 
+from .needs_analysis import next_question
 from .research_models import Brief, Candidate, Category, Evidence, EvidenceField, now
 
 
@@ -29,7 +30,7 @@ _PREFERENCES = {
     "Battery life": ("battery life", "pil ömrü"),
 }
 _AMOUNT = r"\d+(?:[.,\s]\d{3})*(?:[.,]\d{1,2})?(?:\s*(?:k|bin)\b)?"
-_CURRENCY = r"(?:₺|\b(?:tl|try)\b)"
+_CURRENCY = r"(?:₺|\b(?:tl|try|lira)\b)"
 _BUDGET = re.compile(rf"(?P<before>{_AMOUNT})\s*{_CURRENCY}|{_CURRENCY}\s*(?P<after>{_AMOUNT})")
 _SCREEN = re.compile(r'(?<![\d.,])(\d{1,3}(?:[.,]\d+)?)\s*(?:inches\b|inch\b|inç\b|["″])')
 
@@ -54,31 +55,35 @@ def _parse_budget(text: str) -> int | None:
     return value if 0 < value <= 100_000_000 else None
 
 
+def extract_demo_brief(request: str, *, budget_reply: bool = False, screen_reply: bool = False) -> Brief:
+    text = request.casefold().replace("i̇", "i")
+    category = next((name for name, pattern in _CATEGORY.items() if re.search(pattern, text)), "other")
+    screen = _SCREEN.search(text)
+    if not screen and screen_reply:
+        screen = re.fullmatch(r"(\d{1,3}(?:[.,]\d+)?)", text.strip())
+    size = float(screen[1].replace(",", ".")) if screen else None
+    budget = _parse_budget(text)
+    if budget is None and budget_reply and re.fullmatch(_AMOUNT, text.strip()):
+        budget = _parse_budget(f"{text} tl")
+    preferences = [label for label, phrases in _PREFERENCES.items() if any(phrase in text for phrase in phrases)]
+    approximate = re.search(r"\b(?:around|about|approximately|civarı|yaklaşık|tercihen|preferably)\b", text)
+    hard_limit = re.search(r"\b(?:maximum|max|at most|up to|no more than|en fazla|en çok|üst sınır|aşmasın|geçmesin)\b", text)
+    if budget and approximate and not hard_limit:
+        preferences.append(f"Prefer a price around {budget:,} TL")
+        budget = None
+    return Brief(
+        category=category,
+        budget_try=budget,
+        min_screen_inches=size if size is not None and 0 < size <= 200 else None,
+        preferences=preferences,
+    )
+
+
 class DemoBriefInterpreter:
     def draft(self, request: str) -> tuple[Brief, str | None]:
-        text = request.casefold()
-        category = next(
-            (category for category, pattern in _CATEGORY.items() if re.search(pattern, text)),
-            "other",
-        )
-        screen = _SCREEN.search(text)
-        size = float(screen[1].replace(",", ".")) if screen else None
-        brief = Brief(
-            category=category,
-            budget_try=_parse_budget(text),
-            min_screen_inches=size if size is not None and 0 < size <= 200 else None,
-            preferences=[
-                label for label, phrases in _PREFERENCES.items() if any(phrase in text for phrase in phrases)
-            ],
-        )
-        follow_up = None
-        if category == "other":
-            follow_up = "Which kind of product are you looking for?"
-        elif brief.budget_try is None:
-            follow_up = "Do you have a maximum budget in TL?"
-        elif category in ("television", "monitor") and brief.min_screen_inches is None:
-            follow_up = "Does a minimum screen size matter for this search?"
-        return brief, follow_up
+        brief = extract_demo_brief(request)
+        _, question = next_question(brief, [])
+        return brief, question
 
 
 class Item(NamedTuple):

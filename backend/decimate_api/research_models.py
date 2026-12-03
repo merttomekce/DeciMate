@@ -14,6 +14,8 @@ EventKind = Literal[
     "user_eliminated", "user_shortlisted", "decision_reversed",
     "final_selected", "final_cleared",
 ]
+NeedsField = Literal["category", "budget", "screen", "model"]
+MAX_NEEDS_TURNS = 6
 ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]
 
 
@@ -27,6 +29,17 @@ def new_id() -> str:
 
 class ResearchRequest(BaseModel):
     request: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2_000)]
+
+
+class NeedsAnswer(BaseModel):
+    turn_count: int = Field(ge=0, le=MAX_NEEDS_TURNS)
+    answer: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2_000)] | None = None
+
+
+class NeedsTurn(BaseModel):
+    field: NeedsField
+    question: str
+    answer: str | None
 
 
 class Brief(BaseModel):
@@ -79,6 +92,8 @@ class Research(BaseModel):
     mode: Literal["demo", "model"] = "demo"
     brief: Brief
     follow_up: str | None = None
+    needs_field: NeedsField | None = None
+    needs_turns: list[NeedsTurn] = Field(default_factory=list, max_length=MAX_NEEDS_TURNS)
     confirmed: bool = False
     researched: bool = False
     candidates: list[Candidate] = Field(default_factory=list)

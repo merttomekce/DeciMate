@@ -79,6 +79,7 @@ def confirm_brief(research: Research, brief: Brief) -> None:
     research.brief = brief
     research.confirmed = True
     research.follow_up = None
+    research.needs_field = None
     if changed:
         for candidate in research.candidates:
             if not candidate.failed_constraints or changed.intersection(candidate.failed_constraints):

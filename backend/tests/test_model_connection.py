@@ -13,6 +13,7 @@ from decimate_api.decisions import complete_research
 from decimate_api.local_accounts import LocalAccounts, local_account_router
 from decimate_api.main import create_app
 from decimate_api.model_connection.gateway import ModelGateway
+from decimate_api.model_connection.research import Source
 from decimate_api.model_connection.routes import agent_model_router
 from decimate_api.model_connection.sessions import COOKIE_NAME, ModelSessions
 from decimate_api.research_adapters import DemoBriefInterpreter, FixtureCatalog
@@ -35,6 +36,7 @@ class ModelConnectionTest(TestCase):
         self.local_calls = []
         self.local_status = 200
         self.model_responses: dict[str, str] = {}
+        self.discovery = AsyncMock(return_value=[])
         self.store = ResearchStore(self.database)
         self.store.start()
         self.addCleanup(self.store.close)
@@ -48,7 +50,7 @@ class ModelConnectionTest(TestCase):
         app.include_router(research_router(self.store, DemoBriefInterpreter(), FixtureCatalog(), self.accounts))
         app.include_router(agent_model_router(
             self.store, self.accounts, gateway=ModelGateway(local_transport=httpx.MockTransport(self.local_model)),
-            sessions=self.sessions,
+            sessions=self.sessions, discover_sources=self.discovery,
         ))
         self.client = self.enterContext(TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000)))
 
@@ -115,6 +117,38 @@ class ModelConnectionTest(TestCase):
         self.client.delete(f"{BASE}/session")
         self.assertEqual(self.client.post(f"{model_path}/run", json=sources).status_code, 409)
         self.assertEqual(self.client.get(shared_path).json(), result.json())
+
+    def test_model_reply_and_product_search_reuse_the_saved_brief(self) -> None:
+        self.model_responses["Turn the user's buying request"] = json.dumps({
+            "brief": {"category": "laptop", "preferences": ["Portability"]},
+        })
+        self.client.post(f"{BASE}/session", json={
+            "mode": "local", "base_url": "http://localhost:8001/v1", "model": "test-model",
+        })
+        draft = self.client.post(f"{BASE}/research", json={"request": "I need a portable laptop."}).json()
+        self.assertEqual(draft["needs_field"], "budget")
+        path = f"{BASE}/research/{draft['id']}"
+        self.model_responses["Turn the user's buying request"] = json.dumps({
+            "brief": {"budget_try": 35_000},
+        })
+        reply = self.client.post(path + "/needs-reply", json={"turn_count": 0, "answer": "35k"})
+        self.assertEqual(reply.status_code, 200, reply.text)
+        self.assertEqual(reply.json()["brief"]["preferences"], ["Portability"])
+        self.assertEqual(reply.json()["brief"]["category"], "laptop")
+        self.assertEqual(reply.json()["needs_turns"][0]["answer"], "35k")
+        self.assertEqual(self.client.post(path + "/run").status_code, 409)
+        self.discovery.assert_not_awaited()
+        self.client.put(f"/api/research/{draft['id']}/brief", json=reply.json()["brief"])
+        self.discovery.return_value = [Source(url="https://catalog.example/laptop", text="Air 14 costs 34,000 TL.")]
+        self.model_responses["Extract products"] = json.dumps({"candidates": [
+            {"source_index": 0, "name": "Air 14", "price_try": {"value": 34000, "quote": "34,000 TL"}},
+        ]})
+        run = self.client.post(path + "/run")
+        self.assertEqual(run.status_code, 200, run.text)
+        self.assertEqual(self.discovery.await_args.args[0].budget_try, 35_000)
+        price = run.json()["candidates"][0]["evidence"][0]
+        self.assertEqual(price["verification"], "unverified")
+        self.assertEqual(price["source_label"], "Product search excerpt")
 
     def test_local_profiles_survive_process_restart_without_provider_keys(self) -> None:
         url = f"{BASE}/profiles"

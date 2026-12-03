@@ -7,9 +7,10 @@ from fastapi.responses import StreamingResponse
 
 from .decisions import add_candidate, apply_choice, complete_research, confirm_brief, select_candidate
 from .local_accounts import LocalAccounts
-from .research_adapters import BriefInterpreter, ResearchCatalog
+from .needs_analysis import initialize_needs, pending_field, record_reply
+from .research_adapters import BriefInterpreter, ResearchCatalog, extract_demo_brief
 from .research_models import (
-    Brief, Candidate, DecisionRequest, Evidence, ManualCandidateRequest, Research, ResearchRequest,
+    Brief, Candidate, DecisionRequest, Evidence, ManualCandidateRequest, NeedsAnswer, Research, ResearchRequest,
     ResearchSummary, SelectionRequest,
 )
 from .research_store import ResearchStore
@@ -59,12 +60,24 @@ def research_router(
     def create_session(payload: ResearchRequest, owner: Owner) -> Research:
         draft, follow_up = interpreter.draft(payload.request)
         state = Research(request=payload.request, brief=draft, follow_up=follow_up)
+        initialize_needs(state)
         store.create(state, owner)
         return state
 
     @router.get("/{research_id}")
     def get_session(research_id: str, owner: Owner) -> Research:
         return load(research_id, owner)[0]
+
+    @router.post("/{research_id}/needs-reply")
+    def answer_needs(research_id: str, payload: NeedsAnswer, owner: Owner) -> Research:
+        def change(state: Research) -> None:
+            if state.mode != "demo" and payload.answer is not None:
+                raise ValueError("Use the connected model to reply to this draft.")
+            field = pending_field(state, payload)
+            additions = extract_demo_brief(payload.answer or "", budget_reply=field == "budget", screen_reply=field == "screen")
+            record_reply(state, payload, field, additions)
+
+        return mutate(research_id, owner, change)
 
     @router.put("/{research_id}/brief")
     def update_brief(research_id: str, brief: Brief, owner: Owner) -> Research:

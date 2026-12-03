@@ -10,6 +10,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from decimate_api.decisions import complete_research
+from decimate_api.local_accounts import LocalAccounts, local_account_router
 from decimate_api.main import create_app
 from decimate_api.model_connection.gateway import ModelGateway
 from decimate_api.model_connection.routes import agent_model_router
@@ -29,6 +30,8 @@ class ModelConnectionTest(TestCase):
         self.database = Path(directory) / "research.sqlite3"
         self.clock = 0.0
         self.sessions = ModelSessions(ttl_seconds=10, clock=lambda: self.clock)
+        self.accounts = LocalAccounts(self.database.with_suffix(".accounts.sqlite3"))
+        self.accounts.start()
         self.local_calls = []
         self.local_status = 200
         self.model_responses: dict[str, str] = {}
@@ -41,9 +44,10 @@ class ModelConnectionTest(TestCase):
         self.store.create(self.research)
         self.path = f"{BASE}/research/{self.research.id}"
         app = FastAPI()
-        app.include_router(research_router(self.store, DemoBriefInterpreter(), FixtureCatalog()))
+        app.include_router(local_account_router(self.accounts, self.sessions.disconnect_owner))
+        app.include_router(research_router(self.store, DemoBriefInterpreter(), FixtureCatalog(), self.accounts))
         app.include_router(agent_model_router(
-            self.store, gateway=ModelGateway(local_transport=httpx.MockTransport(self.local_model)),
+            self.store, self.accounts, gateway=ModelGateway(local_transport=httpx.MockTransport(self.local_model)),
             sessions=self.sessions,
         ))
         self.client = self.enterContext(TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000)))
@@ -114,6 +118,8 @@ class ModelConnectionTest(TestCase):
 
     def test_local_profiles_survive_process_restart_without_provider_keys(self) -> None:
         url = f"{BASE}/profiles"
+        account = self.client.post("/api/account/register", json={"username": "tester", "password": "test-password"})
+        self.assertEqual(account.status_code, 201, account.text)
         self.assertEqual(self.client.get(url).json(), [])
         local = {"mode": "local", "base_url": "http://localhost:8001", "model": "omlx-tv"}
         cloud = {"mode": "cloud", "model": "test-cloud-model", "provider": "openai"}
@@ -127,8 +133,9 @@ class ModelConnectionTest(TestCase):
         saved = result.json()
         self.assertEqual([item["model"] for item in saved], ["test-cloud-model", "omlx-tv"])
         self.assertEqual(saved[1]["base_url"], "http://127.0.0.1:8001/v1")
-        self.assertNotIn(TEST_KEY.encode(), self.database.with_name("model-profiles.sqlite3").read_bytes())
+        self.assertNotIn(TEST_KEY.encode(), self.accounts.path.read_bytes())
         with TestClient(create_app(self.database), base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000)) as restarted:
+            restarted.cookies.update(self.client.cookies)
             self.assertEqual(restarted.get(url).json(), saved)
             self.assertFalse(restarted.get(f"{BASE}/session").json()["connected"])
 
@@ -214,7 +221,7 @@ class ModelConnectionTest(TestCase):
     def test_https_connection_issues_a_secure_session_cookie(self) -> None:
         app = FastAPI()
         app.include_router(agent_model_router(
-            self.store, gateway=ModelGateway(local_transport=httpx.MockTransport(self.local_model)),
+            self.store, self.accounts, gateway=ModelGateway(local_transport=httpx.MockTransport(self.local_model)),
         ))
         with TestClient(app, base_url="https://decimate.test") as client:
             response = client.post(f"{BASE}/session", json={

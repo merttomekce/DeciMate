@@ -1,15 +1,17 @@
 from asyncio import CancelledError, create_task, sleep, timeout
 from contextlib import asynccontextmanager, suppress
 import json
+from typing import Annotated
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from ..agents.contracts import WorkflowReport
 from ..agents.workflow import build_research_graph
 from ..decisions import complete_research
+from ..local_accounts import AccountSession, LocalAccounts, require_local_request, workspace_owner
 from ..research_models import Research, ResearchRequest
 from ..research_store import ResearchStore
 from .config import ConnectionStatus, LocalConnection, ModelConnection, connection_adapter, is_loopback
@@ -46,6 +48,7 @@ def _require_safe_request(request: Request) -> None:
 
 def agent_model_router(
     store: ResearchStore,
+    accounts: LocalAccounts,
     *,
     gateway: ModelGatewayPort | None = None,
     sessions: ModelSessions | None = None,
@@ -53,7 +56,8 @@ def agent_model_router(
     client = gateway or ModelGateway()
     registry = sessions or ModelSessions()
     graph = build_research_graph()
-    profiles = ModelProfiles(store.path.with_name("model-profiles.sqlite3"))
+    profiles = ModelProfiles(accounts.path)
+    Account = Annotated[AccountSession | None, Depends(accounts.current)]
 
     async def expire_sessions() -> None:
         while True:
@@ -73,8 +77,8 @@ def agent_model_router(
 
     router = APIRouter(prefix="/api/agent-model", tags=["agents and model connections"], lifespan=lifespan)
 
-    def analyze(research_id: str) -> tuple[WorkflowReport, dict[str, str]]:
-        saved = store.get(research_id)
+    def analyze(research_id: str, owner: str) -> tuple[WorkflowReport, dict[str, str]]:
+        saved = store.get(research_id, owner)
         if saved is None:
             raise HTTPException(404, "Research session not found.")
         snapshot = saved[0]
@@ -99,27 +103,29 @@ def agent_model_router(
             result = result.replace(key.get_secret_value(), "[redacted]")
         return result[:limit]
 
-    def connected_session(request: Request) -> ModelSession:
+    def connected_session(request: Request, account: AccountSession | None) -> ModelSession:
         _require_safe_request(request)
-        session = registry.get(request.cookies.get(COOKIE_NAME))
+        session = registry.get(request.cookies.get(COOKIE_NAME), account.id if account else None)
         if session is None:
             raise HTTPException(409, "Connect a model to continue this workflow.")
         return session
 
-    def require_local_profile(request: Request) -> None:
-        _require_safe_request(request)
-        if not is_loopback(request.url.hostname or "") or not request.client or not is_loopback(request.client.host):
-            raise HTTPException(403, "Saved model profiles are only available on the local workspace.")
+    def profile_owner(request: Request, account: Account) -> str:
+        require_local_request(request)
+        if account is None:
+            raise HTTPException(401, "Sign in to save and load model settings.")
+        return account.account.id
+
+    ProfileOwner = Annotated[str, Depends(profile_owner)]
 
     @router.get("/profiles")
-    async def saved_profiles(request: Request, response: Response) -> list[ModelProfile]:
-        require_local_profile(request)
+    async def saved_profiles(response: Response, owner: ProfileOwner) -> list[ModelProfile]:
         response.headers["Cache-Control"] = "no-store"
-        return await run_in_threadpool(profiles.load)
+        return await run_in_threadpool(profiles.load, owner)
 
     @router.post("/profiles", status_code=201)
-    async def save_profile(request: Request) -> list[ModelProfile]:
-        require_local_profile(request)
+    async def save_profile(request: Request, response: Response, owner: ProfileOwner) -> list[ModelProfile]:
+        response.headers["Cache-Control"] = "no-store"
         try:
             data = await request.body()
             if len(data) > 2048:
@@ -127,25 +133,30 @@ def agent_model_router(
             profile = ModelProfile.model_validate_json(data)
         except ValidationError:
             raise HTTPException(422, "Save only the provider, model ID, and endpoint settings.") from None
-        await run_in_threadpool(profiles.save, profile)
-        return await run_in_threadpool(profiles.load)
+        await run_in_threadpool(profiles.save, owner, profile)
+        return await run_in_threadpool(profiles.load, owner)
 
     @router.post("/research", status_code=201)
-    async def draft_model_research(payload: ResearchRequest, request: Request) -> Research:
-        session = connected_session(request)
+    async def draft_model_research(payload: ResearchRequest, request: Request, response: Response, account: Account) -> Research:
+        response.headers["Cache-Control"] = "no-store"
+        session = connected_session(request, account)
         text = await call_model(session.connection, BRIEF_PROMPT, payload.request, tokens=900)
         try:
             draft = DraftedBrief.model_validate_json(_model_json(text))
         except ValidationError:
             raise HTTPException(502, "The model returned an invalid brief. Try again with a clearer request.") from None
         research = Research(request=payload.request, mode="model", brief=draft.brief, follow_up=draft.follow_up)
-        await run_in_threadpool(store.create, research)
+        await run_in_threadpool(store.create, research, workspace_owner(account))
         return research
 
     @router.post("/research/{research_id}/run")
-    async def run_model_research(research_id: str, payload: ModelResearchInput, request: Request) -> Research:
-        session = connected_session(request)
-        saved = await run_in_threadpool(store.get, research_id)
+    async def run_model_research(
+        research_id: str, payload: ModelResearchInput, request: Request, response: Response, account: Account,
+    ) -> Research:
+        response.headers["Cache-Control"] = "no-store"
+        session = connected_session(request, account)
+        owner = workspace_owner(account)
+        saved = await run_in_threadpool(store.get, research_id, owner)
         if saved is None:
             raise HTTPException(404, "Research session not found.")
         research, revision = saved
@@ -169,19 +180,19 @@ def agent_model_router(
         if not additions:
             raise HTTPException(422, "No new products matched the supplied excerpts.")
         complete_research(research, list(additions.values()), source_label="the connected model and supplied excerpts")
-        if not await run_in_threadpool(store.save, research, revision):
+        if not await run_in_threadpool(store.save, research, revision, owner):
             raise HTTPException(409, "Research changed in another request. Reload and retry.")
         return research
 
     @router.get("/session")
-    async def model_status(request: Request, response: Response) -> ConnectionStatus:
+    async def model_status(request: Request, response: Response, account: Account) -> ConnectionStatus:
         _require_safe_request(request)
         response.headers["Cache-Control"] = "no-store"
-        session = registry.get(request.cookies.get(COOKIE_NAME))
+        session = registry.get(request.cookies.get(COOKIE_NAME), account.id if account else None)
         return session.status() if session else ConnectionStatus(connected=False)
 
     @router.post("/session")
-    async def connect(request: Request, response: Response) -> ConnectionStatus:
+    async def connect(request: Request, response: Response, account: Account) -> ConnectionStatus:
         _require_safe_request(request)
         try:
             payload = await request.body()
@@ -191,7 +202,7 @@ def agent_model_router(
         except ValidationError:
             raise HTTPException(422, "Check the provider, model ID, key, or permitted local endpoint.") from None
         await call_model(connection, "Reply with the word OK.", "Connection test", tokens=64)
-        token, session = registry.connect(connection, request.cookies.get(COOKIE_NAME))
+        token, session = registry.connect(connection, request.cookies.get(COOKIE_NAME), account.id if account else None)
         response.headers["Cache-Control"] = "no-store"
         response.set_cookie(
             COOKIE_NAME, token, httponly=True, samesite="strict", secure=request.url.scheme == "https",
@@ -200,9 +211,9 @@ def agent_model_router(
         return session.status()
 
     @router.delete("/session")
-    async def disconnect(request: Request, response: Response) -> ConnectionStatus:
+    async def disconnect(request: Request, response: Response, account: Account) -> ConnectionStatus:
         _require_safe_request(request)
-        registry.disconnect(request.cookies.get(COOKIE_NAME))
+        registry.disconnect(request.cookies.get(COOKIE_NAME), account.id if account else None)
         response.headers["Cache-Control"] = "no-store"
         response.delete_cookie(
             COOKIE_NAME, httponly=True, samesite="strict", secure=request.url.scheme == "https",
@@ -211,14 +222,16 @@ def agent_model_router(
         return ConnectionStatus(connected=False)
 
     @router.get("/research/{research_id}/analysis")
-    def agent_analysis(research_id: str, response: Response) -> WorkflowReport:
+    def agent_analysis(research_id: str, request: Request, response: Response, account: Account) -> WorkflowReport:
+        if account:
+            require_local_request(request)
         response.headers["Cache-Control"] = "no-store"
-        return analyze(research_id)[0]
+        return analyze(research_id, workspace_owner(account))[0]
 
     @router.post("/research/{research_id}/explanation")
-    async def explain(research_id: str, request: Request, response: Response) -> ModelExplanation:
-        session = connected_session(request)
-        report, candidate_names = await run_in_threadpool(analyze, research_id)
+    async def explain(research_id: str, request: Request, response: Response, account: Account) -> ModelExplanation:
+        session = connected_session(request, account)
+        report, candidate_names = await run_in_threadpool(analyze, research_id, workspace_owner(account))
         if report.advice is None or not report.compatibility:
             raise HTTPException(409, "Confirm the brief and add candidates before asking for an explanation.")
         evidence_report = json.dumps({"candidate_names": candidate_names, **report.model_dump(mode="json")})

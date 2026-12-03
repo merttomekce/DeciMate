@@ -2,6 +2,8 @@
 
 ## 2026-12-03
 
+- **Update**. Added dedicated sign-in and registration screens, with an explicit guest workspace entry.
+- **Update**. Added local sign-in and account-scoped research and connection settings. Existing research remains available in the guest workspace.
 - **Verification**. Ran brief drafting, candidate extraction, compatibility checks and the decision explanation against local oMLX with two synthetic excerpts. [Model sessions](concepts/model-sessions.md)
 
 ## 2026-12-01

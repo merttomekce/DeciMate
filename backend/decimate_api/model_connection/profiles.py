@@ -31,31 +31,34 @@ class ModelProfile(_Connection):
 
 
 class ModelProfiles:
-    """Reusable non-secret model presets for one local workspace."""
+    """Reusable non-secret model presets for one local account."""
 
     def __init__(self, path: Path) -> None:
         self._path = path
 
-    def load(self) -> list[ModelProfile]:
+    def load(self, owner: str) -> list[ModelProfile]:
         if not self._path.exists():
             return []
         with closing(sqlite3.connect(self._path)) as connection:
             self._create(connection)
-            rows = connection.execute("SELECT settings FROM model_profiles ORDER BY updated_at DESC").fetchall()
+            rows = connection.execute(
+                "SELECT settings FROM account_model_profiles WHERE owner = ? ORDER BY updated_at DESC", (owner,),
+            ).fetchall()
         return [ModelProfile.model_validate_json(row[0]) for row in rows]
 
-    def save(self, profile: ModelProfile) -> None:
+    def save(self, owner: str, profile: ModelProfile) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self._path)) as connection, connection:
             self._create(connection)
             connection.execute(
-                "INSERT INTO model_profiles (settings, updated_at) VALUES (?, ?) "
-                "ON CONFLICT(settings) DO UPDATE SET updated_at = excluded.updated_at",
-                (profile.model_dump_json(), time_ns()),
+                "INSERT INTO account_model_profiles (owner, settings, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(owner, settings) DO UPDATE SET updated_at = excluded.updated_at",
+                (owner, profile.model_dump_json(), time_ns()),
             )
 
     @staticmethod
     def _create(connection: sqlite3.Connection) -> None:
         connection.execute(
-            "CREATE TABLE IF NOT EXISTS model_profiles (settings TEXT PRIMARY KEY, updated_at INTEGER NOT NULL)"
+            "CREATE TABLE IF NOT EXISTS account_model_profiles "
+            "(owner TEXT NOT NULL, settings TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(owner, settings))"
         )

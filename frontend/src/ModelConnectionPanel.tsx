@@ -5,9 +5,10 @@ import {
   type ModelProfile, type ModelStatus,
 } from "./agentModel";
 
-export function ModelConnectionPanel({ status, onStatus }: {
+export function ModelConnectionPanel({ status, onStatus, canSaveProfiles }: {
   status: ModelStatus | null;
   onStatus: (value: ModelStatus) => void;
+  canSaveProfiles: boolean;
 }) {
   const [mode, setMode] = useState<"cloud" | "local">("local");
   const [provider, setProvider] = useState<(typeof cloudProviders)[number][0]>("openai");
@@ -16,7 +17,7 @@ export function ModelConnectionPanel({ status, onStatus }: {
   const [profiles, setProfiles] = useState<ModelProfile[] | null>(null);
   const [profileIndex, setProfileIndex] = useState("");
   const [profileMessage, setProfileMessage] = useState("");
-  const [loadingProfiles, setLoadingProfiles] = useState(true);
+  const [loadingProfiles, setLoadingProfiles] = useState(canSaveProfiles);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const keyInput = useRef<HTMLInputElement>(null);
@@ -30,6 +31,7 @@ export function ModelConnectionPanel({ status, onStatus }: {
   }
 
   useEffect(() => {
+    if (!canSaveProfiles) return;
     const controller = new AbortController();
     void listModelProfiles(controller.signal).then((saved) => {
       if (controller.signal.aborted) return;
@@ -38,13 +40,15 @@ export function ModelConnectionPanel({ status, onStatus }: {
         loadProfile(saved[0]);
         setProfileIndex("0");
       }
-    }).catch(() => {
-      // Saved profiles are available only in the local app.
+    }).catch((problem: unknown) => {
+      if (!controller.signal.aborted) {
+        setError(problem instanceof Error ? problem.message : "Could not load saved model settings.");
+      }
     }).finally(() => {
       if (!controller.signal.aborted) setLoadingProfiles(false);
     });
     return () => controller.abort();
-  }, []);
+  }, [canSaveProfiles]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -98,7 +102,7 @@ export function ModelConnectionPanel({ status, onStatus }: {
       const saved = await saveModelProfile(settings());
       setProfiles(saved);
       setProfileIndex("0");
-      setProfileMessage("Connection settings saved on this device.");
+      setProfileMessage("Connection settings saved to your account.");
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : "Could not save connection settings.");
     } finally {
@@ -168,7 +172,7 @@ export function ModelConnectionPanel({ status, onStatus }: {
           </div>
           <div className="actions">
             <button className="primary">Connect and test</button>
-            {profiles && <button type="button" disabled={!modelId.trim() || (mode === "local" && !baseUrl.trim())}
+            {canSaveProfiles && <button type="button" disabled={!modelId.trim() || (mode === "local" && !baseUrl.trim())}
               onClick={() => void saveSettings()}>Save settings</button>}
           </div>
         </fieldset>

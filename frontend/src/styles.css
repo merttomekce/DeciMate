@@ -76,6 +76,10 @@ button.session:hover, button.session[aria-current="true"] { background: var(--si
   display: flex; align-items: baseline; justify-content: space-between; gap: 0.85rem; flex-wrap: wrap;
 }
 .page-heading p { color: var(--muted); max-width: 66ch; overflow-wrap: anywhere; }
+.workspace-controls { display: grid; justify-items: end; gap: 0.55rem; min-width: 0; }
+.workspace-account { display: flex; align-items: center; flex-wrap: wrap; gap: 0.55rem; font-size: 0.9rem; }
+.workspace-account > span { font-weight: 650; overflow-wrap: anywhere; }
+.workspace-account > .error { width: 100%; margin: 0; }
 .workspace-label {
   padding: 0.28rem 0.65rem; border: 1px solid #b9cab9; border-radius: 999px;
   color: #345441; background: var(--soft); font-size: 0.85rem; font-weight: 650;
@@ -139,6 +143,21 @@ fieldset > .actions, .eliminate { margin-top: 1rem; }
 .progress, .job-progress ul { padding-left: 1.2rem; color: var(--muted); }
 .job-progress { margin-top: 1rem; }
 summary { cursor: pointer; font-weight: 650; }
+.auth-page { min-height: 100vh; min-height: 100svh; display: grid; place-items: center; padding: 1.5rem 1rem; }
+.auth-layout { width: min(100%, 27rem); }
+.auth-layout > .wordmark { color: var(--brand); margin-bottom: 1rem; }
+.auth-layout .brand-mark { border-color: var(--brand); }
+.auth-layout .brand-mark::after { background: var(--brand); }
+.auth-panel { padding: clamp(1.25rem, 5vw, 2rem); }
+.auth-panel h1 { font-size: 2rem; margin-bottom: 0.45rem; }
+.auth-panel > p { margin-bottom: 1.3rem; }
+.auth-panel fieldset { display: grid; gap: 0.95rem; }
+.auth-panel fieldset p { margin: 0; }
+.auth-panel .primary { margin-top: 0.25rem; width: 100%; }
+.auth-panel .auth-switch { margin: 1.15rem 0 0; }
+.auth-guest { display: grid; justify-items: center; margin-top: 1rem; }
+.auth-guest a { font-weight: 650; }
+.workspace-loading { margin: 2rem auto; max-width: 32rem; }
 .model-connection, .agent-panel { margin: 1rem 0; }
 .model-connection > p, .agent-panel .actions, .model-explanation { margin-top: 0.7rem; }
 .model-source, .model-source > label { margin-top: 0.7rem; }

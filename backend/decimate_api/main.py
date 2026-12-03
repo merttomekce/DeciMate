@@ -5,7 +5,9 @@ from pathlib import Path
 
 from fastapi import FastAPI
 
+from .local_accounts import LocalAccounts, local_account_router
 from .model_connection.routes import agent_model_router
+from .model_connection.sessions import ModelSessions
 
 from .research_adapters import BriefInterpreter, DemoBriefInterpreter, FixtureCatalog, ResearchCatalog
 from .research_routes import research_router
@@ -20,18 +22,22 @@ def create_app(
     catalog: ResearchCatalog | None = None,
 ) -> FastAPI:
     store = ResearchStore(database_path)
+    accounts = LocalAccounts(database_path.with_suffix(".accounts.sqlite3"))
+    models = ModelSessions()
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         store.start()
         try:
+            accounts.start()
             yield
         finally:
             store.close()
 
     api = FastAPI(title="DeciMate API", version="0.1.0", lifespan=lifespan)
-    api.include_router(research_router(store, interpreter or DemoBriefInterpreter(), catalog or FixtureCatalog()))
-    api.include_router(agent_model_router(store))
+    api.include_router(local_account_router(accounts, models.disconnect_owner))
+    api.include_router(research_router(store, interpreter or DemoBriefInterpreter(), catalog or FixtureCatalog(), accounts))
+    api.include_router(agent_model_router(store, accounts, sessions=models))
 
     @api.get("/api/health")
     async def health() -> dict[str, str]:

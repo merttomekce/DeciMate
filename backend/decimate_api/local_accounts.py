@@ -1,0 +1,212 @@
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
+from dataclasses import dataclass
+from hashlib import scrypt, sha256
+from hmac import compare_digest
+from pathlib import Path
+from secrets import token_bytes, token_hex, token_urlsafe
+import sqlite3
+from time import time
+from typing import Annotated
+from urllib.parse import urlsplit
+
+from fastapi import APIRouter, HTTPException, Request, Response
+from pydantic import BaseModel, Field, SecretStr, StringConstraints, ValidationError
+from starlette.concurrency import run_in_threadpool
+
+from .model_connection.config import is_loopback
+from .model_connection.sessions import COOKIE_NAME as MODEL_COOKIE
+
+ACCOUNT_COOKIE = "decimate_account"
+SESSION_AGE = 7 * 24 * 60 * 60
+
+
+class Credentials(BaseModel):
+    username: Annotated[str, StringConstraints(
+        strip_whitespace=True, to_lower=True, min_length=3, max_length=32, pattern=r"^[A-Za-z0-9_.-]+$",
+    )]
+    password: Annotated[SecretStr, Field(min_length=8, max_length=128)]
+
+
+class LocalAccount(BaseModel):
+    id: str
+    username: str
+
+
+class AccountStatus(BaseModel):
+    available: bool = True
+    account: LocalAccount | None = None
+
+
+@dataclass(frozen=True)
+class AccountSession:
+    id: str
+    account: LocalAccount
+
+
+def workspace_owner(session: AccountSession | None) -> str:
+    return session.account.id if session else ""
+
+
+def is_local_request(request: Request) -> bool:
+    return is_loopback(request.url.hostname or "") and request.client is not None and is_loopback(request.client.host)
+
+
+def require_local_request(request: Request) -> None:
+    if not is_local_request(request):
+        raise HTTPException(403, "Local accounts are only available on this device.")
+    origin = request.headers.get("origin")
+    if origin is not None:
+        try:
+            parsed = urlsplit(origin)
+        except ValueError:
+            raise HTTPException(403, "Request origin is invalid.") from None
+        if (parsed.scheme, parsed.netloc) != (request.url.scheme, request.url.netloc):
+            raise HTTPException(403, "Open the account controls from the DeciMate origin.")
+
+
+def session_id(token: str) -> str:
+    return sha256(token.encode()).hexdigest()
+
+
+def password_digest(password: SecretStr, salt: bytes) -> bytes:
+    return scrypt(password.get_secret_value().encode(), salt=salt, n=32768, r=8, p=1, maxmem=64 * 1024 * 1024, dklen=32)
+
+
+class LocalAccounts:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    @contextmanager
+    def database(self) -> Iterator[sqlite3.Connection]:
+        with closing(sqlite3.connect(self.path)) as db, db:
+            yield db
+
+    def start(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.database() as db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS accounts (
+                    id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, salt BLOB NOT NULL, password_hash BLOB NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS account_sessions (
+                    id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id), expires_at INTEGER NOT NULL
+                );
+            """)
+
+    def register(self, credentials: Credentials) -> LocalAccount:
+        account = LocalAccount(id=token_hex(16), username=credentials.username)
+        salt = token_bytes(16)
+        digest = password_digest(credentials.password, salt)
+        try:
+            with self.database() as db:
+                db.execute("INSERT INTO accounts VALUES (?, ?, ?, ?)", (account.id, account.username, salt, digest))
+        except sqlite3.IntegrityError:
+            raise HTTPException(409, "That username is already taken.") from None
+        return account
+
+    def login(self, credentials: Credentials) -> LocalAccount:
+        with self.database() as db:
+            row = db.execute(
+                "SELECT id, salt, password_hash FROM accounts WHERE username = ?", (credentials.username,),
+            ).fetchone()
+        account_id, salt, expected = row or ("", bytes(16), bytes(32))
+        valid_password = compare_digest(password_digest(credentials.password, salt), expected)
+        if not account_id or not valid_password:
+            raise HTTPException(401, "Username or password is incorrect.")
+        return LocalAccount(id=account_id, username=credentials.username)
+
+    def issue(self, account: LocalAccount, previous: AccountSession | None) -> str:
+        token = token_urlsafe(32)
+        current_time = int(time())
+        with self.database() as db:
+            db.execute("DELETE FROM account_sessions WHERE expires_at <= ?", (current_time,))
+            if previous:
+                db.execute("DELETE FROM account_sessions WHERE id = ?", (previous.id,))
+            db.execute("INSERT INTO account_sessions VALUES (?, ?, ?)", (session_id(token), account.id, current_time + SESSION_AGE))
+        return token
+
+    def current(self, request: Request) -> AccountSession | None:
+        token = request.cookies.get(ACCOUNT_COOKIE)
+        if not token or not is_local_request(request):
+            return None
+        identifier = session_id(token)
+        with self.database() as db:
+            row = db.execute(
+                "SELECT accounts.id, username FROM account_sessions JOIN accounts ON accounts.id = account_id "
+                "WHERE account_sessions.id = ? AND expires_at > ?", (identifier, int(time())),
+            ).fetchone()
+        return AccountSession(identifier, LocalAccount(id=row[0], username=row[1])) if row else None
+
+    def owner(self, request: Request) -> str:
+        session = self.current(request)
+        if session:
+            require_local_request(request)
+        return workspace_owner(session)
+
+    def revoke(self, session: AccountSession) -> None:
+        with self.database() as db:
+            db.execute("DELETE FROM account_sessions WHERE id = ?", (session.id,))
+
+
+def local_account_router(accounts: LocalAccounts, reset_models: Callable[[str], None]) -> APIRouter:
+    router = APIRouter(prefix="/api/account", tags=["local account"])
+
+    @router.get("/session")
+    def status(request: Request, response: Response) -> AccountStatus:
+        response.headers["Cache-Control"] = "no-store"
+        if not is_local_request(request):
+            return AccountStatus(available=False)
+        require_local_request(request)
+        session = accounts.current(request)
+        return AccountStatus(account=session.account if session else None)
+
+    def reset_model_session(request: Request, response: Response, previous: AccountSession | None) -> None:
+        if previous:
+            reset_models(previous.id)
+        response.delete_cookie(
+            MODEL_COOKIE, path="/api/agent-model", httponly=True, samesite="strict", secure=request.url.scheme == "https",
+        )
+
+    async def authenticate(
+        request: Request, response: Response, verify: Callable[[Credentials], LocalAccount],
+    ) -> AccountStatus:
+        require_local_request(request)
+        body = await request.body()
+        if len(body) > 2048:
+            raise HTTPException(413, "Account input is too large.")
+        try:
+            credentials = Credentials.model_validate_json(body)
+        except ValidationError:
+            raise HTTPException(422, "Use a valid username and a password of 8 to 128 characters.") from None
+        account = await run_in_threadpool(verify, credentials)
+        previous = await run_in_threadpool(accounts.current, request)
+        token = await run_in_threadpool(accounts.issue, account, previous)
+        response.headers["Cache-Control"] = "no-store"
+        response.set_cookie(
+            ACCOUNT_COOKIE, token, max_age=SESSION_AGE, path="/api", httponly=True, samesite="strict",
+            secure=request.url.scheme == "https",
+        )
+        reset_model_session(request, response, previous)
+        return AccountStatus(account=account)
+
+    @router.post("/register", status_code=201)
+    async def register(request: Request, response: Response) -> AccountStatus:
+        return await authenticate(request, response, accounts.register)
+
+    @router.post("/login")
+    async def login(request: Request, response: Response) -> AccountStatus:
+        return await authenticate(request, response, accounts.login)
+
+    @router.post("/logout")
+    async def logout(request: Request, response: Response) -> AccountStatus:
+        require_local_request(request)
+        session = await run_in_threadpool(accounts.current, request)
+        if session:
+            await run_in_threadpool(accounts.revoke, session)
+        response.headers["Cache-Control"] = "no-store"
+        response.delete_cookie(ACCOUNT_COOKIE, path="/api", httponly=True, samesite="strict", secure=request.url.scheme == "https")
+        reset_model_session(request, response, session)
+        return AccountStatus()
+
+    return router

@@ -18,6 +18,7 @@ class ResearchRow(Base):
     revision: Mapped[int]
     updated_at: Mapped[datetime]
     snapshot: Mapped[dict] = mapped_column(JSON)
+    owner: Mapped[str] = mapped_column(server_default="")
 
 
 class ResearchStore:
@@ -27,36 +28,44 @@ class ResearchStore:
 
     def start(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        Base.metadata.create_all(self.engine)
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+            Base.metadata.create_all(connection)
+            columns = connection.exec_driver_sql("PRAGMA table_info(research)").fetchall()
+            if not any(column[1] == "owner" for column in columns):
+                connection.exec_driver_sql("ALTER TABLE research ADD COLUMN owner TEXT NOT NULL DEFAULT ''")
+            connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_research_owner_updated ON research (owner, updated_at)")
 
     def close(self) -> None:
         self.engine.dispose()
 
-    def create(self, research: Research) -> None:
+    def create(self, research: Research, owner: str = "") -> None:
         with Session(self.engine) as session:
             session.add(ResearchRow(
-                id=research.id, revision=1, updated_at=now(), snapshot=research.model_dump(mode="json"),
+                id=research.id, revision=1, updated_at=now(), snapshot=research.model_dump(mode="json"), owner=owner,
             ))
             session.commit()
 
-    def get(self, research_id: str) -> tuple[Research, int] | None:
+    def get(self, research_id: str, owner: str = "") -> tuple[Research, int] | None:
         with Session(self.engine) as session:
-            row = session.get(ResearchRow, research_id)
+            row = session.scalar(select(ResearchRow).where(ResearchRow.id == research_id, ResearchRow.owner == owner))
             return (Research.model_validate(row.snapshot), row.revision) if row else None
 
-    def list(self) -> list[ResearchSummary]:
+    def list(self, owner: str = "") -> list[ResearchSummary]:
         with Session(self.engine) as session:
-            snapshots = session.scalars(select(ResearchRow.snapshot).order_by(ResearchRow.updated_at.desc()))
+            snapshots = session.scalars(
+                select(ResearchRow.snapshot).where(ResearchRow.owner == owner).order_by(ResearchRow.updated_at.desc()),
+            )
             return [
                 ResearchSummary(id=data["id"], request=data["request"], category=data["brief"]["category"])
                 for data in snapshots
             ]
 
-    def save(self, research: Research, revision: int) -> bool:
+    def save(self, research: Research, revision: int, owner: str = "") -> bool:
         with Session(self.engine) as session:
             result = session.execute(
                 update(ResearchRow)
-                .where(ResearchRow.id == research.id, ResearchRow.revision == revision)
+                .where(ResearchRow.id == research.id, ResearchRow.revision == revision, ResearchRow.owner == owner)
                 .values(revision=revision + 1, updated_at=now(), snapshot=research.model_dump(mode="json"))
             )
             session.commit()

@@ -46,7 +46,11 @@ After connecting, select **New research** and draft a brief with the model. Conf
 
 In **Decision**, select **Analyze with model**. DeciMate checks the candidates using Python and LangGraph, then asks the model to explain the results. Review the evidence and make the final choice yourself. A saved model research session requires a model connection to run more research or analysis.
 
-Select **Save settings** in **Model connection** to keep the endpoint, model ID and provider in local SQLite. The latest saved settings load on restart. Enter the API key again after disconnect, expiration or an API restart. When no model is connected, **New research** opens the demo workflow.
+### Create a local account
+
+On the **Sign in** screen, select **Create an account**, choose a username and password, and confirm your password. Research and history created while signed in belong to that account. Select **Continue as guest** on the sign-in screen to open the shared guest workspace and its existing research.
+
+While signed in, select **Save settings** in **Model connection** to save the endpoint, model ID and provider to your account. Your latest saved settings fill the form after sign-in. Settings saved by earlier versions in the shared profile store can be entered and saved again in your account. Enter any required model API key again after sign-out, disconnect, expiration or an API restart. When no model is connected, **New research** opens the demo workflow.
 
 ## Verify changes
 

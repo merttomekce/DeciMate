@@ -29,6 +29,7 @@ type UpdateOptions = { opening?: boolean; syncBrief?: boolean; destination?: Vie
 
 function setLocation(id: string | null, view?: View) {
   const url = new URL(window.location.href);
+  if (id !== url.searchParams.get("research")) url.searchParams.delete("compare");
   if (id) url.searchParams.set("research", id);
   else url.searchParams.delete("research");
   if (view && id) url.searchParams.set("view", view);
@@ -125,7 +126,8 @@ function Workspace({ account, onAccountChange }: {
     const bookmarked = url.searchParams.get("research") === next.id ? url.searchParams.get("view") : null;
     let destination = options.destination;
     if (options.opening) {
-      setCompareIds([]);
+      const picks = url.searchParams.getAll("compare");
+      setCompareIds(bookmarked ? next.candidates.filter(item => picks.includes(item.id)).slice(0, 3).map(item => item.id) : []);
       setProgress([]);
       const permitted = views.find(([key]) => key === bookmarked)?.[0];
       destination ??= permitted && (permitted === "brief" || next.confirmed)
@@ -323,8 +325,15 @@ function Workspace({ account, onAccountChange }: {
             )}
 
             {view === "compare" && <CandidateComparison
-              candidates={research.candidates} selectedIds={compareIds} onOpen={openCandidate}
-              onToggle={(id) => setCompareIds((ids) => ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id])}
+              researchId={research.id} candidates={research.candidates} selectedIds={compareIds} onOpen={openCandidate}
+              onToggle={id => {
+                const ids = compareIds.includes(id) ? compareIds.filter(item => item !== id) : [...compareIds, id];
+                setCompareIds(ids);
+                const url = new URL(window.location.href);
+                url.searchParams.delete("compare");
+                ids.forEach(item => url.searchParams.append("compare", item));
+                window.history.replaceState(null, "", url);
+              }}
             />}
             {view === "decision" && <>
               <AgentAnalysisPanel

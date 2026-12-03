@@ -235,3 +235,11 @@ button.text-button:hover { text-decoration: underline; }
   .stage-nav button { padding-inline: 0.48rem; }
   .map { height: 290px; }
 }
+
+.comparison-reviews { min-width: 13rem; max-width: 30rem; }
+.comparison-reviews section + section, .comparison-reviews > details { margin-top: .9rem; }
+.comparison-reviews p { margin: .25rem 0; }
+.comparison-reviews summary { cursor: pointer; text-decoration: underline; }
+.review-citations { list-style: none; padding: 0; margin: .5rem 0; }
+.review-citations li { padding: .4rem .6rem; border-inline-start: 2px solid currentColor; overflow-wrap: anywhere; }
+.review-citations blockquote { margin: 0 0 .3rem; }

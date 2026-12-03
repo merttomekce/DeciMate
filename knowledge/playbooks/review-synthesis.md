@@ -34,3 +34,9 @@ The first live adapter reads the manufacturer's public WooCommerce Store API. It
 Confirm a brief, create or select an exact-SKU candidate and call `POST /api/research/{id}/candidates/{candidate_id}/review-sources/hifiberry?product_id=11146` in its owner's workspace. For this product use `dacplus-phone`. Read the resulting passages and their live provenance through the existing passages endpoint. Refresh repeats the source observation. Review synthesis uses the most recent observation per individual citation URL. A mismatch or empty verified result returns 422, an unavailable upstream returns 502, and a concurrent session edit returns 409. Only a complete collection is persisted.
 
 See the [live verification](../evaluations/2026-12-03-hifiberry-reviews.md).
+
+## Inspect sources in Compare
+
+In a saved research session, open Compare and select up to three candidates. In the User reviews row, expand the supporting reviews under a positive or negative finding. Each citation shows its passage, exact model, check time and either an external source link or a synthetic review label. The current comparison URL preserves the selected candidates across a reload.
+
+All saved reviews exposes the latest observation per review URL. When a local review model is unavailable, the original live reviews and source links remain accessible. The desktop and mobile walkthrough is recorded in the [comparison verification](../evaluations/2026-12-03-comparison-reviews.md).

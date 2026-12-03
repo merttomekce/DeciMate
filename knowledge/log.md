@@ -2,6 +2,8 @@
 
 ## 2026-12-03
 
+- **Verification**. Added comparison review findings, source drill-down and selection restoration. See the [browser check](evaluations/2026-12-03-comparison-reviews.md).
+
 - **Verification**. Collected an individually cited live HiFiBerry review twice and confirmed one distinct review after reopening SQLite. See the [run record](evaluations/2026-12-03-hifiberry-reviews.md).
 
 - **Update**. Added [captured product-page review import](playbooks/review-synthesis.md#import-a-product-page) with model-scoped SQLite citations.

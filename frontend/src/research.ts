@@ -163,3 +163,33 @@ export async function runResearch(id: string, onProgress: (message: string) => v
   }
   throw new Error("Research stopped early. Open the saved session to check its state.");
 }
+
+export interface ReviewPassage {
+  id: string;
+  document_id: string;
+  position: number;
+  model_code: string;
+  source_url: string;
+  checked_at: string;
+  kind: "review" | "offer" | "specification";
+  mode: Evidence["mode"];
+  text: string;
+}
+
+export interface ReviewFinding {
+  summary: string | null;
+  review_count: number;
+  citations: ReviewPassage[];
+}
+
+export interface ReviewTheme {
+  label: string;
+  positive: ReviewFinding;
+  negative: ReviewFinding;
+}
+
+export const reviewPassages = (id: string, model: string, signal: AbortSignal) =>
+  request<ReviewPassage[]>(`/${encodeURIComponent(id)}/passages?${new URLSearchParams({model_code: model})}`, {signal});
+
+export const reviewThemes = (id: string, model: string, method: "fixture" | "model", signal: AbortSignal) =>
+  request<{themes: ReviewTheme[]}>(`/${encodeURIComponent(id)}/review-summary?${new URLSearchParams({model_code: model, method})}`, {signal});

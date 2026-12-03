@@ -1,9 +1,11 @@
 import { useState } from "react";
 
+import { ComparisonReviews } from "./ComparisonReviews";
 import { CandidateEvidence } from "./CandidateDetails";
 import { evidenceValue, type Candidate, type Research } from "./research";
 
-export function CandidateComparison({ candidates, selectedIds, onToggle, onOpen }: {
+export function CandidateComparison({ researchId, candidates, selectedIds, onToggle, onOpen }: {
+  researchId: string;
   candidates: Candidate[];
   selectedIds: string[];
   onToggle: (id: string) => void;
@@ -35,6 +37,10 @@ export function CandidateComparison({ candidates, selectedIds, onToggle, onOpen 
               <tr><th scope="row">Screen</th>{selected.map((item) => <td key={item.id}>{evidenceValue(item.evidence.find((value) => value.field === "screen_inches"))}</td>)}</tr>
               <tr><th scope="row">Reason</th>{selected.map((item) => <td key={item.id}>{item.reason}</td>)}</tr>
               <tr><th scope="row">Trade-offs</th>{selected.map((item) => <td key={item.id}>{item.note || "None recorded"}</td>)}</tr>
+              <tr><th scope="row">User reviews</th>{selected.map(item => <td key={item.id}>
+                {item.model_code ? <ComparisonReviews key={JSON.stringify([researchId, item.model_code])}
+                  researchId={researchId} model={item.model_code} /> : <small>Exact model code unavailable.</small>}
+              </td>)}</tr>
             </tbody>
           </table>
         </div>

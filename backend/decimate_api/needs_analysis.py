@@ -1,5 +1,3 @@
-import re
-
 from .research_models import MAX_NEEDS_TURNS, Brief, NeedsAnswer, NeedsField, NeedsTurn, Research
 
 QUESTIONS: tuple[tuple[NeedsField, str], ...] = (
@@ -7,12 +5,6 @@ QUESTIONS: tuple[tuple[NeedsField, str], ...] = (
     ("budget", "What is the most you want to spend in TL?"),
     ("screen", "Do you need a minimum screen size?"),
 )
-
-_NO_LIMIT = re.compile(
-    r"\b(?:no limit|any size|any budget|doesn.t matter|no minimum|fark etmez|sınır yok|önemli değil)\b",
-    re.IGNORECASE,
-)
-
 
 def next_question(brief: Brief, turns: list[NeedsTurn]) -> tuple[NeedsField | None, str | None]:
     if len(turns) >= MAX_NEEDS_TURNS:
@@ -22,8 +14,8 @@ def next_question(brief: Brief, turns: list[NeedsTurn]) -> tuple[NeedsField | No
         "budget": brief.budget_try is None,
         "screen": brief.category in ("television", "monitor") and brief.min_screen_inches is None,
     }
-    skipped = {turn.field for turn in turns if turn.answer is None or _NO_LIMIT.search(turn.answer)}
-    return next(((field, text) for field, text in QUESTIONS if missing[field] and field not in skipped), (None, None))
+    asked = {turn.field for turn in turns}
+    return next(((field, text) for field, text in QUESTIONS if missing[field] and field not in asked), (None, None))
 
 
 def initialize_needs(research: Research) -> None:

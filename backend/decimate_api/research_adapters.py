@@ -29,9 +29,12 @@ _PREFERENCES = {
     "Portability": ("portability", "portable", "taşınabilir", "hafif"),
     "Battery life": ("battery life", "pil ömrü"),
 }
-_AMOUNT = r"\d+(?:[.,\s]\d{3})*(?:[.,]\d{1,2})?(?:\s*(?:k|bin)\b)?"
+_NUMBER = r"\d+(?:[.,\s]\d{3})*(?:[.,]\d{1,2})?"
+_THOUSANDS = r"\s*(?:k|bin)\b"
+_AMOUNT = rf"{_NUMBER}(?:{_THOUSANDS})?"
 _CURRENCY = r"(?:₺|\b(?:tl|try|lira)\b)"
 _BUDGET = re.compile(rf"(?P<before>{_AMOUNT})\s*{_CURRENCY}|{_CURRENCY}\s*(?P<after>{_AMOUNT})")
+_BUDGET_REPLY = re.compile(rf"(?<![\w.,]){_NUMBER}{_THOUSANDS}")
 _SCREEN = re.compile(r'(?<![\d.,])(\d{1,3}(?:[.,]\d+)?)\s*(?:inches\b|inch\b|inç\b|["″])')
 
 
@@ -57,14 +60,17 @@ def _parse_budget(text: str) -> int | None:
 
 def extract_demo_brief(request: str, *, budget_reply: bool = False, screen_reply: bool = False) -> Brief:
     text = request.casefold().replace("i̇", "i")
+    standalone = text.strip().rstrip(".!?")
     category = next((name for name, pattern in _CATEGORY.items() if re.search(pattern, text)), "other")
     screen = _SCREEN.search(text)
     if not screen and screen_reply:
-        screen = re.fullmatch(r"(\d{1,3}(?:[.,]\d+)?)", text.strip())
+        screen = re.fullmatch(r"(\d{1,3}(?:[.,]\d+)?)", standalone)
     size = float(screen[1].replace(",", ".")) if screen else None
     budget = _parse_budget(text)
-    if budget is None and budget_reply and re.fullmatch(_AMOUNT, text.strip()):
-        budget = _parse_budget(f"{text} tl")
+    if budget is None and budget_reply:
+        amount = re.fullmatch(_AMOUNT, standalone) or _BUDGET_REPLY.search(text)
+        if amount:
+            budget = _parse_budget(f"{amount[0]} tl")
     preferences = [label for label, phrases in _PREFERENCES.items() if any(phrase in text for phrase in phrases)]
     approximate = re.search(r"\b(?:around|about|approximately|civarı|yaklaşık|tercihen|preferably)\b", text)
     hard_limit = re.search(r"\b(?:maximum|max|at most|up to|no more than|en fazla|en çok|üst sınır|aşmasın|geçmesin)\b", text)

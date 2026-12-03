@@ -76,13 +76,19 @@ def assess_compatibility(
 ) -> CompatibilityAssessment:
     at = at or now()
     checks = []
-    if brief.budget_try is not None:
+    if brief.budget_try is not None or brief.min_budget_try is not None:
         price = resolve_observation(candidate, "price_try", at=at)
         outcome: Literal["pass", "fail", "pending"]
         if price.value is None:
             outcome, reason = "pending", price.issue
-        elif price.value > brief.budget_try:
+        elif brief.min_budget_try is not None and price.value < brief.min_budget_try:
+            outcome, reason = "fail", f"Price {price.value:,.0f} TL is below the {brief.min_budget_try:,.0f} TL minimum."
+        elif brief.budget_try is not None and price.value > brief.budget_try:
             outcome, reason = "fail", f"Price {price.value:,.0f} TL exceeds the {brief.budget_try:,.0f} TL limit."
+        elif brief.min_budget_try is not None and brief.budget_try is not None:
+            outcome, reason = "pass", f"Price {price.value:,.0f} TL is within the {brief.min_budget_try:,.0f}–{brief.budget_try:,.0f} TL range."
+        elif brief.min_budget_try is not None:
+            outcome, reason = "pass", f"Price {price.value:,.0f} TL meets the {brief.min_budget_try:,.0f} TL minimum."
         else:
             outcome, reason = "pass", f"Price {price.value:,.0f} TL fits the {brief.budget_try:,.0f} TL limit."
         checks.append(ConstraintCheck(

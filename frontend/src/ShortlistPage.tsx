@@ -35,7 +35,6 @@ export function ShortlistPage({ research, sessions, chatUrl, onOpen, ...actions 
 function SavedOptions({ research, chatUrl, ...actions }: ProductActions & { research: Research; chatUrl: string }) {
   const [comparison, setComparison] = useState<string[] | null>(null);
   const saved = research.candidates.filter((item) => item.on_shortlist);
-  const dismissed = research.candidates.filter((item) => item.dismissed);
   const previous = research.candidates.find((item) => item.id === research.selection);
   const selected = comparison === null ? saved.slice(0, 3).map((item) => item.id) :
     comparison.filter((id) => saved.some((item) => item.id === id));
@@ -51,16 +50,12 @@ function SavedOptions({ research, chatUrl, ...actions }: ProductActions & { rese
         <a href={chatUrl}>See the conversation</a>
       </div>}
       {saved.length > 0 && <div className="shortlist-options">
-        {saved.map((item) => <ProductOption key={item.id} item={item} research={research} {...actions} />)}
+        {saved.map((item) => <ProductOption key={item.id} item={item} research={research} surface="shortlist" {...actions} />)}
       </div>}
+      {saved.length > 0 && <p className="muted">Removing a product from the shortlist keeps it in your chat results.</p>}
       {saved.length === 1 && <p className="muted">Save another option to compare them side by side.</p>}
       {saved.length > 1 && <CandidateComparison candidates={saved} selectedIds={selected} onToggle={toggle}
         onOpen={(id) => document.getElementById("product-" + id)?.focus()} />}
-      {dismissed.length > 0 && <details className="panel shopping-excluded">
-        <summary>Dismissed products ({dismissed.length})</summary>
-        <div className="shortlist-options">{dismissed.map((item) => <ProductOption key={item.id}
-          item={item} research={research} {...actions} />)}</div>
-      </details>}
     </>
   );
 }

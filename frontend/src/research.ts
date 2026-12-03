@@ -12,6 +12,7 @@ export type CandidateStatus = "active" | "pending" | "eliminated" | "shortlisted
 
 export interface Brief {
   category: Category;
+  min_budget_try: number | null;
   budget_try: number | null;
   min_screen_inches: number | null;
   preferences: string[];
@@ -51,15 +52,18 @@ export interface ResearchSummary {
 }
 
 export type NeedsReply = { turn_count: number; answer: string | null };
+export type NeedsField = "category" | "budget" | "screen" | "model";
 
 export interface Research {
   id: string;
   request: string;
+  test: boolean;
   mode: "demo" | "model";
   brief: Brief;
-  needs_field: "category" | "budget" | "screen" | "model" | null;
+  needs_field: NeedsField | null;
+  needs_exhausted: boolean;
   follow_up: string | null;
-  needs_turns: { field: string; question: string; answer: string | null }[];
+  needs_turns: { field: NeedsField; question: string; answer: string | null }[];
   confirmed: boolean;
   researched: boolean;
   candidates: Candidate[];
@@ -125,7 +129,7 @@ function json(method: "POST" | "PUT", payload: object): RequestInit {
 export const listResearch = (signal: AbortSignal) => request<ResearchSummary[]>("", { signal });
 export const openResearch = (id: string, signal?: AbortSignal) =>
   request<Research>("/" + encodeURIComponent(id), { signal });
-export const draftResearch = (message: string) => request<Research>("", json("POST", { request: message }));
+export const draftResearch = (message: string, test = false) => request<Research>("", json("POST", { request: message, test }));
 export const replyToNeeds = (id: string, payload: NeedsReply) =>
   request<Research>("/" + encodeURIComponent(id) + "/needs-reply", json("POST", payload));
 export const saveBrief = (id: string, brief: Brief) =>

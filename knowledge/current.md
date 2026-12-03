@@ -17,9 +17,9 @@ status: stable
 - Local visitors start on a dedicated sign-in screen. Registration and guest access have separate pages. Signing in opens the account workspace.
 - The Decision analysis route accepts configured specialist adapters for model research. It records validated evidence in SQLite and can explain the same report with a connected model. API tests exercise the integration with local callbacks.
 
-- The shopping conversation keeps needs replies in the same draft. Selecting **Find products** starts the conversation and authorizes the search. The application confirms the assembled brief before calling discovery, with at most one follow-up per missing field. Connected-model discovery can use a backend-configured Tavily adapter.
+- The shopping conversation asks about missing or conflicting needs. It distinguishes price floors, ceilings, ranges and approximate targets, then shows the interpreted request and groups the products by compatibility and evidence status. The application confirms the assembled brief before calling discovery. Connected-model discovery can use a backend-configured Tavily adapter.
 - A saved shortlist is scoped to each research conversation. Users can compare up to three saved options, review pending evidence, set aside products, restore them, and save a separate final choice.
-- The administrator workspace has an overview, account search and session controls, research audits, and a filterable 30-day activity log with CSV export. The first local administrator sets a password using an expiring setup link generated on the API machine. Further role changes remain local operator actions.
+- The administrator workspace has an overview, account search and session controls, research audits, and a filterable 30-day activity log with CSV export. An administrator can run a synthetic conversation and inspect their own structured extraction, decision map, product descriptions, and source evidence. The first local administrator sets a password using an expiring setup link generated on the API machine. Further role changes remain local operator actions.
 
 ## Proposed direction
 

@@ -58,8 +58,12 @@ def research_router(
 
     @router.post("", status_code=201)
     def create_session(payload: ResearchRequest, request: Request, owner: Owner) -> Research:
+        if payload.test:
+            account = accounts.current(request)
+            if account is None or not account.account.admin:
+                raise HTTPException(403, "Administrator access is required for test runs.")
         draft, follow_up = interpreter.draft(payload.request)
-        state = Research(request=payload.request, brief=draft, follow_up=follow_up)
+        state = Research(request=payload.request, brief=draft, follow_up=follow_up, test=payload.test)
         initialize_needs(state)
         store.create(state, owner)
         request.state.audit_target = state.id

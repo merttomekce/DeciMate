@@ -2,6 +2,10 @@
 
 ## 2026-12-03
 
+- **Update**. Distinguished minimum prices, ceilings and targets in Needs Analysis. Replaced the customer brief editor with conversational clarification and grouped results.
+
+- **Update**. Added administrator-owned test runs with extraction snapshots, product descriptions and compatibility evidence. Kept removing a shortlist entry separate from hiding a result.
+
 - **Update**. Continued shopping conversations straight to product options and added a saved shortlist with comparison, dismissal, and restore actions.
 
 - **Update**. Added one-time local administrator setup, account and session controls, operational summaries, and a filterable activity log with CSV export.

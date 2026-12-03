@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, Field, HttpUrl, StringConstraints, model_validator
+from pydantic import BaseModel, Field, HttpUrl, StringConstraints, computed_field, model_validator
 
 Category = Literal["television", "laptop", "monitor", "headphones", "smartphone", "other"]
 CandidateStatus = Literal["active", "pending", "eliminated", "shortlisted"]
@@ -15,7 +15,7 @@ EventKind = Literal[
     "final_selected", "final_cleared",
 ]
 NeedsField = Literal["category", "budget", "screen", "model"]
-MAX_NEEDS_TURNS = 6
+MAX_NEEDS_TURNS = 12
 ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]
 
 
@@ -29,6 +29,7 @@ def new_id() -> str:
 
 class ResearchRequest(BaseModel):
     request: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2_000)]
+    test: bool = False
 
 
 class NeedsAnswer(BaseModel):
@@ -44,9 +45,16 @@ class NeedsTurn(BaseModel):
 
 class Brief(BaseModel):
     category: Category = "other"
+    min_budget_try: int | None = Field(default=None, gt=0, le=100_000_000)
     budget_try: int | None = Field(default=None, gt=0, le=100_000_000)
     min_screen_inches: float | None = Field(default=None, gt=0, le=200)
     preferences: list[ShortText] = Field(default_factory=list, max_length=12)
+
+
+class NeedsReading(BaseModel):
+    extracted: Brief
+    applied: Brief
+    budget_clarification: bool = False
 
 
 class Evidence(BaseModel):
@@ -92,15 +100,23 @@ class Research(BaseModel):
     id: str = Field(default_factory=new_id)
     request: str
     mode: Literal["demo", "model"] = "demo"
+    test: bool = False
     brief: Brief
     follow_up: str | None = None
     needs_field: NeedsField | None = None
     needs_turns: list[NeedsTurn] = Field(default_factory=list, max_length=MAX_NEEDS_TURNS)
+    needs_readings: list[NeedsReading] = Field(default_factory=list, max_length=MAX_NEEDS_TURNS + 1)
+    budget_clarification: bool = False
     confirmed: bool = False
     researched: bool = False
     candidates: list[Candidate] = Field(default_factory=list)
     history: list[DecisionEvent] = Field(default_factory=list)
     selection: str | None = None
+
+    @computed_field
+    @property
+    def needs_exhausted(self) -> bool:
+        return bool(self.follow_up and len(self.needs_turns) >= MAX_NEEDS_TURNS)
 
     @model_validator(mode="after")
     def restore_legacy_choices(self) -> "Research":

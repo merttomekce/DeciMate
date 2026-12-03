@@ -11,7 +11,7 @@ export function DecisionMap({
 }: {
   research: {
     confirmed: boolean;
-    brief: Pick<Brief, "budget_try" | "min_screen_inches">;
+    brief: Pick<Brief, "min_budget_try" | "budget_try" | "min_screen_inches">;
     candidates: Pick<Candidate, "id" | "name" | "status" | "failed_constraints">[];
   };
   selected: string | null;
@@ -34,10 +34,13 @@ export function DecisionMap({
     type: "input",
   }];
   const edges: Edge[] = [];
-  if (research.brief.budget_try !== null) {
+  const floor = research.brief.min_budget_try?.toLocaleString();
+  const ceiling = research.brief.budget_try?.toLocaleString();
+  if (floor || ceiling) {
+    const label = floor && ceiling ? floor + "–" + ceiling + " TL" : floor ? "Price ≥ " + floor + " TL" : "Price ≤ " + ceiling + " TL";
     nodes.push({
       id: "budget", position: { x: compact ? 0 : 100, y: 75 },
-      data: { label: "Budget ≤ " + research.brief.budget_try.toLocaleString() + " TL" },
+      data: { label },
     });
     edges.push({ id: "brief-budget", source: "brief", target: "budget" });
   }

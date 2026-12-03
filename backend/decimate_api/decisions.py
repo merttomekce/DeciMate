@@ -64,12 +64,14 @@ def _record_evaluation(research: Research, candidate: Candidate) -> None:
 
 
 def confirm_brief(research: Research, brief: Brief) -> None:
+    if brief.min_budget_try is not None and brief.budget_try is not None and brief.min_budget_try > brief.budget_try:
+        raise ValueError("The maximum budget must be at least the minimum.")
     if (research.researched or research.candidates) and brief.category != research.brief.category:
         raise ValueError("Start a new research session to change the product category.")
     if research.confirmed and research.brief == brief:
         return
     changed: set[Constraint] = set()
-    if research.brief.budget_try != brief.budget_try:
+    if (research.brief.min_budget_try, research.brief.budget_try) != (brief.min_budget_try, brief.budget_try):
         changed.add("budget")
     if research.brief.min_screen_inches != brief.min_screen_inches:
         changed.add("screen")
@@ -82,6 +84,7 @@ def confirm_brief(research: Research, brief: Brief) -> None:
     research.confirmed = True
     research.follow_up = None
     research.needs_field = None
+    research.budget_clarification = False
     if changed:
         for candidate in research.candidates:
             if not candidate.failed_constraints or changed.intersection(candidate.failed_constraints):

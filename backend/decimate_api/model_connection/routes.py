@@ -184,13 +184,15 @@ def agent_model_router(
     @router.post("/research", status_code=201)
     async def draft_model_research(payload: ResearchRequest, request: Request, response: Response, account: Account) -> Research:
         response.headers["Cache-Control"] = "no-store"
+        if payload.test and (account is None or not account.account.admin):
+            raise HTTPException(403, "Administrator access is required for test runs.")
         session = connected_session(request, account)
         text = await call_model(session.connection, BRIEF_PROMPT, payload.request, tokens=900)
         try:
             draft = DraftedBrief.model_validate_json(_model_json(text))
         except ValidationError:
             raise HTTPException(502, "The model returned an invalid brief. Try again with a clearer request.") from None
-        research = Research(request=payload.request, mode="model", brief=draft.brief, follow_up=draft.follow_up)
+        research = Research(request=payload.request, mode="model", brief=draft.brief, follow_up=draft.follow_up, test=payload.test)
         initialize_needs(research)
         await run_in_threadpool(store.create, research, workspace_owner(account))
         request.state.audit_target = research.id

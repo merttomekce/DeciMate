@@ -103,7 +103,8 @@ class AdminTest(TestCase):
         report = audit.json()
         self.assertTrue(report["confirmed"])
         self.assertEqual(report["follow_ups"], [{"field": "budget", "answered": True}])
-        self.assertEqual(report["brief"], {"budget_try": 35000, "min_screen_inches": 50.0})
+        self.assertEqual(report["brief"], {"min_budget_try": None, "budget_try": 35000, "min_screen_inches": 50.0})
+        self.assertIsNone(report["test_conversation"])
         products = report["candidates"]
         self.assertTrue(products)
         self.assertEqual(products[0]["name"], "Product 1")
@@ -135,3 +136,32 @@ class AdminTest(TestCase):
         self.assertNotIn(code, self.admin.get("/api/admin/activity").text)
         with self.assertRaises(ValueError):
             self.accounts.prepare_admin_setup("someone-else")
+
+    def test_only_own_test_runs_expose_extraction_and_product_details(self) -> None:
+        message = {"request": "Minimum 30k TL for a 50 inch TV. PRIVATE LAB PHRASE", "test": True}
+        self.register(self.customer, "shopper")
+        self.assertEqual(self.customer.post("/api/research", json=message).status_code, 403)
+        self.register(self.admin, "operator")
+        self.assertTrue(self.accounts.set_admin("operator", admin=True))
+        response = self.admin.post("/api/research", json=message)
+        self.assertEqual(response.status_code, 201, response.text)
+        draft = response.json()
+        path = "/api/research/" + draft["id"]
+        self.assertEqual(self.admin.get("/api/research").json(), [])
+        answer = self.admin.post(path + "/needs-reply", json={"turn_count": 0, "answer": "up to 35k TL"})
+        self.assertEqual(answer.status_code, 200, answer.text)
+        self.assertEqual(self.admin.put(path + "/brief", json=answer.json()["brief"]).status_code, 200)
+        self.assertIn("event: complete", self.admin.post(path + "/run").text)
+        audit_url = "/api/admin/research/" + draft["id"]
+        audit = self.admin.get(audit_url)
+        self.assertEqual(audit.status_code, 200, audit.text)
+        details = audit.json()
+        self.assertEqual(details["test_conversation"]["request"], message["request"])
+        self.assertEqual(details["test_conversation"]["readings"][0]["applied"]["min_budget_try"], 30_000)
+        self.assertEqual(details["candidates"][0]["name"], "Vista 55")
+        self.assertTrue(details["candidates"][0]["details"]["evidence"])
+        self.assertTrue(self.accounts.set_admin("shopper", admin=True))
+        redacted = self.customer.get(audit_url).json()
+        self.assertIsNone(redacted["test_conversation"])
+        self.assertEqual(redacted["candidates"][0]["name"], "Product 1")
+        self.assertIsNone(redacted["candidates"][0]["details"])

@@ -232,7 +232,7 @@ function Workspace({ account, onAccountChange }: {
     },
     onProductAction: (id: string, action: ProductAction) => {
       if (research) void perform(savingProduct, () => saveDecision(research.id, id, action,
-        action === "eliminate" ? "You dismissed this product." : undefined));
+        action === "eliminate" ? "You hid this product from the results." : undefined));
     },
   };
 
@@ -327,7 +327,7 @@ function Workspace({ account, onAccountChange }: {
             await advance(next);
             return next !== null;
           }}
-          onConfirm={(brief) => void confirmAndFind(research, brief)}
+          onContinue={() => void confirmAndFind(research, research.brief)}
           onRun={() => void findProducts(research)}
         />}
         <ModelConnectionPanel status={model} onStatus={setModel} canSaveProfiles={!!account.account} />

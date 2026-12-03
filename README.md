@@ -32,9 +32,9 @@ npm run dev
 
 Open [the frontend](http://127.0.0.1:5173/). Vite forwards `/api` requests to FastAPI on port 8000 during local development. The [health response](http://127.0.0.1:8000/api/health) and [API documentation](http://127.0.0.1:8000/docs) are also available directly.
 
-Choose **Television** or **Laptop**, or describe your own purchase and select **Find products**. The conversation keeps your first request and any answers together. It asks one question for each missing field and then confirms the assembled brief and searches from the same conversation. Use **Search details** to review or edit the saved brief. The demo uses synthetic records.
+Choose **Television** or **Laptop**, or describe your own purchase and select **Find products**. DeciMate asks for missing or conflicting details in the conversation. A minimum price, a maximum price and an approximate target have separate meanings. When the requirements are clear, DeciMate shows what it understood and searches. Results are grouped by whether they match, need verification, or fall outside the request. The demo uses synthetic records.
 
-Use **Add to shortlist** to save candidates, including options that still need verification. Open **Shortlist** to compare up to three saved products from the same conversation. Removing a product from the shortlist leaves it in the conversation. Dismiss it to set it aside, and use **Restore product** to bring it back. Choosing a product saves the final preference separately.
+Use **Add to shortlist** to save candidates, including options that still need verification. Open **Shortlist** to compare up to three saved products from the same conversation. **Remove from shortlist** leaves the product in the conversation. **Hide from results** moves it to **Hidden by you**, where **Restore to results** brings it back. Choosing a product saves the final preference separately.
 
 Research is saved locally in `backend/data/decimate.sqlite3`. Set `DECIMATE_DB_PATH` when starting the API to use a different SQLite file. The demo runs without provider credentials.
 
@@ -65,7 +65,9 @@ uv --directory backend run --locked python -m decimate_api.admin grant USERNAME
 uv --directory backend run --locked python -m decimate_api.admin revoke USERNAME
 ```
 
-Sign in and select **Admin workspace** from the account menu. **Overview** shows local usage and operation outcomes. **Accounts** supports searching users, enabling or disabling sign-in, and ending active sessions. **Research** shows follow-ups, anonymized decisions and current evidence checks. **Activity log** shows 30 days of operational metadata with timestamps, outcomes and request durations. Filter by area, outcome, account or run, and export the visible results as CSV. The application records event metadata without copying chat text, request bodies or credentials into the activity log.
+Sign in and select **Admin workspace** from the account menu. In **Research**, **Test a buying request** runs the same Needs Analysis and decision rules used by customers. The administrator who starts a test can see the test messages, extracted and applied fields, Decision Map, product descriptions, evidence and decision history. Connected model tests can provide a source excerpt. Customer audits use anonymized product labels and follow-up metadata.
+
+**Overview** shows local usage and operation outcomes. **Accounts** supports searching users, enabling or disabling sign-in, and ending active sessions. **Activity log** shows 30 days of operational metadata with timestamps, outcomes and request durations. Filter by area, outcome, account or run, and export the visible results as CSV. The application records event metadata without copying chat text, request bodies or credentials into the activity log.
 
 ## Verify changes
 

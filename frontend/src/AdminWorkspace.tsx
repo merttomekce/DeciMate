@@ -2,8 +2,11 @@ import { useEffect, useRef, useState } from "react";
 
 import { AdminActivity, type ActivityScope } from "./AdminActivity";
 import { adminDateFormat as dateFormat, adminError as problemText, adminRequest as request } from "./adminApi";
+import { AdminResearchLab } from "./AdminResearchLab";
+import { CandidateEvidence } from "./CandidateDetails";
 import { DecisionMap } from "./DecisionMap";
-import { categoryLabel, type Brief, type Candidate, type Research } from "./research";
+import { NeedsSummary } from "./NeedsSummary";
+import { categoryLabel, openResearch, type Brief, type Candidate, type Evidence, type Research } from "./research";
 
 type ManagedAccount = {
   id: string; username: string; admin: boolean; enabled: boolean; active_sessions: number; last_sign_in: string | null;
@@ -11,6 +14,7 @@ type ManagedAccount = {
 type RunSummary = {
   id: string; updated_at: string; category: Brief["category"]; mode: Research["mode"];
   confirmed: boolean; researched: boolean; replies: number; products: number;
+  test: boolean;
 };
 type AccountPage = { accounts: ManagedAccount[]; next_offset: number | null };
 type RunsPage = { runs: RunSummary[]; next_offset: number | null };
@@ -18,14 +22,21 @@ type Check = { constraint: "budget" | "screen"; outcome: "pass" | "fail" | "pend
 type ProductAudit = Pick<Candidate, "id" | "name" | "status" | "failed_constraints"> & {
   evidence_count: number; verified_count: number;
   checks: { status: "eligible" | "incompatible" | "pending"; checks: Check[] } | null;
+  details: { description: string; model_code: string | null; saved_reason: string; evidence: Evidence[] } | null;
 };
 type FollowUpField = "category" | "budget" | "screen" | "model";
 type RunAudit = {
   confirmed: boolean;
-  brief: Pick<Brief, "budget_try" | "min_screen_inches">;
+  brief: Pick<Brief, "min_budget_try" | "budget_try" | "min_screen_inches">;
   follow_ups: { field: FollowUpField; answered: boolean }[];
   candidates: ProductAudit[];
   steps: { at: string; kind: string; status: Candidate["status"] | null; evidence_count: number }[];
+  test_conversation: {
+    request: string;
+    turns: Research["needs_turns"];
+    readings: { extracted: Brief; applied: Brief; budget_clarification: boolean }[];
+    follow_up: string | null;
+  } | null;
 };
 type Overview = {
   accounts: number; enabled_accounts: number; administrators: number; active_sessions: number;
@@ -40,7 +51,7 @@ const views = { overview: "Overview", accounts: "Accounts", research: "Research"
 type View = keyof typeof views;
 
 export default function AdminWorkspace({ username }: { username: string }) {
-  const [view, setView] = useState<View>("overview");
+  const [view, setView] = useState<View>(() => new URLSearchParams(window.location.search).get("view") === "research" ? "research" : "overview");
   const [scope, setScope] = useState<ActivityScope | null>(null);
 
   function openActivity(next: ActivityScope) {
@@ -224,6 +235,9 @@ function ResearchRuns({ onActivity }: { onActivity: (scope: ActivityScope) => vo
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [run, setRun] = useState<RunSummary | null>(null);
+  const [test, setTest] = useState<Research | null>(null);
+  const [revision, setRevision] = useState(0);
+  const [focusAudit, setFocusAudit] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const inspectButton = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
@@ -249,8 +263,32 @@ function ResearchRuns({ onActivity }: { onActivity: (scope: ActivityScope) => vo
     }
   }
 
+  function updateTest(next: Research) {
+    setTest(next);
+    setRun({
+      id: next.id, updated_at: new Date().toISOString(), category: next.brief.category, mode: next.mode,
+      confirmed: next.confirmed, researched: next.researched, replies: next.needs_turns.length,
+      products: next.candidates.length, test: true,
+    });
+    setFocusAudit(next.researched);
+    setRevision((value) => value + 1);
+    setRefresh((value) => value + 1);
+  }
+
   return (
-    <>
+    <div className="admin-research-stack">
+      <AdminResearchLab test={test} onChange={updateTest} />
+      {run && <AuditPanel key={run.id} run={run} revision={revision} focusOnOpen={focusAudit}
+        onActivity={() => onActivity({ id: run.id, label: categoryLabel(run.category) + " research", filter: "target" })}
+        onResume={async () => {
+          const next = await openResearch(run.id);
+          updateTest(next);
+          document.getElementById("admin-lab")?.scrollIntoView({ block: "start" });
+        }}
+        onClose={() => {
+          setRun(null);
+          inspectButton.current?.focus();
+        }} />}
       <section className="panel admin-section" aria-labelledby="admin-runs">
         <div className="section-head"><div><h2 id="admin-runs">Research runs</h2>
           <p className="muted">Inspect follow-ups, product evidence, decisions and request activity.</p></div>
@@ -262,7 +300,7 @@ function ResearchRuns({ onActivity }: { onActivity: (scope: ActivityScope) => vo
         {page && <ul className="admin-list">{page.runs.map((item) => (
           <li key={item.id}>
             <div><strong>{categoryLabel(item.category)}</strong>
-              <p className="muted">{dateFormat.format(new Date(item.updated_at))} · {item.mode === "demo" ? "Demo" : "Connected model"}</p>
+              <p className="muted">{dateFormat.format(new Date(item.updated_at))} · {item.mode === "demo" ? "Demo" : "Connected model"}{item.test && " · Test run"}</p>
               <p className="muted">{item.researched ? "Results saved" : item.confirmed ? "Brief confirmed" : "Draft"}
                 {" · "}{item.replies} {item.replies === 1 ? "reply" : "replies"}{" · "}{item.products} {item.products === 1 ? "product" : "products"}</p>
             </div>
@@ -271,6 +309,7 @@ function ResearchRuns({ onActivity }: { onActivity: (scope: ActivityScope) => vo
                 if (run?.id === item.id) setRun(null);
                 else {
                   inspectButton.current = event.currentTarget;
+                  setFocusAudit(true);
                   setRun(item);
                 }
               }}>Inspect</button>
@@ -279,43 +318,43 @@ function ResearchRuns({ onActivity }: { onActivity: (scope: ActivityScope) => vo
         {page?.next_offset != null && <button type="button" disabled={loading}
           onClick={() => page.next_offset !== null && void more(page.next_offset)}>{loading ? "Loading…" : "More runs"}</button>}
       </section>
-      {run && <AuditPanel key={run.id} run={run}
-        onActivity={() => onActivity({ id: run.id, label: categoryLabel(run.category) + " research", filter: "target" })}
-        onClose={() => {
-          setRun(null);
-          inspectButton.current?.focus();
-        }} />}
-    </>
+    </div>
   );
 }
 
-function AuditPanel({ run, onClose, onActivity }: { run: RunSummary; onClose: () => void; onActivity: () => void }) {
+function AuditPanel({ run, revision, focusOnOpen, onClose, onActivity, onResume }: {
+  run: RunSummary; revision: number; focusOnOpen: boolean;
+  onClose: () => void; onActivity: () => void; onResume: () => Promise<void>;
+}) {
   const [audit, setAudit] = useState<RunAudit | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
+  const [resuming, setResuming] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const product = audit?.candidates.find((item) => item.id === selected);
-  useEffect(() => { heading.current?.focus(); }, []);
+  useEffect(() => { if (focusOnOpen) heading.current?.focus(); }, [focusOnOpen]);
   useEffect(() => {
     const controller = new AbortController();
     void request<RunAudit>("research/" + encodeURIComponent(run.id), { signal: controller.signal })
       .then((data) => {
         if (controller.signal.aborted) return;
         setAudit(data);
-        setSelected(data.candidates[0]?.id ?? null);
+        setSelected((current) => data.candidates.some((item) => item.id === current) ? current : data.candidates[0]?.id ?? null);
+        setError("");
       }).catch((problem) => {
         if (!controller.signal.aborted) setError(problemText(problem));
       });
     return () => controller.abort();
-  }, [run.id, retry]);
+  }, [run.id, retry, revision]);
 
   return (
     <section className="panel admin-section admin-audit" aria-labelledby="audit-heading">
       <div className="section-head">
         <div>
-          <h2 id="audit-heading" ref={heading} tabIndex={-1}>Decision map and checks</h2>
-          <p className="muted">{categoryLabel(run.category)} · {dateFormat.format(new Date(run.updated_at))}</p>
+          <h2 id="audit-heading" ref={heading} tabIndex={-1}>Research inspection</h2>
+          <p className="muted">{categoryLabel(run.category)} · {run.mode === "model" ? "Connected model" : "Demo rules"}
+            {" · "}{dateFormat.format(new Date(run.updated_at))}</p>
         </div>
         <div className="actions"><button type="button" onClick={onActivity}>Run activity</button>
           <button type="button" onClick={onClose}>Close audit</button></div>
@@ -326,8 +365,15 @@ function AuditPanel({ run, onClose, onActivity }: { run: RunSummary; onClose: ()
       </div>}
       {!audit && !error && <p role="status">Loading decision checks…</p>}
       {audit && <>
+        <nav className="admin-audit-links" aria-label="Research inspection sections">
+          <a href="#audit-needs">Needs analysis</a>
+          <a href="#audit-map">Decision map</a>
+          {product?.details && <a href="#audit-evidence">Product evidence</a>}
+        </nav>
+        <h3 id="audit-needs">Needs analysis</h3>
         <dl className="shopping-needs">
-          <div><dt>Budget limit</dt><dd>{audit.brief.budget_try === null ? "None" : audit.brief.budget_try.toLocaleString() + " TL"}</dd></div>
+          <div><dt>Minimum price</dt><dd>{audit.brief.min_budget_try === null ? "None" : audit.brief.min_budget_try.toLocaleString() + " TL"}</dd></div>
+          <div><dt>Maximum price</dt><dd>{audit.brief.budget_try === null ? "None" : audit.brief.budget_try.toLocaleString() + " TL"}</dd></div>
           <div><dt>Minimum screen</dt><dd>{audit.brief.min_screen_inches === null ? "None" : audit.brief.min_screen_inches + " in"}</dd></div>
           <div><dt>Brief status</dt><dd>{audit.confirmed ? "Confirmed" : "Draft"}</dd></div>
         </dl>
@@ -335,14 +381,28 @@ function AuditPanel({ run, onClose, onActivity }: { run: RunSummary; onClose: ()
         {audit.follow_ups.length ? <ol className="admin-follow-ups">{audit.follow_ups.map((turn, index) => (
           <li key={index}>{fieldLabel[turn.field]} <span className="muted">· {turn.answered ? "Answered" : "Skipped"}</span></li>
         ))}</ol> : <p className="muted">No follow-up replies were recorded.</p>}
+        {audit.test_conversation && <>
+          <TestReadings data={audit.test_conversation} mode={run.mode} />
+          {focusOnOpen && !run.researched && <button disabled={resuming} onClick={async () => {
+            setResuming(true);
+            try {
+              await onResume();
+            } catch (problem) {
+              setError(problemText(problem));
+            } finally {
+              setResuming(false);
+            }
+          }}>{resuming ? "Opening test…" : "Resume test above"}</button>}
+        </>}
+        <h3 id="audit-map" className="admin-audit-subheading">Decision map</h3>
         {!product && <p className="empty">No product checks are available for this run yet.</p>}
         {product && <>
           <DecisionMap research={audit} selected={selected} onSelect={setSelected} />
-          <label className="admin-picker">Product to inspect
-            <select value={product.id} onChange={(event) => setSelected(event.target.value)}>
+          <div className="admin-picker"><label htmlFor="audit-product">Product to inspect</label>
+            <select id="audit-product" value={product.id} onChange={(event) => setSelected(event.target.value)}>
               {audit.candidates.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
             </select>
-          </label>
+          </div>
           <p className="muted">Saved status: {stateLabel[product.status]} · {product.verified_count} of {product.evidence_count} evidence records marked verified</p>
           <h3>Current constraint checks</h3>
           {product.checks?.checks.length ? <ul className="admin-list admin-checks">{product.checks.checks.map((check) => (
@@ -355,6 +415,13 @@ function AuditPanel({ run, onClose, onActivity }: { run: RunSummary; onClose: ()
             </li>
           ))}</ul> : <p className="empty">{audit.confirmed ? "This brief has no numeric constraints." : "Checks will be available after the brief is confirmed."}</p>}
         </>}
+        {product?.details && <section className="admin-product-description" aria-label="Product description and evidence">
+          <h3 id="audit-evidence">Product description and evidence</h3>
+          <p>{product.details.description || "No description was captured."}</p>
+          {product.details.model_code && <p className="muted">Model code {product.details.model_code}</p>}
+          {product.details.saved_reason && <p><strong>Recorded decision</strong> {product.details.saved_reason}</p>}
+          <CandidateEvidence candidate={product.details} researchId={run.id} />
+        </section>}
         {audit.steps.length > 0 && <details className="admin-run-timeline">
           <summary>Decision history ({audit.steps.length})</summary>
           <ol className="admin-list">{audit.steps.map((step, index) => (
@@ -365,5 +432,32 @@ function AuditPanel({ run, onClose, onActivity }: { run: RunSummary; onClose: ()
         </details>}
       </>}
     </section>
+  );
+}
+
+function TestReadings({ data, mode }: { data: NonNullable<RunAudit["test_conversation"]>; mode: Research["mode"] }) {
+  return (
+    <div className="admin-readings">
+      <h3>Test conversation and extracted fields</h3>
+      <ol className="admin-test-turns">
+        {data.readings.map((reading, index) => {
+          const turn = data.turns[index - 1];
+          const corrected = JSON.stringify(reading.extracted) !== JSON.stringify(reading.applied);
+          return <li key={index}>
+            {turn && <p className="muted">Agent asked · {turn.question}</p>}
+            <p className="admin-test-message"><strong>{index === 0 ? "Test request" : "Test reply"}</strong>
+              <span>{index === 0 ? data.request : turn?.answer ?? "Skipped"}</span></p>
+            <p className="muted">{corrected ? "Fields used after validation" : mode === "model" ? "Fields extracted by the model" : "Fields extracted by the demo parser"}</p>
+            <NeedsSummary brief={reading.applied} />
+            {reading.budget_clarification && <p className="muted">The budget needed clarification before research could run.</p>}
+            {corrected && <details>
+              <summary>{mode === "model" ? "Model extraction before validation" : "Reply extraction before merging"}</summary>
+              <NeedsSummary brief={reading.extracted} />
+            </details>}
+          </li>;
+        })}
+      </ol>
+      {data.follow_up && <p className="muted">Waiting for test reply · {data.follow_up}</p>}
+    </div>
   );
 }

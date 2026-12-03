@@ -57,3 +57,39 @@ class NeedsAnalysisTest(TestCase):
         self.assertEqual(reply.status_code, 200, reply.text)
         self.assertIsNone(reply.json()["follow_up"])
         self.assertIsNone(reply.json()["brief"]["budget_try"])
+
+    def test_minimum_is_not_a_ceiling_and_conflicting_maximum_prompts_again(self) -> None:
+        draft, url = self.draft("Minimum 20k TL budget ile en az 50 inç televizyon istiyorum.")
+        self.assertEqual(draft["brief"]["min_budget_try"], 20_000)
+        self.assertIsNone(draft["brief"]["budget_try"])
+        self.assertIn("your minimum", draft["follow_up"])
+        conflicting = self.client.post(url + "/needs-reply", json={"turn_count": 0, "answer": "En fazla 18 bin TL"}).json()
+        self.assertIsNone(conflicting["brief"]["budget_try"])
+        self.assertIn("maximum needs to be at least", conflicting["follow_up"])
+        answered = self.client.post(url + "/needs-reply", json={"turn_count": 1, "answer": "30 bin TL"}).json()
+        self.assertEqual(answered["brief"]["min_budget_try"], 20_000)
+        self.assertEqual(answered["brief"]["budget_try"], 30_000)
+        self.assertIsNone(answered["follow_up"])
+
+    def test_price_range_controls_which_products_match(self) -> None:
+        draft, url = self.draft("29–31 bin TL arası, en az 50 inç televizyon arıyorum.")
+        self.assertEqual(draft["brief"]["min_budget_try"], 29_000)
+        self.assertEqual(draft["brief"]["budget_try"], 31_000)
+        self.assertIsNone(draft["follow_up"])
+        self.assertEqual(self.client.put(url + "/brief", json=draft["brief"]).status_code, 200)
+        self.assertIn("event: complete", self.client.post(url + "/run").text)
+        candidates = {item["id"]: item for item in self.client.get(url).json()["candidates"]}
+        self.assertEqual(candidates["frame-55"]["status"], "active")
+        self.assertIn("below the 29,000 TL minimum", candidates["balanced-50"]["reason"])
+        self.assertIn("exceeds the 31,000 TL limit", candidates["vista-55"]["reason"])
+        self.assertEqual(candidates["archive-55"]["status"], "pending")
+
+    def test_unsure_answer_requests_a_specific_clarification(self) -> None:
+        draft, url = self.draft("A TV that is at least 50 inches.")
+        response = self.client.post(url + "/needs-reply", json={"turn_count": 0, "answer": "something reasonable"})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("What upper price", response.json()["follow_up"])
+        self.assertNotEqual(draft["follow_up"], response.json()["follow_up"])
+        skipped = self.client.post(url + "/needs-reply", json={"turn_count": 1, "answer": "no maximum"}).json()
+        self.assertIsNone(skipped["follow_up"])
+        self.assertIsNone(skipped["brief"]["budget_try"])

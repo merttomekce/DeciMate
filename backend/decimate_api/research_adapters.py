@@ -1,9 +1,9 @@
 import re
 from datetime import timedelta
-from decimal import Decimal
 from typing import NamedTuple, Protocol
 
-from .needs_analysis import next_question
+from .budget_intent import normalized, read_budget
+from .needs_analysis import budget_reading
 from .research_models import Brief, Candidate, Category, Evidence, EvidenceField, now
 
 
@@ -29,67 +29,29 @@ _PREFERENCES = {
     "Portability": ("portability", "portable", "taşınabilir", "hafif"),
     "Battery life": ("battery life", "pil ömrü"),
 }
-_NUMBER = r"\d+(?:[.,\s]\d{3})*(?:[.,]\d{1,2})?"
-_THOUSANDS = r"\s*(?:k|bin)\b"
-_AMOUNT = rf"{_NUMBER}(?:{_THOUSANDS})?"
-_CURRENCY = r"(?:₺|\b(?:tl|try|lira)\b)"
-_BUDGET = re.compile(rf"(?P<before>{_AMOUNT})\s*{_CURRENCY}|{_CURRENCY}\s*(?P<after>{_AMOUNT})")
-_BUDGET_REPLY = re.compile(rf"(?<![\w.,]){_NUMBER}{_THOUSANDS}")
 _SCREEN = re.compile(r'(?<![\d.,])(\d{1,3}(?:[.,]\d+)?)\s*(?:inches\b|inch\b|inç\b|["″])')
 
 
-def _parse_budget(text: str) -> int | None:
-    match = _BUDGET.search(text)
-    if match is None:
-        return None
-    amount = re.sub(r"\s", "", match["before"] or match["after"])
-    multiplier = 1
-    for suffix in ("bin", "k"):
-        if amount.endswith(suffix):
-            amount = amount.removesuffix(suffix)
-            multiplier = 1_000
-            break
-    pieces = re.split(r"[.,]", amount)
-    if len(pieces) > 1 and len(pieces[-1]) <= 2:
-        amount = "".join(pieces[:-1]) + "." + pieces[-1]
-    else:
-        amount = "".join(pieces)
-    value = int(Decimal(amount) * multiplier)
-    return value if 0 < value <= 100_000_000 else None
-
-
 def extract_demo_brief(request: str, *, budget_reply: bool = False, screen_reply: bool = False) -> Brief:
-    text = request.casefold().replace("i̇", "i")
+    text = normalized(request)
     standalone = text.strip().rstrip(".!?")
     category = next((name for name, pattern in _CATEGORY.items() if re.search(pattern, text)), "other")
     screen = _SCREEN.search(text)
     if not screen and screen_reply:
         screen = re.fullmatch(r"(\d{1,3}(?:[.,]\d+)?)", standalone)
     size = float(screen[1].replace(",", ".")) if screen else None
-    budget = _parse_budget(text)
-    if budget is None and budget_reply:
-        amount = re.fullmatch(_AMOUNT, standalone) or _BUDGET_REPLY.search(text)
-        if amount:
-            budget = _parse_budget(f"{amount[0]} tl")
     preferences = [label for label, phrases in _PREFERENCES.items() if any(phrase in text for phrase in phrases)]
-    approximate = re.search(r"\b(?:around|about|approximately|civarı|yaklaşık|tercihen|preferably)\b", text)
-    hard_limit = re.search(r"\b(?:maximum|max|at most|up to|no more than|en fazla|en çok|üst sınır|aşmasın|geçmesin)\b", text)
-    if budget and approximate and not hard_limit:
-        preferences.append(f"Prefer a price around {budget:,} TL")
-        budget = None
-    return Brief(
+    brief = Brief(
         category=category,
-        budget_try=budget,
         min_screen_inches=size if size is not None and 0 < size <= 200 else None,
         preferences=preferences,
     )
+    return budget_reading(brief, read_budget(request, reply=budget_reply))
 
 
 class DemoBriefInterpreter:
     def draft(self, request: str) -> tuple[Brief, str | None]:
-        brief = extract_demo_brief(request)
-        _, question = next_question(brief, [])
-        return brief, question
+        return extract_demo_brief(request), None
 
 
 class Item(NamedTuple):

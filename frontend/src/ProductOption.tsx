@@ -7,16 +7,17 @@ export interface ProductActions {
   onProductAction: (id: string, action: ProductAction) => void;
 }
 
-export function ProductOption({ item, research, busy, onChoose, onProductAction }: ProductActions & {
+export function ProductOption({ item, research, surface = "results", busy, onChoose, onProductAction }: ProductActions & {
   item: Candidate;
   research: Research;
+  surface?: "results" | "shortlist";
 }) {
   const selected = item.id === research.selection;
   const canChoose = item.status === "active" || item.status === "shortlisted";
   const price = item.evidence.find((fact) => fact.field === "price_try");
   const screen = item.evidence.find((fact) => fact.field === "screen_inches");
-  const status = item.dismissed ? "Dismissed" : {
-    active: "Matches your brief", pending: "Needs verification", eliminated: "Outside your brief", shortlisted: "Matches your brief",
+  const status = item.dismissed ? "Hidden by you" : {
+    active: "Matches your request", pending: "Needs verification", eliminated: "Outside your request", shortlisted: "Matches your request",
   }[item.status];
   const reason = item.status === "active" || item.status === "shortlisted" ? item.note : item.reason;
   return (
@@ -35,7 +36,7 @@ export function ProductOption({ item, research, busy, onChoose, onProductAction 
         <CandidateEvidence candidate={item} researchId={research.id} />
       </details>
       <div className="actions">
-        {item.dismissed ? <button disabled={busy} onClick={() => onProductAction(item.id, "undo")}>Restore product</button> : <>
+        {item.dismissed ? <button disabled={busy} onClick={() => onProductAction(item.id, "undo")}>Restore to results</button> : <>
           {item.on_shortlist ? (
             <button disabled={busy} onClick={() => onProductAction(item.id, "undo")}>Remove from shortlist</button>
           ) : item.status !== "eliminated" && (
@@ -44,8 +45,8 @@ export function ProductOption({ item, research, busy, onChoose, onProductAction 
           {canChoose && <button disabled={busy} onClick={() => onChoose(selected ? null : item.id)}>
             {selected ? "Clear my choice" : "Choose this product"}
           </button>}
-          {item.status !== "eliminated" && <button className="text-button product-dismiss" disabled={busy}
-            onClick={() => onProductAction(item.id, "eliminate")}>Dismiss</button>}
+          {surface === "results" && item.status !== "eliminated" && <button className="text-button product-dismiss" disabled={busy}
+            onClick={() => onProductAction(item.id, "eliminate")}>Hide from results</button>}
         </>}
       </div>
     </article>

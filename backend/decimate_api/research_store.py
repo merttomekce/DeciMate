@@ -58,7 +58,7 @@ class ResearchStore:
             snapshots = session.scalars(
                 select(ResearchRow.snapshot).where(ResearchRow.owner == owner).order_by(ResearchRow.updated_at.desc()),
             )
-            return [self._summary(data) for data in snapshots]
+            return [self._summary(data) for data in snapshots if not data.get("test", False)]
 
     @staticmethod
     def _summary(data: dict) -> ResearchSummary:
@@ -84,10 +84,10 @@ class ResearchStore:
             ).all()
             return [(Research.model_validate(snapshot), updated_at) for snapshot, updated_at in rows]
 
-    def get_for_audit(self, research_id: str) -> Research | None:
+    def get_for_audit(self, research_id: str) -> tuple[Research, str] | None:
         with Session(self.engine) as session:
-            snapshot = session.scalar(select(ResearchRow.snapshot).where(ResearchRow.id == research_id))
-            return Research.model_validate(snapshot) if snapshot else None
+            row = session.execute(select(ResearchRow.snapshot, ResearchRow.owner).where(ResearchRow.id == research_id)).one_or_none()
+            return (Research.model_validate(row.snapshot), row.owner) if row else None
 
     def save(self, research: Research, revision: int, owner: str = "") -> bool:
         with Session(self.engine) as session:

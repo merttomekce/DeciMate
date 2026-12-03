@@ -13,8 +13,8 @@ from starlette.concurrency import run_in_threadpool
 
 from .activity import Activity, Area, Outcome, list_activity
 from .compatibility import CompatibilityAssessment, assess_compatibility
-from .local_accounts import LocalAccounts, ManagedAccount, require_local_request
-from .research_models import CandidateStatus, Category, Constraint, EventKind, NeedsField
+from .local_accounts import AccountSession, LocalAccounts, ManagedAccount, require_local_request
+from .research_models import CandidateStatus, Category, Constraint, EventKind, Evidence, NeedsField, NeedsReading, NeedsTurn
 from .research_store import ResearchStore
 
 
@@ -36,6 +36,7 @@ class RunSummary(BaseModel):
     researched: bool
     replies: int
     products: int
+    test: bool
 
 
 class RunsPage(BaseModel):
@@ -44,6 +45,7 @@ class RunsPage(BaseModel):
 
 
 class AuditBrief(BaseModel):
+    min_budget_try: int | None
     budget_try: int | None
     min_screen_inches: float | None
 
@@ -56,6 +58,14 @@ class AuditProduct(BaseModel):
     evidence_count: int
     verified_count: int
     checks: CompatibilityAssessment | None
+    details: "AuditProductDetails | None" = None
+
+
+class AuditProductDetails(BaseModel):
+    description: str
+    model_code: str | None
+    saved_reason: str
+    evidence: list[Evidence]
 
 
 class AuditFollowUp(BaseModel):
@@ -76,6 +86,14 @@ class RunAudit(BaseModel):
     follow_ups: list[AuditFollowUp]
     candidates: list[AuditProduct]
     steps: list[AuditStep]
+    test_conversation: "TestConversation | None" = None
+
+
+class TestConversation(BaseModel):
+    request: str
+    turns: list[NeedsTurn]
+    readings: list[NeedsReading]
+    follow_up: str | None
 
 
 class ActivityPage(BaseModel):
@@ -99,16 +117,18 @@ class AdminOverview(BaseModel):
 def admin_router(
     accounts: LocalAccounts, store: ResearchStore, revoke_model: Callable[[str], None], *, search_configured: bool,
 ) -> APIRouter:
-    def require_admin(request: Request, response: Response) -> None:
+    def require_admin(request: Request, response: Response) -> AccountSession:
         require_local_request(request)
         session = accounts.current(request)
         if session is None or not session.account.admin:
             raise HTTPException(403, "Administrator access is required.")
         response.headers["Cache-Control"] = "no-store"
+        return session
 
     router = APIRouter(prefix="/api/admin", tags=["administration"], dependencies=[Depends(require_admin)])
     Offset = Annotated[int, Query(ge=0, le=1_000_000)]
     IdFilter = Annotated[str | None, Query(pattern=r"^[a-f0-9]{32}$")]
+    Administrator = Annotated[AccountSession, Depends(require_admin)]
 
     @router.get("/overview")
     def overview() -> AdminOverview:
@@ -169,7 +189,7 @@ def admin_router(
                 RunSummary(
                     id=research.id, updated_at=updated_at.replace(tzinfo=UTC), category=research.brief.category,
                     mode=research.mode, confirmed=research.confirmed, researched=research.researched,
-                    replies=len(research.needs_turns), products=len(research.candidates),
+                    replies=len(research.needs_turns), products=len(research.candidates), test=research.test,
                 )
                 for research, updated_at in rows[:30]
             ],
@@ -177,22 +197,35 @@ def admin_router(
         )
 
     @router.get("/research/{research_id}")
-    def audit_research(research_id: str) -> RunAudit:
-        research = store.get_for_audit(research_id)
-        if research is None:
+    def audit_research(research_id: str, administrator: Administrator) -> RunAudit:
+        saved = store.get_for_audit(research_id)
+        if saved is None:
             raise HTTPException(404, "Research session not found.")
+        research, owner = saved
+        include_details = research.test and owner == administrator.account.id
         return RunAudit(
             confirmed=research.confirmed,
-            brief=AuditBrief(budget_try=research.brief.budget_try, min_screen_inches=research.brief.min_screen_inches),
+            brief=AuditBrief(
+                min_budget_try=research.brief.min_budget_try,
+                budget_try=research.brief.budget_try, min_screen_inches=research.brief.min_screen_inches,
+            ),
+            test_conversation=TestConversation(
+                request=research.request, turns=research.needs_turns, readings=research.needs_readings,
+                follow_up=research.follow_up,
+            ) if include_details else None,
             follow_ups=[AuditFollowUp(field=turn.field, answered=turn.answer is not None) for turn in research.needs_turns],
             steps=[AuditStep(at=event.at, kind=event.kind, status=event.status, evidence_count=len(event.evidence_ids))
                    for event in reversed(research.history[-40:])],
             candidates=[
                 AuditProduct(
-                    id=item.id, name=f"Product {number}", status=item.status, failed_constraints=item.failed_constraints,
+                    id=item.id, name=item.name if include_details else f"Product {number}",
+                    status=item.status, failed_constraints=item.failed_constraints,
                     evidence_count=len(item.evidence),
                     verified_count=sum(fact.verification == "verified" for fact in item.evidence),
                     checks=assess_compatibility(research.brief, item) if research.confirmed else None,
+                    details=AuditProductDetails(
+                        description=item.note, model_code=item.model_code, saved_reason=item.reason, evidence=item.evidence,
+                    ) if include_details else None,
                 )
                 for number, item in enumerate(research.candidates, start=1)
             ],

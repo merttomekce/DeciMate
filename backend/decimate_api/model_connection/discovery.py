@@ -29,6 +29,8 @@ def build_discovery() -> DiscoverSources | None:
         if product is None:
             return []
         query = f"{product} Türkiye satın al fiyat ürün modeli"
+        if brief.min_budget_try is not None:
+            query += f" en az {brief.min_budget_try} TL"
         if brief.budget_try is not None:
             query += f" en fazla {brief.budget_try} TL"
         if brief.min_screen_inches is not None:

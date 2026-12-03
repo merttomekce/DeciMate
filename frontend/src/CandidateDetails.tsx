@@ -2,7 +2,7 @@ import { useState } from "react";
 
 import { evidenceLink, evidenceValue, type Candidate } from "./research";
 
-export function CandidateEvidence({ candidate, researchId }: { candidate: Candidate; researchId: string }) {
+export function CandidateEvidence({ candidate, researchId }: { candidate: Pick<Candidate, "evidence">; researchId: string }) {
   return (
     <ul className="evidence">
       {candidate.evidence.map((item) => (

@@ -2,28 +2,6 @@ import { useLayoutEffect, useRef, useState } from "react";
 
 import { WorkspaceIcon } from "./WorkspaceIcon";
 
-import { categories, type Brief, type Category } from "./research";
-
-type BriefFields = { category: Category; budget: string; screen: string; preferences: string };
-
-function fieldsFor(brief: Brief): BriefFields {
-  return {
-    category: brief.category,
-    budget: brief.budget_try?.toString() ?? "",
-    screen: brief.min_screen_inches?.toString() ?? "",
-    preferences: brief.preferences.join("\n"),
-  };
-}
-
-function toBrief(fields: BriefFields): Brief {
-  return {
-    category: fields.category,
-    budget_try: fields.budget === "" ? null : Number(fields.budget),
-    min_screen_inches: fields.screen === "" ? null : Number(fields.screen),
-    preferences: fields.preferences.split("\n").map((item) => item.trim()).filter(Boolean),
-  };
-}
-
 const examples = [
   {
     icon: "television",
@@ -113,44 +91,5 @@ export function NewResearchForm({ busy, modelConnected, onDraft }: {
         </div>
       </section>
     </section>
-  );
-}
-
-export function BriefEditor({ brief, busy, categoryLocked, onSave }: {
-  brief: Brief;
-  busy: boolean;
-  categoryLocked: boolean;
-  onSave: (brief: Brief) => void;
-}) {
-  const [fields, onChange] = useState(() => fieldsFor(brief));
-  return (
-    <form onSubmit={(event) => { event.preventDefault(); onSave(toBrief(fields)); }}>
-      <fieldset disabled={busy}>
-        <label className="category-field">Product category
-          <select value={fields.category} disabled={categoryLocked} onChange={(event) =>
-            onChange({ ...fields, category: event.target.value as Category })}>
-            {categories.map(([key, label]) => <option value={key} key={key}>{label}</option>)}
-          </select>
-        </label>
-        <h3>Must-haves</h3>
-        <div className="fields">
-          <label>Maximum budget (TL)
-            <input type="number" min={1} max={100000000} value={fields.budget} onChange={(event) =>
-              onChange({ ...fields, budget: event.target.value })} placeholder="Any budget" />
-          </label>
-          <label>Minimum screen size (in)
-            <input type="number" min={0.1} max={200} step="any" value={fields.screen} onChange={(event) =>
-              onChange({ ...fields, screen: event.target.value })} placeholder="Any size" />
-          </label>
-        </div>
-        <label className="preferences">Preferences
-          <textarea value={fields.preferences} rows={3} placeholder="One preference per line" onChange={(event) =>
-            onChange({ ...fields, preferences: event.target.value })} />
-        </label>
-        <div className="actions">
-          <button type="submit" className="primary">{categoryLocked ? "Save brief changes" : "Save and find products"}</button>
-        </div>
-      </fieldset>
-    </form>
   );
 }

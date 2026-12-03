@@ -1,34 +1,24 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 
-import { AccountPage, accountHref, WorkspaceAccount } from "./AccountPage";
-import { AgentAnalysisPanel } from "./AgentAnalysisPanel";
-import { CandidateDetails } from "./CandidateDetails";
-import { DecisionMap } from "./DecisionMap";
+import { AccountPage, accountHref, AdminSetupPage, WorkspaceAccount } from "./AccountPage";
 import { ModelConnectionPanel } from "./ModelConnectionPanel";
-import { draftWithModel, runWithModel, type ModelStatus } from "./agentModel";
+import { draftWithModel, replyWithModel, runWithModel, type ModelStatus } from "./agentModel";
 import { getAccountStatus, type AccountStatus } from "./localAccount";
-import {
-  BuyingBriefForm, fieldsFor, ManualCandidateForm, ModelSourcesForm, NewResearchForm, toBrief, type BriefFields,
-} from "./ResearchForms";
-import { CandidateComparison, DecisionSummary, ResearchHistory } from "./ResearchViews";
+import { NewResearchForm } from "./ResearchForms";
+import { ShoppingConversation } from "./ShoppingConversation";
+import { ShortlistPage } from "./ShortlistPage";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 import {
-  addCandidate, categoryLabel, draftResearch, listResearch, openResearch, runResearch, saveBrief,
-  saveDecision, saveSelection, type Research, type ResearchSummary,
+  categoryLabel, draftResearch, listResearch, openResearch, replyToNeeds, runResearch, saveBrief,
+  saveDecision, saveSelection, type Brief, type ProductAction, type Research, type ResearchSummary,
 } from "./research";
 import "./styles.css";
 
-const views = [
-  ["brief", "Brief"],
-  ["candidates", "Products"],
-  ["compare", "Compare"],
-  ["decision", "Choice"],
-  ["history", "History"],
-] as const;
 const loadingSaved = "Loading saved research…";
+const savingProduct = "Saving product…";
 const phoneLayout = "(max-width: 740px)";
+const AdminWorkspace = lazy(() => import("./AdminWorkspace"));
 
-type View = (typeof views)[number][0];
 const categoryIcons = {
   television: "television",
   laptop: "laptop",
@@ -37,14 +27,11 @@ const categoryIcons = {
   smartphone: "smartphone",
   other: "folder",
 } as const satisfies Record<ResearchSummary["category"], Parameters<typeof WorkspaceIcon>[0]["name"]>;
-type UpdateOptions = { opening?: boolean; syncBrief?: boolean; destination?: View };
-
-function setLocation(id: string | null, view?: View) {
+function setLocation(id: string | null) {
   const url = new URL(window.location.href);
   if (id) url.searchParams.set("research", id);
   else url.searchParams.delete("research");
-  if (view && id) url.searchParams.set("view", view);
-  else if (!id) url.searchParams.delete("view");
+  url.searchParams.delete("view");
   window.history.replaceState(null, "", url);
 }
 
@@ -54,8 +41,9 @@ export function App() {
   const [retry, setRetry] = useState(0);
   const accountVersion = useRef(0);
   const path = window.location.pathname;
+  const adminNext = new URLSearchParams(window.location.search).get("next") === "admin";
   const authPath = path === "/register" ? "/register" : "/login";
-  const needsSignIn = account?.available && !account.account && path !== "/guest";
+  const needsSignIn = account?.available && !account.account && path !== "/guest" && path !== "/shortlist";
 
   useEffect(() => {
     const controller = new AbortController();
@@ -82,7 +70,7 @@ export function App() {
   }, [retry]);
 
   useEffect(() => {
-    if (!account) return;
+    if (!account || path === "/admin" || path === "/admin/setup" || path === "/shortlist") return;
     const next = needsSignIn ? authPath : account.account || !account.available ? "/" : "/guest";
     if (path !== next) window.history.replaceState(null, "", accountHref(next));
   }, [account, authPath, needsSignIn, path]);
@@ -97,10 +85,33 @@ export function App() {
     </main>
   );
 
+  if (path === "/admin/setup") return <AdminSetupPage onActivated={(status) => {
+    accountVersion.current += 1;
+    window.history.replaceState(null, "", "/admin");
+    setAccount(status);
+  }} />;
+
+  if (path === "/admin") return account.account?.admin ? (
+    <Suspense fallback={<main className="admin-workspace"><p role="status">Loading admin workspace…</p></main>}>
+      <AdminWorkspace username={account.account.username} />
+    </Suspense>
+  ) : (
+    <main className="admin-workspace admin-restricted">
+      <section className="panel">
+        <h1>Admin access required</h1>
+        <p>Sign in with an administrator account to open this workspace.</p>
+        <div className="actions">
+          <a href={account.account ? "/" : "/guest"}>Back to DeciMate</a>
+          {!account.account && <a href="/login?next=admin">Sign in</a>}
+        </div>
+      </section>
+    </main>
+  );
+
   if (needsSignIn) return <AccountPage creating={authPath === "/register"} onAuthenticated={(status) => {
     accountVersion.current += 1;
     setLocation(null);
-    window.history.replaceState(null, "", accountHref("/"));
+    window.history.replaceState(null, "", adminNext ? "/admin" : accountHref("/"));
     setAccount(status);
   }} />;
 
@@ -115,45 +126,32 @@ function Workspace({ account, onAccountChange }: {
   account: AccountStatus;
   onAccountChange: (status: AccountStatus) => void;
 }) {
-  const pageHeading = useRef<HTMLElement>(null);
-  const candidatePanel = useRef<HTMLElement>(null);
   const [savedExpanded, setSavedExpanded] = useState(false);
   const [sessions, setSessions] = useState<ResearchSummary[]>([]);
   const [research, setResearch] = useState<Research | null>(null);
-  const [fields, setFields] = useState<BriefFields | null>(null);
-  const [view, setView] = useState<View>("brief");
-  const [candidateId, setCandidateId] = useState<string | null>(null);
-  const [compareIds, setCompareIds] = useState<string[]>([]);
   const [busy, setBusy] = useState<string | null>(loadingSaved);
   const [error, setError] = useState("");
-  const [progress, setProgress] = useState<string[]>([]);
+  const [progress, setProgress] = useState<string | null>(null);
   const [model, setModel] = useState<ModelStatus | null>(null);
   const active = useRef(false);
+  const onShortlistPage = window.location.pathname === "/shortlist";
+  const chatPath = account.account || !account.available ? "/" : "/guest";
+  const researchQuery = research ? "?research=" + encodeURIComponent(research.id) : "";
+  const shortlistUrl = "/shortlist" + researchQuery;
+  const chatUrl = chatPath + researchQuery;
 
-  const present = useCallback((next: Research, options: UpdateOptions = {}) => {
+  const present = useCallback((next: Research, opening = false) => {
     setResearch(next);
-    if (options.opening || options.syncBrief) setFields(fieldsFor(next.brief));
-    setCandidateId((previous) =>
-      (!options.opening && next.candidates.some((item) => item.id === previous) ? previous : null)
-      ?? next.selection ?? next.candidates[0]?.id ?? null,
-    );
-    const url = new URL(window.location.href);
-    const bookmarked = url.searchParams.get("research") === next.id ? url.searchParams.get("view") : null;
-    let destination = options.destination;
-    if (options.opening) {
+    if (opening) {
       if (window.matchMedia(phoneLayout).matches) setSavedExpanded(false);
-      setCompareIds([]);
-      setProgress([]);
-      const permitted = views.find(([key]) => key === bookmarked)?.[0];
-      destination ??= permitted && (permitted === "brief" || next.confirmed)
-        ? permitted : next.candidates.length ? "candidates" : "brief";
+      setProgress(null);
     }
-    if (destination) setView(destination);
     setSessions((previous) => [
-      { id: next.id, request: next.request, category: next.brief.category },
+      { id: next.id, request: next.request, category: next.brief.category,
+        shortlisted: next.candidates.filter((item) => item.on_shortlist).length },
       ...previous.filter((item) => item.id !== next.id),
     ]);
-    setLocation(next.id, destination);
+    setLocation(next.id);
   }, []);
 
   useEffect(() => {
@@ -161,9 +159,11 @@ function Workspace({ account, onAccountChange }: {
     const controller = new AbortController();
     async function restore() {
       try {
-        setSessions(await listResearch(controller.signal));
-        const id = new URLSearchParams(window.location.search).get("research");
-        if (id) present(await openResearch(id, controller.signal), { opening: true });
+        const savedSessions = await listResearch(controller.signal);
+        setSessions(savedSessions);
+        const id = new URLSearchParams(window.location.search).get("research") ??
+          (onShortlistPage ? savedSessions.find((item) => item.shortlisted > 0)?.id ?? savedSessions[0]?.id : undefined);
+        if (id) present(await openResearch(id, controller.signal), true);
       } catch (problem) {
         if (!controller.signal.aborted) {
           setError(problem instanceof Error ? problem.message : "Could not restore research.");
@@ -177,15 +177,15 @@ function Workspace({ account, onAccountChange }: {
       active.current = false;
       controller.abort();
     };
-  }, [present]);
+  }, [onShortlistPage, present]);
 
-  async function perform(label: string, action: () => Promise<Research>, options: UpdateOptions = {}) {
+  async function perform(label: string, action: () => Promise<Research>, opening = false) {
     setBusy(label);
     setError("");
     try {
       const next = await action();
       if (!active.current) return null;
-      present(next, options);
+      present(next, opening);
       return next;
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : "The request failed.");
@@ -195,47 +195,49 @@ function Workspace({ account, onAccountChange }: {
     }
   }
 
-  function navigate(destination: View) {
-    setView(destination);
-    setLocation(research?.id ?? null, destination);
-    const heading = pageHeading.current;
-    if (heading && window.matchMedia(phoneLayout).matches && heading.getBoundingClientRect().bottom < 0) {
-      heading.scrollIntoView({ block: "start" });
-    }
+  async function findProducts(current: Research) {
+    setProgress(null);
+    await perform("I’m looking for matching products…", () => current.mode === "model"
+      ? runWithModel(current.id)
+      : runResearch(current.id, () => setProgress("I’m checking the demo products against your request…")));
+    setProgress(null);
+  }
+
+  async function confirmAndFind(current: Research, brief: Brief, version = current.brief_version) {
+    const next = await perform("I’ll use these details for the search…", () => saveBrief(current.id, brief, version));
+    if (next && (!next.researched || next.refresh_pending) && !next.follow_up) await findProducts(next);
+    return next !== null;
+  }
+
+  async function advance(next: Research | null) {
+    if (!next || next.follow_up || next.brief.category === "other") return;
+    if (!next.confirmed) await confirmAndFind(next, next.brief);
+    else if (!next.researched || next.refresh_pending) await findProducts(next);
   }
 
   function startNew() {
+    if (onShortlistPage) {
+      window.location.assign(chatPath);
+      return;
+    }
     if (window.matchMedia(phoneLayout).matches) setSavedExpanded(false);
     setResearch(null);
-    setFields(null);
-    setCandidateId(null);
-    setCompareIds([]);
-    setProgress([]);
+    setProgress(null);
     setError("");
-    setView("brief");
     setLocation(null);
   }
 
-  function openCandidate(id: string) {
-    setCandidateId(id);
-    navigate("candidates");
-  }
-
-  function inspectCandidate(id: string) {
-    setCandidateId(id);
-    if (window.matchMedia(phoneLayout).matches) {
-      window.requestAnimationFrame(() => {
-        const panel = candidatePanel.current;
-        panel?.focus({ preventScroll: true });
-        panel?.scrollIntoView({ block: "start" });
-      });
-    }
-  }
-
-  const candidate = research?.candidates.find((item) => item.id === candidateId);
-  const modelResearch = research?.mode === "model";
   const connected = model?.connected === true;
-  const savedBrief = research?.confirmed && fields && JSON.stringify(toBrief(fields)) === JSON.stringify(research.brief);
+  const productActions = {
+    busy: !!busy,
+    onChoose: (id: string | null) => {
+      if (research) void perform("Saving your choice…", () => saveSelection(research.id, id));
+    },
+    onProductAction: (id: string, action: ProductAction) => {
+      if (research) void perform(savingProduct, () => saveDecision(research.id, id, action,
+        action === "eliminate" ? "You hid this product from the results." : undefined));
+    },
+  };
 
   return (
     <div className="app-shell">
@@ -266,6 +268,9 @@ function Workspace({ account, onAccountChange }: {
             <span className="history-caption" aria-hidden="true">History</span>
             <span className="history-chevron"><WorkspaceIcon name="chevron" /></span>
           </button>
+          <a className="rail-shortlist" href={shortlistUrl} aria-current={onShortlistPage ? "page" : undefined}>
+            <WorkspaceIcon name="bookmark" /><span>Shortlist</span>
+          </a>
         </div>
         <section className="saved-research" id="saved-research" aria-labelledby="saved-heading"
           aria-hidden={!savedExpanded} inert={!savedExpanded}>
@@ -277,8 +282,10 @@ function Workspace({ account, onAccountChange }: {
                   <li key={item.id}>
                     <button className="session" aria-current={research?.id === item.id ? "true" : undefined}
                       title={item.request} disabled={!!busy} onClick={() => {
-                        if (research?.id !== item.id) {
-                          void perform("Opening saved research…", () => openResearch(item.id), { opening: true });
+                        if (onShortlistPage) {
+                          window.location.assign(chatPath + "?research=" + encodeURIComponent(item.id));
+                        } else if (research?.id !== item.id) {
+                          void perform("Opening saved research…", () => openResearch(item.id), true);
                         } else if (window.matchMedia(phoneLayout).matches) setSavedExpanded(false);
                       }}>
                       <span className="session-icon"><WorkspaceIcon name={categoryIcons[item.category]} /></span>
@@ -296,124 +303,39 @@ function Workspace({ account, onAccountChange }: {
         <WorkspaceAccount status={account} disabled={!!busy} onSignOut={onAccountChange} />
       </aside>
 
-      <main className="workspace">
-        <header className="page-heading workspace-heading" ref={pageHeading}>
-          {research && <div>
-            <h1>{categoryLabel(research.brief.category)} research</h1>
-            <p>{research.request}</p>
-          </div>}
-          <div className="workspace-controls">
-            <span className="workspace-label">
-              {research ? (modelResearch ? "Model research" : "Demo research") : connected ? "Model connected" : "Demo workspace"}
-            </span>
-          </div>
+      <main className={"workspace" + (research && !onShortlistPage ? " workspace-research" : "")}>
+        {onShortlistPage ? <>
+          {busy === loadingSaved && <p role="status">Loading your shortlist…</p>}
+          {error && <p className="error" role="alert">{error}</p>}
+          <ShortlistPage research={research} sessions={sessions} chatUrl={chatUrl} {...productActions}
+            onOpen={(id) => void perform("Opening conversation…", () => openResearch(id), true)} />
+        </> : <>
+        <header className="page-heading workspace-heading">
+          {research && <h1>{categoryLabel(research.brief.category)} research</h1>}
+          <span className="workspace-label">
+            {(research?.mode ?? (connected ? "model" : "demo")) === "demo" ? "Demo research" : "Model research"}
+          </span>
         </header>
-        <p className={busy === loadingSaved ? "visually-hidden" : "live-status"} role="status">{busy}</p>
-        {error && <p role="alert" className="error">{error}</p>}
-        <ModelConnectionPanel status={model} onStatus={setModel} canSaveProfiles={!!account.account} />
-
+        {!research && <><p className={busy === loadingSaved ? "visually-hidden" : "live-status"} role="status">{busy}</p>
+          {error && <p role="alert" className="error">{error}</p>}</>}
         {!research && <NewResearchForm busy={!!busy || model === null} modelConnected={connected} onDraft={(message) =>
-          void perform("Drafting brief…", () => connected ? draftWithModel(message) : draftResearch(message),
-            { opening: true, destination: "brief" })} />}
+          void perform("Reading your request…", () => connected ? draftWithModel(message) : draftResearch(message), true).then(advance)} />}
 
-        {research && fields && (
-          <>
-            {!modelResearch && connected && <p className="notice">This session uses demo data. Start new research to use the connected model.</p>}
-            <nav className="stage-nav" aria-label="Research stages">
-              {views.map(([key, label]) => (
-                <button key={key} aria-current={view === key ? "page" : undefined}
-                  disabled={(key !== "brief" && !research.confirmed)
-                    || ((key === "compare" || key === "decision") && !research.candidates.length)}
-                  onClick={() => navigate(key)}><WorkspaceIcon name={key} /><span>{label}</span></button>
-              ))}
-            </nav>
-
-            {view === "brief" && <>
-              <BuyingBriefForm research={research} fields={fields} busy={!!busy}
-                allowDemo={!modelResearch && model?.connected === false} onChange={setFields}
-                onSave={(brief) => void perform("Saving brief…", () => saveBrief(research.id, brief), { syncBrief: true })}
-                onRun={() => {
-                  setProgress([]);
-                  void perform("Running demo research…", () =>
-                    runResearch(research.id, (message) => setProgress((previous) => [...previous, message])),
-                  { destination: "candidates" });
-                }}
-                onCandidates={() => navigate("candidates")}
-                progress={progress}
-              />
-              {modelResearch && research.confirmed && <ModelSourcesForm key={research.id}
-                busy={!!busy} connected={connected} briefSaved={!!savedBrief} onRun={async (sources) =>
-                  (await perform("Researching sources with model…", () => runWithModel(research.id, sources),
-                    { destination: "candidates" })) !== null}
-              />}
-            </>}
-
-            {view === "candidates" && (
-              <div className="candidate-workspace">
-                <section className="panel product-list-panel">
-                  <div className="section-head">
-                    <h2>Products</h2>
-                    <small>{research.candidates.length} found</small>
-                  </div>
-                  {research.candidates.length ? (
-                    <ul className="candidate-list" aria-label="Candidates">
-                      {research.candidates.map((item) => <li key={item.id}>
-                        <button aria-pressed={candidateId === item.id} aria-controls="selected-product"
-                          onClick={() => inspectCandidate(item.id)}>
-                          <span>{item.name}</span><span className={"state " + item.status}>{item.status}</span>
-                        </button>
-                      </li>)}
-                    </ul>
-                  ) : <p className="empty">{modelResearch
-                    ? "Add product sources from the brief to find candidates with the model."
-                    : "Add a product from a source you checked, or run the TV or laptop demo from the brief."}</p>}
-                </section>
-                {candidate && <section className="candidate-selection" id="selected-product" ref={candidatePanel}
-                  tabIndex={-1} aria-label={candidate.name}>
-                  <CandidateDetails
-                    key={candidate.id} candidate={candidate} researchId={research.id} busy={!!busy}
-                    selected={research.selection === candidate.id}
-                    onDecide={(action, reason) => void perform("Saving decision…", () =>
-                      saveDecision(research.id, candidate.id, action, reason))}
-                    onSelect={() => void perform("Saving final choice…", () =>
-                      saveSelection(research.id, research.selection === candidate.id ? null : candidate.id))}
-                  />
-                </section>}
-                {!!research.candidates.length && <section className="panel map-panel">
-                  <div className="section-head"><h2>Decision map</h2></div>
-                  <DecisionMap key={research.id + ":" + research.candidates.length}
-                    research={research} selected={candidateId} onSelect={inspectCandidate} />
-                  {!!progress.length && <details className="job-progress">
-                    <summary>Research progress</summary><ul>{progress.map((message) => <li key={message}>{message}</li>)}</ul>
-                  </details>}
-                </section>}
-                {!modelResearch && <div className="candidate-add">
-                  <ManualCandidateForm key={research.id} busy={!!busy} onAdd={async (input) => {
-                    const next = await perform("Saving candidate…", () => addCandidate(research.id, input));
-                    if (next) setCandidateId(next.candidates.at(-1)?.id ?? null);
-                    return next !== null;
-                  }} />
-                </div>}
-              </div>
-            )}
-
-            {view === "compare" && <CandidateComparison
-              candidates={research.candidates} selectedIds={compareIds} onOpen={openCandidate}
-              onToggle={(id) => setCompareIds((ids) => ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id])}
-            />}
-            {view === "decision" && <>
-              <AgentAnalysisPanel
-                key={research.id}
-                research={research} connected={connected}
-                onUpdate={(next) => setResearch((current) => current === research ? next : current)}
-              />
-              <DecisionSummary research={research} busy={!!busy} onOpen={openCandidate}
-                onChoose={(id) => void perform("Saving final choice…", () => saveSelection(research.id, id))}
-              />
-            </>}
-            {view === "history" && <ResearchHistory key={research.id} research={research} />}
-          </>
-        )}
+        {research && <ShoppingConversation key={research.id} research={research} {...productActions}
+          status={progress ?? (busy === savingProduct ? null : busy)} error={error} shortlistUrl={shortlistUrl}
+          onReply={async (answer) => {
+            const payload = { answer, turn_count: research.needs_turns.length, brief_version: research.brief_version };
+            const send = research.mode === "model" && answer !== null ? replyWithModel : replyToNeeds;
+            const next = await perform("I’m updating your search…", () => send(research.id, payload));
+            await advance(next);
+            return next !== null;
+          }}
+          onEdit={(brief, version) => confirmAndFind(research, brief, version)}
+          onContinue={() => void confirmAndFind(research, research.brief)}
+          onRun={() => void findProducts(research)}
+        />}
+        <ModelConnectionPanel status={model} onStatus={setModel} canSaveProfiles={!!account.account} />
+        </>}
       </main>
     </div>
   );

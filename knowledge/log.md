@@ -2,6 +2,20 @@
 
 ## 2026-12-03
 
+- **Update**. Added a split research workspace, editable needs, and in-chat revisions. The agent captures optional specifications and intended uses without asking for every field. Evidence checks distinguish explicit requirements from preferences and preserve shortlist decisions during changes.
+
+- **Update**. Distinguished minimum prices, ceilings and targets in Needs Analysis. Replaced the customer brief editor with conversational clarification and grouped results.
+
+- **Update**. Added administrator-owned test runs with extraction snapshots, product descriptions and compatibility evidence. Kept removing a shortlist entry separate from hiding a result.
+
+- **Update**. Continued shopping conversations straight to product options and added a saved shortlist with comparison, dismissal, and restore actions.
+
+- **Update**. Added one-time local administrator setup, account and session controls, operational summaries, and a filterable activity log with CSV export.
+
+- **Update**. Added the local administrator workspace for decision checks, research audits and account access.
+
+- **Update**. Added persistent needs replies, a single shopping conversation, and automatic product discovery after brief confirmation.
+
 - **Update**. Moved workspace account access to the lower-left and condensed the desktop research navigation into an icon rail with a labeled History action and an expanded view for the saved library.
 
 - **Update**. Added an opening-screen example brief that updates when visitors try the television or laptop request, with motion tied to the selection.

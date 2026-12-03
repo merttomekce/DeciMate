@@ -6,7 +6,7 @@ The first demonstration targets 6–10 candidates and Turkey-focused offers. A T
 
 ## Project status
 
-The repository includes a local buying workspace with saved research, a brief editor, candidate comparison, a decision map, and decision history. Start a TV or laptop demo or add a candidate from a source you checked. [Current status](knowledge/current.md)
+The local shopping workspace includes saved conversations, a shortlist and product comparisons. A separate administrator workspace includes account controls, research audits and an activity log. [Current status](knowledge/current.md)
 
 The original v0.1 demo is also available as the [standalone Barebones Prototype](prototypes/barebones/README.md). Its ports and database are separate from the app at the repository root.
 
@@ -32,25 +32,44 @@ npm run dev
 
 Open [the frontend](http://127.0.0.1:5173/). Vite forwards `/api` requests to FastAPI on port 8000 during local development. The [health response](http://127.0.0.1:8000/api/health) and [API documentation](http://127.0.0.1:8000/docs) are also available directly.
 
-Choose the **Television** example. Draft and confirm the brief, then run demo research. Inspect an elimination in **Candidates** and compare up to three candidates in **Compare**. Raise the budget to 35,000 TL to reconsider Vista 55 while Compact 43 stays eliminated. Try a manual elimination and undo, then save a final choice and reopen the research.
+Choose **Television** or **Laptop**, or describe a purchase and select **Find products**. Once the conversation starts, the desktop workspace keeps it on the left and shows editable needs and recommendations on the right. The conversation and results stack on smaller screens. To revise an existing search, send a message or select **Edit needs**. Existing shortlist choices are retained when the brief changes.
 
-The **Candidates** view also accepts a product name, source URL, and optional price, model code, and screen size. Only mark the source checked when you verified the observations. Unchecked prices and specifications remain pending when required by the brief. The app records source links for your review, and demo research uses synthetic TV and laptop records.
+DeciMate asks for the product type or missing price guidance, and clarifies conflicting limits. It accepts optional details such as color, width, weight, storage, and use cases. A minimum price, a maximum price and an approximate target have separate meanings. Use a label such as **Material: aluminum** for an extra requirement, or add it in the needs editor. Explicit requirements affect eligibility when supported by evidence. Supported preferences move products higher within matching results. Results are grouped by whether they match, need verification, or fall outside the request. The demo uses synthetic records.
 
-Research is saved locally in `backend/data/decimate.sqlite3`. Set `DECIMATE_DB_PATH` when starting the API to use a different SQLite file. The demo and manual research flow run without provider credentials.
+Use **Add to shortlist** to save candidates, including options that still need verification. Open **Shortlist** to compare up to three saved products from the same conversation. **Remove from shortlist** leaves the product in the conversation. **Hide from results** moves it to **Hidden by you**, where **Restore to results** brings it back. Choosing a product saves the final preference separately.
+
+Research is saved locally in `backend/data/decimate.sqlite3`. Set `DECIMATE_DB_PATH` when starting the API to use a different SQLite file. The demo runs without provider credentials.
 
 ### Run the agents with a model
 
 Open **Model connection** and select **Cloud** to connect OpenAI, Anthropic, Gemini, or OpenRouter with a provider key. For **Local**, enter the model ID and a backend-reachable OpenAI-compatible endpoint, such as `http://127.0.0.1:11434/v1` for a locally running Ollama server. Use **Connect and test** to verify the configuration. [Model session details](knowledge/concepts/model-sessions.md)
 
-After connecting, select **New research** and draft a brief with the model. Confirm the brief, then paste product links and relevant excerpts into **Research with model**. DeciMate asks the model to extract candidates and uses the supplied excerpts to check quotes, price and screen size. Only mark a source checked after reviewing it.
-
-In **Decision**, select **Analyze with model**. DeciMate checks the candidates using Python and LangGraph, then asks the model to explain the results. Review the evidence and make the final choice yourself. A saved model research session requires a model connection to run more research or analysis.
+After connecting, select **New research** to use the model for the brief, follow-up replies, and revisions. Set `DECIMATE_TAVILY_API_KEY` in the backend process environment for connected-model discovery. Automatic search uses the category, numeric constraints and supported color and dimension terms. The model extracts observations from the returned excerpts. These observations remain unverified. When search is unavailable, the confirmed brief and any existing candidates stay saved for retry. The model API also accepts supplied excerpts for integration workflows.
 
 ### Create a local account
 
 On the **Sign in** screen, select **Create an account**, choose a username and password, and confirm your password. Research and history created while signed in belong to that account. Select **Continue as guest** on the sign-in screen to open the shared guest workspace and its existing research.
 
 While signed in, select **Save settings** in **Model connection** to save the endpoint, model ID and provider to your account. Your latest saved settings fill the form after sign-in. Settings saved by earlier versions in the shared profile store can be entered and saved again in your account. Enter any required model API key again after sign-out, disconnect, expiration or an API restart. When no model is connected, **New research** opens the demo workflow.
+
+### Open the administration workspace
+
+For the first administrator, run this command from the repository root on the API machine, with the same `DECIMATE_DB_PATH` setting as the API. Open the generated local link within one hour and choose a password. The link can be used once.
+
+```sh
+uv --directory backend run --locked python -m decimate_api.admin setup admin
+```
+
+To grant or revoke administrator access for an existing user, run the corresponding command on the API machine.
+
+```sh
+uv --directory backend run --locked python -m decimate_api.admin grant USERNAME
+uv --directory backend run --locked python -m decimate_api.admin revoke USERNAME
+```
+
+Sign in and select **Admin workspace** from the account menu. In **Research**, **Test a buying request** runs the same Needs Analysis and decision rules used by customers. The administrator who starts a test can see the test messages, extracted and applied fields, Decision Map, product descriptions, evidence and decision history. Connected model tests can provide a source excerpt. Customer audits use anonymized product labels and follow-up metadata.
+
+**Overview** shows local usage and operation outcomes. **Accounts** supports searching users, enabling or disabling sign-in, and ending active sessions. **Activity log** shows 30 days of operational metadata with timestamps, outcomes and request durations. Filter by area, outcome, account or run, and export the visible results as CSV. The application records event metadata without copying chat text, request bodies or credentials into the activity log.
 
 ## Verify changes
 

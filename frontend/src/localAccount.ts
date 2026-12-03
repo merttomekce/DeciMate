@@ -1,6 +1,6 @@
 export type AccountStatus = {
   available: boolean;
-  account: { id: string; username: string } | null;
+  account: { id: string; username: string; admin: boolean } | null;
 };
 
 async function request(path: string, options?: RequestInit): Promise<AccountStatus> {
@@ -19,3 +19,7 @@ export const authenticate = (action: "register" | "login", username: string, pas
   body: JSON.stringify({ username, password }),
 });
 export const signOut = () => request("logout", { method: "POST" });
+export const setupAdmin = (username: string, code: string, password: string) => request("admin-setup", {
+  method: "POST", headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ username, code, password }),
+});

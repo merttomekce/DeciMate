@@ -1,4 +1,4 @@
-import type { Research } from "./research";
+import type { Constraint, NeedsReply, Research } from "./research";
 
 export const cloudProviders = [
   ["openai", "OpenAI"],
@@ -38,7 +38,8 @@ export interface AgentAnalysis {
     candidate_id: string;
     status: "eligible" | "incompatible" | "pending";
     checks: {
-      constraint: "budget" | "screen";
+      constraint: Constraint;
+      requirement?: string | null;
       outcome: "pass" | "fail" | "pending";
       reason: string;
       evidence_ids: string[];
@@ -92,9 +93,11 @@ export const connectModel = (payload: ModelInput) => request<ModelStatus>("/sess
 export const disconnectModel = () => request<ModelStatus>("/session", { method: "DELETE" });
 export const listModelProfiles = (signal?: AbortSignal) => request<ModelProfile[]>("/profiles", { signal });
 export const saveModelProfile = (profile: ModelProfile) => request<ModelProfile[]>("/profiles", post(profile));
-export const draftWithModel = (message: string) => request<Research>("/research", post({ request: message }));
-export const runWithModel = (id: string, sources: ModelSource[]) =>
-  request<Research>("/research/" + encodeURIComponent(id) + "/run", post({ sources }));
+export const draftWithModel = (message: string, test = false) => request<Research>("/research", post({ request: message, test }));
+export const replyWithModel = (id: string, payload: NeedsReply) =>
+  request<Research>("/research/" + encodeURIComponent(id) + "/needs-reply", post(payload));
+export const runWithModel = (id: string, sources?: ModelSource[]) =>
+  request<Research>("/research/" + encodeURIComponent(id) + "/run", sources ? post({ sources }) : { method: "POST" });
 export const analyzeResearch = (id: string, explain: boolean) =>
   request<AgentAnalysisResult>("/research/" + encodeURIComponent(id) + "/analysis", post({ explain }));
 

@@ -5,6 +5,7 @@ const shapes = {
   profile: <><circle cx="12" cy="8" r="3.1" /><path d="M5.5 20v-1.6a4.4 4.4 0 0 1 4.4-4.4h4.2a4.4 4.4 0 0 1 4.4 4.4V20" /></>,
   plus: <path d="M12 5v14M5 12h14" />,
   folder: <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />,
+  bookmark: <path d="M6 20V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v14l-6-4-6 4z" />,
   chevron: <path d="m9 6 6 6-6 6" />,
   arrowUp: <path d="m6 12 6-6 6 6m-6-6v13" />,
   brief: <><path d="M7 3.5h7l4 4V20H7a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z M14 3.5v4h4M9 11h6m-6 4h6" /></>,

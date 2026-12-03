@@ -10,11 +10,13 @@ from starlette.concurrency import run_in_threadpool
 
 from ..agents.contracts import SpecialistAdapters, WorkflowReport
 from ..agents.workflow import build_research_graph
-from ..decisions import complete_research, record_specialist_evidence
+from ..decisions import complete_research, enrich_known_products, record_specialist_evidence
 from ..local_accounts import AccountSession, LocalAccounts, require_local_request, workspace_owner
-from ..research_models import Research, ResearchRequest
+from ..needs_analysis import initialize_needs, pending_field, record_reply
+from ..research_models import NeedsAnswer, Research, ResearchRequest
 from ..research_store import ResearchStore
 from .config import ConnectionStatus, LocalConnection, ModelConnection, connection_adapter, is_loopback
+from .discovery import DiscoverSources, DiscoveryUnavailable
 from .gateway import ModelGateway, ModelGatewayPort, ModelKeyRejected, ModelUnavailable
 from .profiles import ModelProfile, ModelProfiles
 from .research import BRIEF_PROMPT, SOURCE_PROMPT, DraftedBrief, ExtractedResearch, ModelResearchInput, ground_candidates
@@ -64,6 +66,7 @@ def agent_model_router(
     gateway: ModelGatewayPort | None = None,
     sessions: ModelSessions | None = None,
     specialists: SpecialistAdapters | None = None,
+    discover_sources: DiscoverSources | None = None,
 ) -> APIRouter:
     client = gateway or ModelGateway()
     registry = sessions or ModelSessions()
@@ -181,19 +184,60 @@ def agent_model_router(
     @router.post("/research", status_code=201)
     async def draft_model_research(payload: ResearchRequest, request: Request, response: Response, account: Account) -> Research:
         response.headers["Cache-Control"] = "no-store"
+        if payload.test and (account is None or not account.account.admin):
+            raise HTTPException(403, "Administrator access is required for test runs.")
         session = connected_session(request, account)
-        text = await call_model(session.connection, BRIEF_PROMPT, payload.request, tokens=900)
+        text = await call_model(session.connection, BRIEF_PROMPT, payload.request, tokens=1500)
         try:
             draft = DraftedBrief.model_validate_json(_model_json(text))
         except ValidationError:
             raise HTTPException(502, "The model returned an invalid brief. Try again with a clearer request.") from None
-        research = Research(request=payload.request, mode="model", brief=draft.brief, follow_up=draft.follow_up)
+        research = Research(request=payload.request, mode="model", brief=draft.brief, follow_up=draft.follow_up, test=payload.test)
+        initialize_needs(research)
         await run_in_threadpool(store.create, research, workspace_owner(account))
+        request.state.audit_target = research.id
+        return research
+
+    @router.post("/research/{research_id}/needs-reply")
+    async def answer_model_needs(
+        research_id: str, payload: NeedsAnswer, request: Request, response: Response, account: Account,
+    ) -> Research:
+        response.headers["Cache-Control"] = "no-store"
+        session = connected_session(request, account)
+        owner = workspace_owner(account)
+        research, revision = await run_in_threadpool(load_research, research_id, owner)
+        if research.mode != "model" or payload.answer is None:
+            raise HTTPException(409, "This reply requires a model draft and an answer.")
+        try:
+            field = pending_field(research, payload)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+        context = json.dumps({
+            "original_request": research.request,
+            "current_brief": research.brief.model_dump(mode="json"),
+            "previous_proposal": research.pending_brief.model_dump(mode="json") if research.pending_brief else None,
+            "is_revision": research.confirmed,
+            "question": research.follow_up,
+            "answer": payload.answer,
+        }, ensure_ascii=False)
+        text = await call_model(
+            session.connection,
+            BRIEF_PROMPT + " Interpret the answer in context. Report only fields added or explicitly changed in this message. "
+            "Omit unchanged fields and do not repeat preferences or treat a price target as a ceiling.",
+            context, tokens=1500,
+        )
+        try:
+            draft = DraftedBrief.model_validate_json(_model_json(text))
+        except ValidationError:
+            raise HTTPException(502, "The model could not interpret that reply. Try again or edit your brief.") from None
+        record_reply(research, payload, field, draft.brief)
+        if not await run_in_threadpool(store.save, research, revision, owner):
+            raise HTTPException(409, "Research changed in another request. Reload and retry.")
         return research
 
     @router.post("/research/{research_id}/run")
     async def run_model_research(
-        research_id: str, payload: ModelResearchInput, request: Request, response: Response, account: Account,
+        research_id: str, request: Request, response: Response, account: Account, payload: ModelResearchInput | None = None,
     ) -> Research:
         response.headers["Cache-Control"] = "no-store"
         session = connected_session(request, account)
@@ -201,24 +245,38 @@ def agent_model_router(
         research, revision = await run_in_threadpool(load_research, research_id, owner)
         if research.mode != "model" or not research.confirmed:
             raise HTTPException(409, "Confirm a model-created brief before researching sources.")
+        sources = payload.sources if payload else None
+        if sources is None:
+            if discover_sources is None:
+                raise HTTPException(503, "Product search is not configured. Your confirmed brief is saved.")
+            try:
+                sources = await discover_sources(research.brief)
+            except DiscoveryUnavailable:
+                raise HTTPException(502, "Product search is temporarily unavailable. Try again.") from None
+            if not sources:
+                raise HTTPException(422, "Product search did not find usable sources for this brief.")
         messages = json.dumps({
             "brief": research.brief.model_dump(mode="json"),
-            "sources": [source.text for source in payload.sources],
+            "sources": [source.text for source in sources],
         }, ensure_ascii=False)
-        output = await call_model(session.connection, SOURCE_PROMPT, messages, tokens=1800, limit=18_000)
+        output = await call_model(session.connection, SOURCE_PROMPT, messages, tokens=2600, limit=22_000)
         try:
             extracted = ExtractedResearch.model_validate_json(_model_json(output))
         except ValidationError:
-            raise HTTPException(502, "The model returned invalid source results. Try fewer excerpts.") from None
-        candidates = ground_candidates(extracted, payload.sources)
+            raise HTTPException(502, "The model could not read the product sources. Try again.") from None
+        excerpt_label = "Supplied source excerpt" if payload else "Product search excerpt"
+        candidates = ground_candidates(extracted, sources, source_label=excerpt_label)
         seen = {item.id for item in research.candidates}
         additions = {}
         for candidate in candidates:
             if candidate.id not in seen:
                 additions[candidate.id] = candidate
-        if not additions:
-            raise HTTPException(422, "No new products matched the supplied excerpts.")
-        complete_research(research, list(additions.values()), source_label="the connected model and supplied excerpts")
+        if not additions and not (research.refresh_pending and candidates):
+            raise HTTPException(422, "No new products matched the available sources.")
+        if research.refresh_pending:
+            enrich_known_products(research, candidates)
+        source_label = "the connected model and supplied excerpts" if payload else "the connected model and product search"
+        complete_research(research, list(additions.values()), source_label=source_label)
         if not await run_in_threadpool(store.save, research, revision, owner):
             raise HTTPException(409, "Research changed in another request. Reload and retry.")
         return research

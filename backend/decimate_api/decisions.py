@@ -1,4 +1,4 @@
-from .compatibility import assess_compatibility
+from .compatibility import assess_compatibility, matching_preferences
 from .research_models import (
     Brief, Candidate, CandidateStatus, Constraint, DecisionEvent, DecisionRequest,
     Evidence, EvidenceField, ManualCandidateRequest, Research, new_id, now,
@@ -38,13 +38,16 @@ def _evaluate(research: Research, candidate: Candidate) -> None:
     else:
         status, reason = "active", "Meets the confirmed hard conditions in the available evidence."
     candidate.status = status
-    candidate.failed_constraints = [check.constraint for check in failed]
+    candidate.failed_constraints = list(dict.fromkeys(check.constraint for check in failed))
+    candidate.preference_matches = matching_preferences(research.brief, candidate)
     candidate.reason = reason
     candidate.can_undo = choice is not None
+    candidate.on_shortlist = choice is not None and choice.kind == "user_shortlisted"
+    candidate.dismissed = choice is not None and choice.kind == "user_eliminated"
 
 
 def _evidence_ids(candidate: Candidate) -> list[str]:
-    return [evidence.id for evidence in candidate.evidence]
+    return [evidence.id for evidence in candidate.evidence] + [fact.id for fact in candidate.attributes]
 
 
 def _record_evaluation(research: Research, candidate: Candidate) -> None:
@@ -62,26 +65,39 @@ def _record_evaluation(research: Research, candidate: Candidate) -> None:
 
 
 def confirm_brief(research: Research, brief: Brief) -> None:
+    if brief.min_budget_try is not None and brief.budget_try is not None and brief.min_budget_try > brief.budget_try:
+        raise ValueError("The maximum budget must be at least the minimum.")
     if (research.researched or research.candidates) and brief.category != research.brief.category:
         raise ValueError("Start a new research session to change the product category.")
     if research.confirmed and research.brief == brief:
+        research.pending_brief = None
+        research.follow_up = None
+        research.needs_field = None
         return
     changed: set[Constraint] = set()
-    if research.brief.budget_try != brief.budget_try:
+    if (research.brief.min_budget_try, research.brief.budget_try) != (brief.min_budget_try, brief.budget_try):
         changed.add("budget")
     if research.brief.min_screen_inches != brief.min_screen_inches:
         changed.add("screen")
+    if (research.brief.requirements, research.brief.use_cases) != (brief.requirements, brief.use_cases):
+        changed.add("requirements")
+    if research.researched and research.mode == "model" and research.brief != brief:
+        research.refresh_pending = True
     research.history.append(DecisionEvent(
         kind="brief_changed" if research.confirmed else "brief_confirmed",
         reason="User confirmed the edited brief." if research.confirmed else "User confirmed the brief.",
         brief=brief,
     ))
     research.brief = brief
+    research.brief_version += 1
     research.confirmed = True
+    research.pending_brief = None
     research.follow_up = None
+    research.needs_field = None
+    research.budget_clarification = False
     if changed:
         for candidate in research.candidates:
-            if not candidate.failed_constraints or changed.intersection(candidate.failed_constraints):
+            if "requirements" in changed or not candidate.failed_constraints or changed.intersection(candidate.failed_constraints):
                 _record_evaluation(research, candidate)
         _clear_ineligible_selection(research)
 
@@ -91,12 +107,29 @@ def complete_research(
 ) -> None:
     research.candidates.extend(candidates)
     research.researched = True
+    research.refresh_pending = False
     research.history.append(DecisionEvent(
         kind="research_completed",
         reason=f"Recorded {len(candidates)} candidates from {source_label}.",
     ))
     for candidate in candidates:
         _record_evaluation(research, candidate)
+
+
+def enrich_known_products(research: Research, incoming: list[Candidate]) -> None:
+    existing = {candidate.id: candidate for candidate in research.candidates}
+    for found in incoming:
+        saved = existing.get(found.id)
+        if saved is None:
+            continue
+        facts = {fact.id: fact for fact in saved.attributes}
+        for fact in found.attributes:
+            if fact.id not in facts or fact.verification == "verified":
+                facts[fact.id] = fact
+        if list(facts.values()) != saved.attributes:
+            saved.attributes = list(facts.values())
+            _record_evaluation(research, saved)
+    _clear_ineligible_selection(research)
 
 
 def record_specialist_evidence(research: Research, candidates: list[Candidate]) -> bool:
@@ -169,8 +202,8 @@ def apply_choice(research: Research, candidate: Candidate, decision: DecisionReq
             kind="decision_reversed", reason=f"Undid user decision: {choice.reason}", reverses=choice.id,
         )
     elif decision.action == "shortlist":
-        if candidate.status != "active":
-            raise ValueError("Only active candidates can be shortlisted.")
+        if candidate.status not in ("active", "pending") or candidate.on_shortlist:
+            raise ValueError("Choose an available candidate that is not already on the shortlist.")
         event = DecisionEvent(
             kind="user_shortlisted", reason=decision.reason or "User added this candidate to the shortlist.",
         )

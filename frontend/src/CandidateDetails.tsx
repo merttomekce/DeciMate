@@ -2,7 +2,7 @@ import { useState } from "react";
 
 import { evidenceLink, evidenceValue, type Candidate } from "./research";
 
-export function CandidateEvidence({ candidate, researchId }: { candidate: Candidate; researchId: string }) {
+export function CandidateEvidence({ candidate, researchId }: { candidate: Pick<Candidate, "evidence" | "attributes">; researchId: string }) {
   return (
     <ul className="evidence">
       {candidate.evidence.map((item) => (
@@ -20,6 +20,14 @@ export function CandidateEvidence({ candidate, researchId }: { candidate: Candid
           {item.quote && <p className="muted">“{item.quote}”</p>}
         </li>
       ))}
+      {candidate.attributes.map((item) => <li key={item.id}>
+        <div className="evidence-value">
+          <strong>{item.name}</strong>
+          <span>{item.value}{item.verification === "unverified" && " · Unverified"}</span>
+        </div>
+        <small><a href={item.source_url ?? evidenceLink(researchId, item.id)} target="_blank" rel="noreferrer">{item.source_label}</a></small>
+        {item.quote && <p className="muted">“{item.quote}”</p>}
+      </li>)}
     </ul>
   );
 }

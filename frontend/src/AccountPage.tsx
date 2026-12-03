@@ -2,7 +2,7 @@ import { useState } from "react";
 
 import { WorkspaceIcon } from "./WorkspaceIcon";
 
-import { authenticate, signOut, type AccountStatus } from "./localAccount";
+import { authenticate, setupAdmin, signOut, type AccountStatus } from "./localAccount";
 
 export function accountHref(path: "/" | "/login" | "/register" | "/guest") {
   const url = new URL(window.location.href);
@@ -118,11 +118,61 @@ export function WorkspaceAccount({ status, disabled, onSignOut }: {
       </summary>
       <div className="account-menu">
         <strong>{status.account.username}</strong>
+        {status.account.admin && <a href="/admin">Admin workspace</a>}
         <button type="button" disabled={busy || disabled} onClick={() => void logout()}>
           {busy ? "Signing out…" : "Sign out"}
         </button>
         {error && <p className="error" role="alert">{error}</p>}
       </div>
     </details>
+  );
+}
+
+export function AdminSetupPage({ onActivated }: { onActivated: (status: AccountStatus) => void }) {
+  const [setup] = useState(() => {
+    const match = /^#([a-z0-9_.-]{3,32}):([A-Za-z0-9_-]{43})$/.exec(window.location.hash);
+    return match ? { username: match[1], code: match[2] } : null;
+  });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  return (
+    <main className="auth-page">
+      <div className="auth-layout">
+        <div className="wordmark"><span className="brand-mark" aria-hidden="true" />DeciMate</div>
+        <section className="panel auth-panel" aria-labelledby="setup-title">
+          <h1 id="setup-title">Set up administrator</h1>
+          {setup ? <>
+            <p className="muted">Choose a password for <strong>{setup.username}</strong>. Keep it for future sign-ins on this device.</p>
+            <form onSubmit={async (event) => {
+              event.preventDefault();
+              const data = new FormData(event.currentTarget);
+              const password = String(data.get("password") ?? "");
+              if (password !== data.get("confirmation")) {
+                setError("Passwords do not match.");
+                return;
+              }
+              setBusy(true);
+              setError("");
+              try {
+                onActivated(await setupAdmin(setup.username, setup.code, password));
+              } catch (problem) {
+                setError(problem instanceof Error ? problem.message : "Could not set up the administrator.");
+              } finally {
+                setBusy(false);
+              }
+            }}>
+              <fieldset disabled={busy}>
+                <input type="hidden" name="username" value={setup.username} autoComplete="username" />
+                <label>Password<input name="password" type="password" autoComplete="new-password" minLength={8} maxLength={128} required /></label>
+                <label>Confirm password<input name="confirmation" type="password" autoComplete="new-password" maxLength={128} required /></label>
+                {error && <p className="error" role="alert">{error}</p>}
+                <button className="primary" type="submit">{busy ? "Setting up account…" : "Open admin workspace"}</button>
+              </fieldset>
+            </form>
+          </> : <p>Open the one-time setup link generated on this computer.</p>}
+          <a href="/login?next=admin">Sign in to an existing account</a>
+        </section>
+      </div>
+    </main>
   );
 }

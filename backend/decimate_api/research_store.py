@@ -1,7 +1,9 @@
+from __future__ import annotations
+
 from datetime import datetime
 from pathlib import Path
 
-from sqlalchemy import JSON, URL, create_engine, select, update
+from sqlalchemy import JSON, URL, create_engine, func, select, update
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from .research_models import Research, ResearchSummary, now
@@ -56,10 +58,36 @@ class ResearchStore:
             snapshots = session.scalars(
                 select(ResearchRow.snapshot).where(ResearchRow.owner == owner).order_by(ResearchRow.updated_at.desc()),
             )
-            return [
-                ResearchSummary(id=data["id"], request=data["request"], category=data["brief"]["category"])
-                for data in snapshots
-            ]
+            return [self._summary(data) for data in snapshots if not data.get("test", False)]
+
+    @staticmethod
+    def _summary(data: dict) -> ResearchSummary:
+        items = data.get("candidates", [])
+        if all("on_shortlist" in item for item in items):
+            shortlisted = sum(item["on_shortlist"] for item in items)
+        else:
+            shortlisted = sum(item.on_shortlist for item in Research.model_validate(data).candidates)
+        return ResearchSummary(id=data["id"], request=data["request"], category=data["brief"]["category"], shortlisted=shortlisted)
+
+    def totals(self) -> tuple[int, int]:
+        with Session(self.engine) as session:
+            total, completed = session.execute(select(
+                func.count(ResearchRow.id), func.coalesce(func.sum(ResearchRow.snapshot["researched"].as_boolean()), 0),
+            )).one()
+            return total, completed
+
+    def recent_for_audit(self, offset: int) -> list[tuple[Research, datetime]]:
+        with Session(self.engine) as session:
+            rows = session.execute(
+                select(ResearchRow.snapshot, ResearchRow.updated_at).order_by(ResearchRow.updated_at.desc(), ResearchRow.id)
+                .limit(31).offset(offset),
+            ).all()
+            return [(Research.model_validate(snapshot), updated_at) for snapshot, updated_at in rows]
+
+    def get_for_audit(self, research_id: str) -> tuple[Research, str] | None:
+        with Session(self.engine) as session:
+            row = session.execute(select(ResearchRow.snapshot, ResearchRow.owner).where(ResearchRow.id == research_id)).one_or_none()
+            return (Research.model_validate(row.snapshot), row.owner) if row else None
 
     def save(self, research: Research, revision: int, owner: str = "") -> bool:
         with Session(self.engine) as session:

@@ -3,6 +3,8 @@ import { useState } from "react";
 import { CandidateEvidence } from "./CandidateDetails";
 import { evidenceValue, type Candidate, type Research } from "./research";
 
+export const MAX_COMPARISON_PRODUCTS = 3;
+
 export function CandidateComparison({ candidates, selectedIds, onToggle, onOpen }: {
   candidates: Candidate[];
   selectedIds: string[];
@@ -10,15 +12,19 @@ export function CandidateComparison({ candidates, selectedIds, onToggle, onOpen 
   onOpen: (id: string) => void;
 }) {
   const selected = candidates.filter((item) => selectedIds.includes(item.id));
+  const limit = Math.min(candidates.length, MAX_COMPARISON_PRODUCTS);
   return (
     <section className="panel">
-      <div className="section-head"><h2>Compare candidates</h2><small>{selected.length} of 3 selected</small></div>
-      <p className="muted">Choose up to three. Unknown or historical prices are marked in the table.</p>
+      <div className="section-head"><h2>Compare candidates</h2><small>{selected.length} of {limit} selected</small></div>
+      <p className="muted">
+        {candidates.length > limit && `Choose up to ${limit} products. `}
+        Unknown or historical prices are marked in the table.
+      </p>
       <fieldset className="compare-picks" aria-label="Candidates to compare">
         {candidates.map((item) => {
           const checked = selectedIds.includes(item.id);
           return <label className="check" key={item.id}>
-            <input type="checkbox" checked={checked} disabled={!checked && selectedIds.length >= 3}
+            <input type="checkbox" checked={checked} disabled={!checked && selected.length >= limit}
               onChange={() => onToggle(item.id)} />{item.name}
           </label>;
         })}

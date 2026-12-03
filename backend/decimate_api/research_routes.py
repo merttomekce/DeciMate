@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import StreamingResponse
 
 from .decisions import add_candidate, apply_choice, complete_research, confirm_brief, select_candidate
+from .hifiberry_reviews import SourceUnavailable, fetch_reviews
 from .local_accounts import LocalAccounts
 from .passage_search import search_passages
 from .research_adapters import BriefInterpreter, DocumentCatalog, ResearchCatalog
@@ -99,6 +100,25 @@ def research_router(
         return StreamingResponse(
             events(), media_type="text/event-stream", headers={"Cache-Control": "no-store"},
         )
+
+    @router.post("/{research_id}/candidates/{candidate_id}/review-sources/hifiberry")
+    def fetch_hifiberry_reviews(research_id: str, candidate_id: str, owner: Owner,
+                                product_id: int = Query(gt=0, le=2147483647)) -> dict[str, int]:
+        state, revision = load(research_id, owner)
+        candidate = _candidate(state, candidate_id)
+        if not state.confirmed or not candidate.model_code:
+            raise HTTPException(409, "Confirm the brief and supply an exact candidate model code.")
+        try:
+            reviews = fetch_reviews(product_id, candidate.model_code)
+        except SourceUnavailable as exc:
+            raise HTTPException(502, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if not reviews:
+            raise HTTPException(422, "No matching individually verified review citations.")
+        if not store.save(state, revision, owner=owner, sources=[(candidate_id, doc) for doc in reviews]):
+            raise HTTPException(409, "Research changed during collection. Reload and retry.")
+        return {"review_count": len(reviews)}
 
     @router.post("/{research_id}/candidates/{candidate_id}/review-pages")
     def import_review_page(research_id: str, candidate_id: str, page: ReviewPage, owner: Owner) -> dict[str, int]:

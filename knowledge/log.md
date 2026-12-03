@@ -2,6 +2,8 @@
 
 ## 2026-12-03
 
+- **Verification**. Collected an individually cited live HiFiBerry review twice and confirmed one distinct review after reopening SQLite. See the [run record](evaluations/2026-12-03-hifiberry-reviews.md).
+
 - **Update**. Added [captured product-page review import](playbooks/review-synthesis.md#import-a-product-page) with model-scoped SQLite citations.
 
 - **Integration**. Merged account-scoped research and specialist analysis with SQLite passage storage and historical evidence.

@@ -19,10 +19,18 @@ The model receives numbered passages from the full exact-model review corpus of 
 
 Each review needs a review-specific source URL. The latest observation for each URL contributes to the summary. Two paragraphs from one review count once per theme. A review giving both viewpoints can appear on both sides and still counts once in the theme total. A count of one is a single observation. A count of two or more indicates multiple distinct review URLs.
 
-The endpoint computes the summary on request. The local chat endpoint receives review text when model mode is requested. The current adapter supports keyless local services. The scraper integration and shared UI are subsequent milestones.
+The endpoint computes the summary on request. The local chat endpoint receives review text when model mode is requested. The current adapter supports keyless local services. The HiFiBerry adapter supplies live review passages. The shared UI is a subsequent milestone.
 
 ## Import a product page
 
 Use `POST /api/research/{id}/candidates/{candidate_id}/review-pages` in the signed-in or guest workspace that owns the confirmed research. Supply the product URL in `url` and the captured page HTML in `html`. The first importer reads embedded JSON-LD Product records with nested Review entries or references in a top-level graph. It matches model, MPN or SKU in that order, requires a review-specific URL or fragment, and stores the review body with the import time and manual provenance. A 422 response indicates missing usable reviews or conflicting texts sharing a citation URL. Inspect the result with the model-scoped passages endpoint. Select model mode to synthesize imported reviews.
 
-The initial API test uses a synthetic HTML page with two variants. Automatic page fetching, rendered JavaScript reviews and retailer-specific source verification remain open.
+The initial API test uses a synthetic HTML page with two variants. This captured-page path supports static JSON-LD. The HiFiBerry integration below uses its public JSON endpoints.
+
+## Fetch live HiFiBerry reviews
+
+The first live adapter reads the manufacturer's public WooCommerce Store API. It uses the store SKU as the candidate model code for simple products. The backend requires curl on PATH. Requests use the fixed HiFiBerry HTTPS host, read at most five reviews, and check each review against its individual WordPress comment record. Each read has an eight-second timeout and a one-megabyte limit.
+
+Confirm a brief, create or select an exact-SKU candidate and call `POST /api/research/{id}/candidates/{candidate_id}/review-sources/hifiberry?product_id=11146` in its owner's workspace. For this product use `dacplus-phone`. Read the resulting passages and their live provenance through the existing passages endpoint. Refresh repeats the source observation. Review synthesis uses the most recent observation per individual citation URL. A mismatch or empty verified result returns 422, an unavailable upstream returns 502, and a concurrent session edit returns 409. Only a complete collection is persisted.
+
+See the [live verification](../evaluations/2026-12-03-hifiberry-reviews.md).

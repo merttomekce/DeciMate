@@ -1,4 +1,6 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
+
+import { WorkspaceIcon } from "./WorkspaceIcon";
 
 import type { ModelSource } from "./agentModel";
 import { categories, type Brief, type Category, type ManualCandidate, type Research } from "./research";
@@ -24,39 +26,94 @@ export function toBrief(fields: BriefFields): Brief {
 }
 
 const examples = [
-  ["Television", "I want a TV, at least 50 inches, up to 30,000 TL for movies."],
-  ["Laptop", "I need a portable laptop with good battery life for up to 35,000 TL."],
+  {
+    icon: "television",
+    name: "Television",
+    request: "I want a TV, at least 50 inches, up to 30,000 TL for movies.",
+    budget: "Up to 30,000 TL",
+    requirement: ["Minimum size", "50 inches"],
+    priority: "Movies",
+  },
+  {
+    icon: "laptop",
+    name: "Laptop",
+    request: "I need a portable laptop with good battery life for up to 35,000 TL.",
+    budget: "Up to 35,000 TL",
+    requirement: ["Preference", "Good battery life"],
+    priority: "Portability",
+  },
 ] as const;
 
 export function NewResearchForm({ busy, modelConnected, onDraft }: {
   busy: boolean; modelConnected: boolean; onDraft: (request: string) => void;
 }) {
   const [request, setRequest] = useState("");
+  const [activeExample, setActiveExample] = useState<(typeof examples)[number] | null>(null);
+  const requestField = useRef<HTMLTextAreaElement>(null);
+  const sampleLayout = useRef<HTMLDivElement>(null);
+  const preview = activeExample ?? examples[0];
+
+  useLayoutEffect(() => {
+    if (!activeExample) return;
+    for (const animation of sampleLayout.current?.getAnimations({ subtree: true }) ?? []) {
+      animation.currentTime = 0;
+      animation.play();
+    }
+  }, [activeExample]);
+
   return (
-    <div className="new-research">
-      <form className="panel request" onSubmit={(event) => {
-        event.preventDefault();
-        if (request.trim()) onDraft(request);
-      }}>
-        <label htmlFor="new-request">What are you looking to buy?</label>
-        <p className="muted">Include your budget and anything the product must have.</p>
-        <textarea id="new-request" value={request} onChange={(event) => setRequest(event.target.value)} maxLength={2000}
-          placeholder="I need a laptop for university with a budget of 30,000 TL." rows={5} required disabled={busy} />
-        <div className="actions">
-          <button className="primary" disabled={busy || !request.trim()}>
-            {modelConnected ? "Draft brief with model" : "Draft demo brief"}
-          </button>
+    <section className="new-research" aria-labelledby="welcome-title">
+      <div className="welcome-entry">
+        <header className="welcome">
+          <h1 id="welcome-title">Find what fits.</h1>
+          <p>Tell us what you’re looking for. Start with your budget and what matters most.</p>
+        </header>
+        <form className="request" onSubmit={(event) => {
+          event.preventDefault();
+          if (request.trim()) onDraft(request);
+        }}>
+          <label className="composer-label" htmlFor="new-request">What are you looking to buy?</label>
+          <textarea id="new-request" ref={requestField} value={request} onChange={(event) => setRequest(event.target.value)}
+            maxLength={2000} placeholder="I need a laptop for university with a budget of 30,000 TL."
+            rows={3} required disabled={busy} />
+          <div className="composer-footer">
+            <button className="primary" disabled={busy || !request.trim()}>
+              {modelConnected ? "Draft brief with model" : "Draft demo brief"} <WorkspaceIcon name="arrowUp" />
+            </button>
+          </div>
+        </form>
+        <section className="examples" aria-labelledby="examples-heading">
+          <h2 id="examples-heading">Try an example</h2>
+          <div className="example-list">
+            {examples.map((example) => (
+              <button key={example.icon} type="button" className="example" disabled={busy}
+                aria-pressed={request === example.request} aria-controls="example-brief"
+                onClick={() => {
+                  setRequest(example.request);
+                  setActiveExample(example);
+                  requestField.current?.focus({ preventScroll: true });
+                }}>
+                <WorkspaceIcon name={example.icon} />{example.name}
+              </button>
+            ))}
+          </div>
+        </section>
+      </div>
+      <section className="brief-sample" id="example-brief" aria-labelledby="example-brief-title">
+        <h2 id="example-brief-title">Example brief</h2>
+        <div className="sample-layout" ref={sampleLayout} data-animate={!!activeExample}>
+          <div className="sample-product">
+            <span className="sample-icon"><WorkspaceIcon name={preview.icon} /></span>
+            <strong>{preview.name}</strong>
+          </div>
+          <dl className="sample-branches">
+            <div><dt>Budget</dt><dd>{preview.budget}</dd></div>
+            <div><dt>{preview.requirement[0]}</dt><dd>{preview.requirement[1]}</dd></div>
+            <div><dt>Priority</dt><dd>{preview.priority}</dd></div>
+          </dl>
         </div>
-      </form>
-      <section className="examples" aria-label="Example requests">
-        <h3>Try an example</h3>
-        {examples.map(([label, example]) => (
-          <button key={label} type="button" className="example" disabled={busy} onClick={() => setRequest(example)}>
-            <strong>{label}</strong><span>{example}</span>
-          </button>
-        ))}
       </section>
-    </div>
+    </section>
   );
 }
 
@@ -73,7 +130,7 @@ export function BuyingBriefForm({ research, fields, busy, allowDemo, onChange, o
 }) {
   const edited = JSON.stringify(toBrief(fields)) !== JSON.stringify(research.brief);
   return (
-    <section className="panel">
+    <section className="panel brief-panel">
       <div className="section-head">
         <h2>Buying brief</h2>
         <span className="status-label">{research.confirmed && !edited ? "Confirmed" : "Draft"}</span>
@@ -87,7 +144,7 @@ export function BuyingBriefForm({ research, fields, busy, allowDemo, onChange, o
               {categories.map(([key, label]) => <option value={key} key={key}>{label}</option>)}
             </select>
           </label>
-          <h3>Hard constraints</h3>
+          <h3>Must-haves</h3>
           <div className="fields">
             <label>Maximum budget (TL)
               <input type="number" min={1} max={100000000} value={fields.budget} onChange={(event) =>
@@ -103,13 +160,13 @@ export function BuyingBriefForm({ research, fields, busy, allowDemo, onChange, o
               onChange({ ...fields, preferences: event.target.value })} />
           </label>
           <div className="actions">
-            <button className="primary" disabled={research.confirmed && !edited}>
-              {research.confirmed ? "Save brief changes" : "Confirm brief"}
-            </button>
-            {allowDemo && research.confirmed && !research.researched && (
-              <button type="button" disabled={edited} onClick={onRun}>Run demo research</button>
+            {(!research.confirmed || edited) && (
+              <button className="primary">{research.confirmed ? "Save brief changes" : "Confirm brief"}</button>
             )}
-            {research.confirmed && <button type="button" disabled={edited} onClick={onCandidates}>Go to candidates</button>}
+            {allowDemo && research.confirmed && !research.researched && (
+              <button className={edited ? undefined : "primary"} type="button" disabled={edited} onClick={onRun}>Run demo research</button>
+            )}
+            {research.confirmed && <button type="button" disabled={edited} onClick={onCandidates}>View products</button>}
           </div>
         </fieldset>
       </form>

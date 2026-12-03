@@ -18,8 +18,8 @@ This document records shared design guidance for the landing page and the applic
 
 ## Workspace theme
 
-- Use a warm sage background and white working surfaces. The forest-green sidebar groups saved sessions. The same green family marks current stages and primary actions.
-- Use system sans typography with a prominent task title, concise section labels, and visible native focus. Move the sidebar above the main stage on phones.
-- The decision map keeps a conventional layout and status text. Each stage uses source links or explicit fixture labels to explain where evidence came from.
+- Use warm off-white working surfaces, a graphite-green research library, and mint emphasis for selected controls and primary actions. The desktop rail uses the DeciMate branching mark and compact research actions. The labeled History action and brand mark toggle the rail between icon and expanded views. The expanded view shows DeciMate and recent research. History fades in after the rail starts widening. The rail and phone history disclosure snap to the requested state with reduced motion. Account access sits at the lower left. The phone header retains the “Decision studio” descriptor. The opening pairs the buying brief composer with a labeled example brief. Selecting a TV or laptop example fills the composer and traces how its budget and priorities become brief fields. The example is stationary when reduced motion is requested. Use translucent surfaces on the composer, stage controls, and compact phone header. Keep reading surfaces opaque and respect reduced transparency.
+- Use the platform system sans with Helvetica Neue and system fallbacks. Group research stages in a segmented toolbar, with visible keyboard focus and a compact light header, a saved-research disclosure, and a sticky icon-and-text stage bar on phones.
+- Render the actual decision graph on a light mint canvas. Emphasize the selected product’s connection and keep status text alongside color, show evidence next to the product list and map on wider displays, and bring the selected product into view when tapped on phones. Use 44 CSS pixel touch targets for key controls and 16 CSS pixel input text on phones.
 
 See the [acceptance scenarios](knowledge/acceptance.md) for the checks on brief confirmation, evidence, decision history, and loading saved research.

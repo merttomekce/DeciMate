@@ -939,3 +939,42 @@ button.text-button:hover { text-decoration: underline; }
 .shopping-product .actions { margin-top: 0.6rem; }
 .shopping-compare > .panel { border: 0; padding-inline: 0; }
 .shopping-excluded .shopping-products { margin-top: 0.5rem; }
+
+.admin-workspace {
+  width: min(calc(100% - 2rem), 72rem);
+  margin: clamp(1.25rem, 5vw, 4rem) auto;
+  min-width: 0;
+}
+.admin-restricted { max-width: 36rem; }
+.admin-header { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 0.5rem 1.25rem; margin-bottom: 1rem; }
+.admin-header a, .account-menu a, .admin-restricted a { display: inline-flex; align-items: center; min-height: var(--touch-target); }
+.admin-header h1 { font-size: clamp(1.8rem, 5vw, 2.55rem); margin: 0.25rem 0; }
+.admin-header > span { overflow-wrap: anywhere; }
+.admin-overview { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); gap: 1rem; align-items: start; }
+.admin-section { min-width: 0; }
+.admin-section > h2 { margin-bottom: 0.3rem; }
+.admin-list { list-style: none; margin: 0.75rem 0; padding: 0; }
+.admin-list li {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.7rem 0;
+  border-top: 1px solid var(--line);
+}
+.admin-list li > div { min-width: 0; overflow-wrap: anywhere; }
+.admin-list li button, .admin-list .state { flex: none; }
+.admin-list li p { font-size: 0.875rem; margin: 0.15rem 0 0; }
+.admin-feedback { margin: 0; color: var(--brand); }
+.admin-feedback:empty { margin: 0; }
+.admin-audit { margin-top: 1rem; }
+.admin-audit .map { height: clamp(18rem, 42vw, 29rem); margin: 0.75rem 0 1rem; }
+.admin-follow-ups { margin: 0.5rem 0 1rem; padding-inline-start: 1.5rem; }
+.admin-picker { display: grid; gap: 0.35rem; width: min(100%, 18rem); margin-bottom: 0.75rem; }
+.admin-picker select { min-height: var(--touch-target); }
+.admin-checks .state { width: fit-content; }
+
+@media (max-width: 740px) {
+  .admin-overview { grid-template-columns: minmax(0, 1fr); }
+}

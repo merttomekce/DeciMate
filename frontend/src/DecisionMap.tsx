@@ -2,14 +2,18 @@ import { Background, Controls, Position, ReactFlow, type Edge, type Node } from 
 import "@xyflow/react/dist/style.css";
 import { useEffect, useState } from "react";
 
-import type { Research } from "./research";
+import type { Brief, Candidate } from "./research";
 
 const compactMap = "(max-width: 740px)";
 
 export function DecisionMap({
   research, selected, onSelect,
 }: {
-  research: Research;
+  research: {
+    confirmed: boolean;
+    brief: Pick<Brief, "budget_try" | "min_screen_inches">;
+    candidates: Pick<Candidate, "id" | "name" | "status" | "failed_constraints">[];
+  };
   selected: string | null;
   onSelect: (id: string) => void;
 }) {
@@ -25,7 +29,7 @@ export function DecisionMap({
   const columnGap = compact ? 184 : 235;
   const nodes: Node[] = [{
     id: "brief",
-    data: { label: "Confirmed brief" },
+    data: { label: research.confirmed ? "Confirmed brief" : "Draft brief" },
     position: { x: (columns - 1) * columnGap / 2, y: 0 },
     type: "input",
   }];

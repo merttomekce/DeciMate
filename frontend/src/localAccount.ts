@@ -1,6 +1,6 @@
 export type AccountStatus = {
   available: boolean;
-  account: { id: string; username: string } | null;
+  account: { id: string; username: string; admin: boolean } | null;
 };
 
 async function request(path: string, options?: RequestInit): Promise<AccountStatus> {

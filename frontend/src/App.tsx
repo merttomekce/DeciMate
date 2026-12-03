@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 
 import { AccountPage, accountHref, WorkspaceAccount } from "./AccountPage";
 import { ModelConnectionPanel } from "./ModelConnectionPanel";
@@ -15,6 +15,7 @@ import "./styles.css";
 
 const loadingSaved = "Loading saved research…";
 const phoneLayout = "(max-width: 740px)";
+const AdminWorkspace = lazy(() => import("./AdminWorkspace"));
 
 const categoryIcons = {
   television: "television",
@@ -66,7 +67,7 @@ export function App() {
   }, [retry]);
 
   useEffect(() => {
-    if (!account) return;
+    if (!account || path === "/admin") return;
     const next = needsSignIn ? authPath : account.account || !account.available ? "/" : "/guest";
     if (path !== next) window.history.replaceState(null, "", accountHref(next));
   }, [account, authPath, needsSignIn, path]);
@@ -78,6 +79,23 @@ export function App() {
         <p role="alert" className="error">{error}</p>
         <button onClick={() => { setError(""); setRetry((count) => count + 1); }}>Try again</button>
       </> : <p role="status">Loading workspace…</p>}
+    </main>
+  );
+
+  if (path === "/admin") return account.account?.admin ? (
+    <Suspense fallback={<main className="admin-workspace"><p role="status">Loading admin workspace…</p></main>}>
+      <AdminWorkspace username={account.account.username} />
+    </Suspense>
+  ) : (
+    <main className="admin-workspace admin-restricted">
+      <section className="panel">
+        <h1>Admin access required</h1>
+        <p>Sign in with an administrator account to open this workspace.</p>
+        <div className="actions">
+          <a href={account.account ? "/" : "/guest"}>Back to DeciMate</a>
+          {!account.account && <a href="/login">Sign in</a>}
+        </div>
+      </section>
     </main>
   );
 

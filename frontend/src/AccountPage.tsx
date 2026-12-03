@@ -118,6 +118,7 @@ export function WorkspaceAccount({ status, disabled, onSignOut }: {
       </summary>
       <div className="account-menu">
         <strong>{status.account.username}</strong>
+        {status.account.admin && <a href="/admin">Admin workspace</a>}
         <button type="button" disabled={busy || disabled} onClick={() => void logout()}>
           {busy ? "Signing out…" : "Sign out"}
         </button>

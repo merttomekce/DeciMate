@@ -2,6 +2,8 @@
 
 ## 2026-12-03
 
+- **Update**. Added the local administrator workspace for decision checks, research audits and account access.
+
 - **Update**. Added persistent needs replies, a single shopping conversation, and automatic product discovery after brief confirmation.
 
 - **Update**. Moved workspace account access to the lower-left and condensed the desktop research navigation into an icon rail with a labeled History action and an expanded view for the saved library.

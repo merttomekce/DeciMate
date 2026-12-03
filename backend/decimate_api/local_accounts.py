@@ -31,6 +31,12 @@ class Credentials(BaseModel):
 class LocalAccount(BaseModel):
     id: str
     username: str
+    admin: bool = False
+
+
+class ManagedAccount(LocalAccount):
+    enabled: bool
+    active_sessions: int
 
 
 class AccountStatus(BaseModel):
@@ -93,6 +99,12 @@ class LocalAccounts:
                     id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id), expires_at INTEGER NOT NULL
                 );
             """)
+            db.execute("BEGIN IMMEDIATE")
+            columns = {column[1] for column in db.execute("PRAGMA table_info(accounts)")}
+            if "admin" not in columns:
+                db.execute("ALTER TABLE accounts ADD COLUMN admin INTEGER NOT NULL DEFAULT 0")
+            if "enabled" not in columns:
+                db.execute("ALTER TABLE accounts ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1")
 
     def register(self, credentials: Credentials) -> LocalAccount:
         account = LocalAccount(id=token_hex(16), username=credentials.username)
@@ -100,7 +112,7 @@ class LocalAccounts:
         digest = password_digest(credentials.password, salt)
         try:
             with self.database() as db:
-                db.execute("INSERT INTO accounts VALUES (?, ?, ?, ?)", (account.id, account.username, salt, digest))
+                db.execute("INSERT INTO accounts (id, username, salt, password_hash) VALUES (?, ?, ?, ?)", (account.id, account.username, salt, digest))
         except sqlite3.IntegrityError:
             raise HTTPException(409, "That username is already taken.") from None
         return account
@@ -108,18 +120,21 @@ class LocalAccounts:
     def login(self, credentials: Credentials) -> LocalAccount:
         with self.database() as db:
             row = db.execute(
-                "SELECT id, salt, password_hash FROM accounts WHERE username = ?", (credentials.username,),
+                "SELECT id, salt, password_hash, admin, enabled FROM accounts WHERE username = ?", (credentials.username,),
             ).fetchone()
-        account_id, salt, expected = row or ("", bytes(16), bytes(32))
+        account_id, salt, expected, admin, enabled = row or ("", bytes(16), bytes(32), False, False)
         valid_password = compare_digest(password_digest(credentials.password, salt), expected)
-        if not account_id or not valid_password:
+        if not account_id or not valid_password or not enabled:
             raise HTTPException(401, "Username or password is incorrect.")
-        return LocalAccount(id=account_id, username=credentials.username)
+        return LocalAccount(id=account_id, username=credentials.username, admin=bool(admin))
 
     def issue(self, account: LocalAccount, previous: AccountSession | None) -> str:
         token = token_urlsafe(32)
         current_time = int(time())
         with self.database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM accounts WHERE id = ? AND enabled = 1", (account.id,)).fetchone():
+                raise HTTPException(401, "This account is unavailable.")
             db.execute("DELETE FROM account_sessions WHERE expires_at <= ?", (current_time,))
             if previous:
                 db.execute("DELETE FROM account_sessions WHERE id = ?", (previous.id,))
@@ -133,10 +148,10 @@ class LocalAccounts:
         identifier = session_id(token)
         with self.database() as db:
             row = db.execute(
-                "SELECT accounts.id, username FROM account_sessions JOIN accounts ON accounts.id = account_id "
-                "WHERE account_sessions.id = ? AND expires_at > ?", (identifier, int(time())),
+                "SELECT accounts.id, username, admin FROM account_sessions JOIN accounts ON accounts.id = account_id "
+                "WHERE account_sessions.id = ? AND expires_at > ? AND enabled = 1", (identifier, int(time())),
             ).fetchone()
-        return AccountSession(identifier, LocalAccount(id=row[0], username=row[1])) if row else None
+        return AccountSession(identifier, LocalAccount(id=row[0], username=row[1], admin=bool(row[2]))) if row else None
 
     def owner(self, request: Request) -> str:
         session = self.current(request)
@@ -147,6 +162,39 @@ class LocalAccounts:
     def revoke(self, session: AccountSession) -> None:
         with self.database() as db:
             db.execute("DELETE FROM account_sessions WHERE id = ?", (session.id,))
+
+
+    def set_admin(self, username: str, *, admin: bool) -> bool:
+        with self.database() as db:
+            result = db.execute("UPDATE accounts SET admin = ? WHERE username = ? AND enabled = 1", (admin, username))
+            return result.rowcount == 1
+
+    def list_managed(self, offset: int) -> list[ManagedAccount]:
+        with self.database() as db:
+            rows = db.execute(
+                "SELECT a.id, a.username, a.admin, a.enabled, COUNT(s.id) "
+                "FROM accounts a LEFT JOIN account_sessions s ON s.account_id = a.id AND s.expires_at > ? "
+                "GROUP BY a.id ORDER BY a.username LIMIT 51 OFFSET ?", (int(time()), offset),
+            ).fetchall()
+        return [
+            ManagedAccount(id=account_id, username=username, admin=bool(admin), enabled=bool(enabled), active_sessions=count)
+            for account_id, username, admin, enabled, count in rows
+        ]
+
+    def set_enabled(self, account_id: str, enabled: bool) -> list[str]:
+        with self.database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT admin FROM accounts WHERE id = ?", (account_id,)).fetchone()
+            if row is None:
+                raise HTTPException(404, "Account not found.")
+            if row[0]:
+                raise HTTPException(409, "Manage administrator access from the server.")
+            db.execute("UPDATE accounts SET enabled = ? WHERE id = ?", (enabled, account_id))
+            if enabled:
+                return []
+            sessions = db.execute("SELECT id FROM account_sessions WHERE account_id = ?", (account_id,)).fetchall()
+            db.execute("DELETE FROM account_sessions WHERE account_id = ?", (account_id,))
+            return [row[0] for row in sessions]
 
 
 def local_account_router(accounts: LocalAccounts, reset_models: Callable[[str], None]) -> APIRouter:

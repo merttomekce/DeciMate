@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from datetime import datetime
 from pathlib import Path
 
@@ -60,6 +62,19 @@ class ResearchStore:
                 ResearchSummary(id=data["id"], request=data["request"], category=data["brief"]["category"])
                 for data in snapshots
             ]
+
+    def recent_for_audit(self, offset: int) -> list[tuple[Research, datetime]]:
+        with Session(self.engine) as session:
+            rows = session.execute(
+                select(ResearchRow.snapshot, ResearchRow.updated_at).order_by(ResearchRow.updated_at.desc(), ResearchRow.id)
+                .limit(31).offset(offset),
+            ).all()
+            return [(Research.model_validate(snapshot), updated_at) for snapshot, updated_at in rows]
+
+    def get_for_audit(self, research_id: str) -> Research | None:
+        with Session(self.engine) as session:
+            snapshot = session.scalar(select(ResearchRow.snapshot).where(ResearchRow.id == research_id))
+            return Research.model_validate(snapshot) if snapshot else None
 
     def save(self, research: Research, revision: int, owner: str = "") -> bool:
         with Session(self.engine) as session:

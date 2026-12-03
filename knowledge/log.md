@@ -1,5 +1,16 @@
 # Update log
 
+## 2026-12-03
+
+- **Verification**. Ran brief drafting, candidate extraction, compatibility checks and the decision explanation against local oMLX with two synthetic excerpts. [Model sessions](concepts/model-sessions.md)
+
+## 2026-12-01
+
+- **Update**. Added the [agent workflow and team handoffs](playbooks/mert-agent-workflow.md). The compatibility evaluator also serves the existing Python decision rules.
+- **Update**. Connected the agent report to Decision and added optional cloud BYOK and local model sessions. Verified the local OpenAI-compatible HTTP path and the cloud adapter contract.
+- **Fix**. Preserved the original Host through Vite so browser-origin model requests pass the same-origin check.
+- **Update**. Connected model research to brief drafting, source extraction and the decision explanation. Added local presets for endpoint and model settings while keeping API keys in session memory.
+
 ## 2026-11-28
 
 - **Update**. Established the [v0.1 prototype plan](playbooks/prototype-v0-1.md) and verified the local demo from brief confirmation through saved decision history.

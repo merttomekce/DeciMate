@@ -13,6 +13,7 @@ status: stable
 - The local v0.1 workspace connects a confirmed brief, a synthetic TV or laptop catalog, the decision map, and SQLite history. The TV flow passed a browser walkthrough through selective reopening, undo, final choice, and reload.
 - The original workspace is preserved in `prototypes/barebones/`, with its own frontend and API ports and SQLite file.
 - The main workspace organizes saved research, brief, candidates, comparison, final choice, and history. It accepts manual source links and stores their observations and user verification in SQLite.
+- The main workspace uses the connected model to draft briefs, extract candidates from supplied product excerpts, and explain the LangGraph report. New research uses the demo workflow when there is no model connection. Local SQLite saves reusable connection settings and provider keys expire with the [model session](concepts/model-sessions.md). The [handoff checklist](playbooks/mert-agent-workflow.md) defines specialist adapter inputs and report outputs.
 
 ## Proposed direction
 

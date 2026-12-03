@@ -38,6 +38,16 @@ The **Candidates** view also accepts a product name, source URL, and optional pr
 
 Research is saved locally in `backend/data/decimate.sqlite3`. Set `DECIMATE_DB_PATH` when starting the API to use a different SQLite file. The demo and manual research flow run without provider credentials.
 
+### Run the agents with a model
+
+Open **Model connection** and select **Cloud** to connect OpenAI, Anthropic, Gemini, or OpenRouter with a provider key. For **Local**, enter the model ID and a backend-reachable OpenAI-compatible endpoint, such as `http://127.0.0.1:11434/v1` for a locally running Ollama server. Use **Connect and test** to verify the configuration. [Model session details](knowledge/concepts/model-sessions.md)
+
+After connecting, select **New research** and draft a brief with the model. Confirm the brief, then paste product links and relevant excerpts into **Research with model**. DeciMate asks the model to extract candidates and uses the supplied excerpts to check quotes, price and screen size. Only mark a source checked after reviewing it.
+
+In **Decision**, select **Analyze with model**. DeciMate checks the candidates using Python and LangGraph, then asks the model to explain the results. Review the evidence and make the final choice yourself. A saved model research session requires a model connection to run more research or analysis.
+
+Select **Save settings** in **Model connection** to keep the endpoint, model ID and provider in local SQLite. The latest saved settings load on restart. Enter the API key again after disconnect, expiration or an API restart. When no model is connected, **New research** opens the demo workflow.
+
 ## Verify changes
 
 Run these checks from the repository root.

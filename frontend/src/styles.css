@@ -139,6 +139,13 @@ fieldset > .actions, .eliminate { margin-top: 1rem; }
 .progress, .job-progress ul { padding-left: 1.2rem; color: var(--muted); }
 .job-progress { margin-top: 1rem; }
 summary { cursor: pointer; font-weight: 650; }
+.model-connection, .agent-panel { margin: 1rem 0; }
+.model-connection > p, .agent-panel .actions, .model-explanation { margin-top: 0.7rem; }
+.model-source, .model-source > label { margin-top: 0.7rem; }
+.model-explanation p { margin: 0.3rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-evidence-links { display: flex; flex-wrap: wrap; gap: 0.6rem; }
+.agent-tradeoffs, .agent-checks, .agent-checks ul { padding-left: 1.15rem; }
+.agent-tradeoffs li, .agent-checks > li { margin: 0.4rem 0; }
 .add-candidate > p, .add-candidate fieldset > :not(:first-child) { margin-top: 0.7rem; }
 .check { display: flex; align-items: center; gap: 0.5rem; }
 .check input { width: 1.05rem; height: 1.05rem; margin: 0; accent-color: var(--brand); }

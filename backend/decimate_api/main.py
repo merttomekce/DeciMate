@@ -5,6 +5,8 @@ from pathlib import Path
 
 from fastapi import FastAPI
 
+from .model_connection.routes import agent_model_router
+
 from .research_adapters import BriefInterpreter, DemoBriefInterpreter, FixtureCatalog, ResearchCatalog
 from .research_routes import research_router
 from .research_store import ResearchStore
@@ -29,6 +31,7 @@ def create_app(
 
     api = FastAPI(title="DeciMate API", version="0.1.0", lifespan=lifespan)
     api.include_router(research_router(store, interpreter or DemoBriefInterpreter(), catalog or FixtureCatalog()))
+    api.include_router(agent_model_router(store))
 
     @api.get("/api/health")
     async def health() -> dict[str, str]:

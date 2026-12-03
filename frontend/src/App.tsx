@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 
+import { AgentAnalysisPanel } from "./AgentAnalysisPanel";
 import { CandidateDetails } from "./CandidateDetails";
 import { DecisionMap } from "./DecisionMap";
-import { BuyingBriefForm, fieldsFor, ManualCandidateForm, NewResearchForm, type BriefFields } from "./ResearchForms";
+import { ModelConnectionPanel } from "./ModelConnectionPanel";
+import { draftWithModel, runWithModel, type ModelStatus } from "./agentModel";
+import {
+  BuyingBriefForm, fieldsFor, ManualCandidateForm, ModelSourcesForm, NewResearchForm, toBrief, type BriefFields,
+} from "./ResearchForms";
 import { CandidateComparison, DecisionSummary, ResearchHistory } from "./ResearchViews";
 import {
   addCandidate, categoryLabel, draftResearch, listResearch, openResearch, runResearch, saveBrief,
@@ -39,6 +44,7 @@ export function App() {
   const [busy, setBusy] = useState<string | null>("Loading saved research…");
   const [error, setError] = useState("");
   const [progress, setProgress] = useState<string[]>([]);
+  const [model, setModel] = useState<ModelStatus | null>(null);
 
   const present = useCallback((next: Research, options: UpdateOptions = {}) => {
     setResearch(next);
@@ -121,6 +127,9 @@ export function App() {
   }
 
   const candidate = research?.candidates.find((item) => item.id === candidateId);
+  const modelResearch = research?.mode === "model";
+  const connected = model?.connected === true;
+  const savedBrief = research?.confirmed && fields && JSON.stringify(toBrief(fields)) === JSON.stringify(research.brief);
 
   return (
     <div className="app-shell">
@@ -152,16 +161,21 @@ export function App() {
             <h1>{research ? categoryLabel(research.brief.category) + " research" : "Start product research"}</h1>
             <p>{research?.request ?? "Describe a purchase, build your brief, and compare the options."}</p>
           </div>
-          <span className="workspace-label">Local prototype</span>
+          <span className="workspace-label">
+            {research ? (modelResearch ? "Model research" : "Demo research") : connected ? "Model connected" : "Local prototype"}
+          </span>
         </header>
         <p className="live-status" role="status">{busy}</p>
         {error && <p role="alert" className="error">{error}</p>}
+        <ModelConnectionPanel status={model} onStatus={setModel} />
 
-        {!research && <NewResearchForm busy={!!busy} onDraft={(message) =>
-          void perform("Drafting brief…", () => draftResearch(message), { opening: true, destination: "brief" })} />}
+        {!research && <NewResearchForm busy={!!busy || model === null} modelConnected={connected} onDraft={(message) =>
+          void perform("Drafting brief…", () => connected ? draftWithModel(message) : draftResearch(message),
+            { opening: true, destination: "brief" })} />}
 
         {research && fields && (
           <>
+            {!modelResearch && connected && <p className="notice">This session uses demo data. Start new research to use the connected model.</p>}
             <nav className="stage-nav" aria-label="Research stages">
               {views.map(([key, label]) => (
                 <button key={key} aria-current={view === key ? "page" : undefined}
@@ -171,8 +185,9 @@ export function App() {
               ))}
             </nav>
 
-            {view === "brief" && (
-              <BuyingBriefForm research={research} fields={fields} busy={!!busy} onChange={setFields}
+            {view === "brief" && <>
+              <BuyingBriefForm research={research} fields={fields} busy={!!busy}
+                allowDemo={!modelResearch && model?.connected === false} onChange={setFields}
                 onSave={(brief) => void perform("Saving brief…", () => saveBrief(research.id, brief), { syncBrief: true })}
                 onRun={() => {
                   setProgress([]);
@@ -183,7 +198,12 @@ export function App() {
                 onCandidates={() => navigate("candidates")}
                 progress={progress}
               />
-            )}
+              {modelResearch && research.confirmed && <ModelSourcesForm key={research.id}
+                busy={!!busy} connected={connected} briefSaved={!!savedBrief} onRun={async (sources) =>
+                  (await perform("Researching sources with model…", () => runWithModel(research.id, sources),
+                    { destination: "candidates" })) !== null}
+              />}
+            </>}
 
             {view === "candidates" && (
               <div className="candidate-workspace">
@@ -201,7 +221,9 @@ export function App() {
                         </li>)}
                       </ul>
                     </>
-                  ) : <p className="empty">Add a candidate from a source you checked, or run the TV or laptop demo from the brief.</p>}
+                  ) : <p className="empty">{modelResearch
+                    ? "Add product sources from the brief to find candidates with the model."
+                    : "Add a candidate from a source you checked, or run the TV or laptop demo from the brief."}</p>}
                   {!!progress.length && <details className="job-progress">
                     <summary>Research progress</summary><ul>{progress.map((message) => <li key={message}>{message}</li>)}</ul>
                   </details>}
@@ -215,11 +237,11 @@ export function App() {
                     onSelect={() => void perform("Saving final choice…", () =>
                       saveSelection(research.id, research.selection === candidate.id ? null : candidate.id))}
                   />}
-                  <ManualCandidateForm key={research.id} busy={!!busy} onAdd={async (input) => {
+                  {!modelResearch && <ManualCandidateForm key={research.id} busy={!!busy} onAdd={async (input) => {
                     const next = await perform("Saving candidate…", () => addCandidate(research.id, input));
                     if (next) setCandidateId(next.candidates.at(-1)?.id ?? null);
                     return next !== null;
-                  }} />
+                  }} />}
                 </div>
               </div>
             )}
@@ -228,10 +250,15 @@ export function App() {
               candidates={research.candidates} selectedIds={compareIds} onOpen={openCandidate}
               onToggle={(id) => setCompareIds((ids) => ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id])}
             />}
-            {view === "decision" && <DecisionSummary
-              research={research} busy={!!busy} onOpen={openCandidate}
-              onChoose={(id) => void perform("Saving final choice…", () => saveSelection(research.id, id))}
-            />}
+            {view === "decision" && <>
+              <AgentAnalysisPanel
+                key={[research.id, research.history.at(-1)?.id].join(":")}
+                research={research} connected={connected}
+              />
+              <DecisionSummary research={research} busy={!!busy} onOpen={openCandidate}
+                onChoose={(id) => void perform("Saving final choice…", () => saveSelection(research.id, id))}
+              />
+            </>}
             {view === "history" && <ResearchHistory key={research.id} research={research} />}
           </>
         )}

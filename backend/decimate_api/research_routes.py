@@ -67,6 +67,8 @@ def research_router(
     @router.post("/{research_id}/run")
     def run(research_id: str) -> StreamingResponse:
         state, revision = load(research_id)
+        if state.mode != "demo":
+            raise HTTPException(409, "Use model research for this session.")
         if not state.confirmed:
             raise HTTPException(409, "Confirm the brief before starting research.")
         if state.researched:

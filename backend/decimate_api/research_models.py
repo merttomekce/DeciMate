@@ -42,6 +42,7 @@ class Evidence(BaseModel):
     verification: Literal["verified", "unverified", "unknown", "conflicting"]
     source_label: str
     source_url: str | None = None
+    quote: str | None = None
     checked_at: datetime
     mode: Literal["fixture", "manual", "live"]
 
@@ -74,6 +75,7 @@ class DecisionEvent(BaseModel):
 class Research(BaseModel):
     id: str = Field(default_factory=new_id)
     request: str
+    mode: Literal["demo", "model"] = "demo"
     brief: Brief
     follow_up: str | None = None
     confirmed: bool = False

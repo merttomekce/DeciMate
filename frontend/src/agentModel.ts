@@ -1,0 +1,85 @@
+import type { Research } from "./research";
+
+export const cloudProviders = [
+  ["openai", "OpenAI"],
+  ["anthropic", "Anthropic"],
+  ["gemini", "Gemini"],
+  ["openrouter", "OpenRouter"],
+] as const;
+
+type Provider = (typeof cloudProviders)[number][0];
+
+export type ModelStatus = {
+  connected: boolean;
+  mode?: "cloud" | "local" | null;
+  provider?: Provider | null;
+  model?: string | null;
+  expires_at?: string | null;
+};
+
+export type ModelInput =
+  | { mode: "cloud"; provider: Provider; model: string; api_key: string }
+  | { mode: "local"; base_url: string; model: string; api_key: string | null };
+
+export type ModelProfile =
+  | { mode: "cloud"; provider: Provider; model: string; base_url?: null }
+  | { mode: "local"; base_url: string; model: string; provider?: null };
+
+export type ModelSource = { url: string; text: string; checked: boolean };
+
+export interface AgentAnalysis {
+  status: "awaiting_confirmation" | "ready";
+  compatibility: {
+    candidate_id: string;
+    status: "eligible" | "incompatible" | "pending";
+    checks: {
+      constraint: "budget" | "screen";
+      outcome: "pass" | "fail" | "pending";
+      reason: string;
+      evidence_ids: string[];
+    }[];
+  }[];
+  advice: {
+    eligible_candidate_ids: string[];
+    pending_candidate_ids: string[];
+    incompatible_candidate_ids: string[];
+    next_step: "add_candidates" | "compare_candidates" | "verify_evidence" | "review_candidate" | "review_constraints" | "review_decisions";
+    tradeoffs: {
+      field: "price_try" | "screen_inches";
+      candidate_ids: [string, string];
+      description: string;
+      evidence_ids: string[];
+    }[];
+    user_confirmation_required: true;
+  } | null;
+}
+
+async function request<T>(path: string, options?: RequestInit): Promise<T> {
+  const response = await fetch("/api/agent-model" + path, { cache: "no-store", ...options });
+  const result = await response.json().catch(() => null);
+  if (!response.ok || !result) {
+    throw new Error(typeof result?.detail === "string" ? result.detail : "The agent API did not respond.");
+  }
+  return result as T;
+}
+
+export const getModelStatus = (signal?: AbortSignal) => request<ModelStatus>("/session", { signal });
+export const connectModel = (payload: ModelInput) => request<ModelStatus>("/session", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(payload),
+});
+export const disconnectModel = () => request<ModelStatus>("/session", { method: "DELETE" });
+export const listModelProfiles = (signal?: AbortSignal) => request<ModelProfile[]>("/profiles", { signal });
+export const saveModelProfile = (profile: ModelProfile) => request<ModelProfile[]>("/profiles", post(profile));
+export const draftWithModel = (message: string) => request<Research>("/research", post({ request: message }));
+export const runWithModel = (id: string, sources: ModelSource[]) =>
+  request<Research>("/research/" + encodeURIComponent(id) + "/run", post({ sources }));
+export const analyzeResearch = (id: string) =>
+  request<AgentAnalysis>("/research/" + encodeURIComponent(id) + "/analysis");
+export const explainResearch = (id: string) =>
+  request<{ text: string }>("/research/" + encodeURIComponent(id) + "/explanation", { method: "POST" });
+
+function post(payload: object): RequestInit {
+  return { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) };
+}

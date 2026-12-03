@@ -1,5 +1,6 @@
 import { useState } from "react";
 
+import type { ModelSource } from "./agentModel";
 import { categories, type Brief, type Category, type ManualCandidate, type Research } from "./research";
 
 export type BriefFields = { category: Category; budget: string; screen: string; preferences: string };
@@ -27,7 +28,9 @@ const examples = [
   ["Laptop", "I need a portable laptop with good battery life for up to 35,000 TL."],
 ] as const;
 
-export function NewResearchForm({ busy, onDraft }: { busy: boolean; onDraft: (request: string) => void }) {
+export function NewResearchForm({ busy, modelConnected, onDraft }: {
+  busy: boolean; modelConnected: boolean; onDraft: (request: string) => void;
+}) {
   const [request, setRequest] = useState("");
   return (
     <div className="new-research">
@@ -40,7 +43,9 @@ export function NewResearchForm({ busy, onDraft }: { busy: boolean; onDraft: (re
         <textarea id="new-request" value={request} onChange={(event) => setRequest(event.target.value)} maxLength={2000}
           placeholder="I need a laptop for university with a budget of 30,000 TL." rows={5} required disabled={busy} />
         <div className="actions">
-          <button className="primary" disabled={busy || !request.trim()}>Draft buying brief</button>
+          <button className="primary" disabled={busy || !request.trim()}>
+            {modelConnected ? "Draft brief with model" : "Draft demo brief"}
+          </button>
         </div>
       </form>
       <section className="examples" aria-label="Example requests">
@@ -55,10 +60,11 @@ export function NewResearchForm({ busy, onDraft }: { busy: boolean; onDraft: (re
   );
 }
 
-export function BuyingBriefForm({ research, fields, busy, onChange, onSave, onRun, onCandidates, progress }: {
+export function BuyingBriefForm({ research, fields, busy, allowDemo, onChange, onSave, onRun, onCandidates, progress }: {
   research: Research;
   fields: BriefFields;
   busy: boolean;
+  allowDemo: boolean;
   onChange: (fields: BriefFields) => void;
   onSave: (brief: Brief) => void;
   onRun: () => void;
@@ -100,7 +106,7 @@ export function BuyingBriefForm({ research, fields, busy, onChange, onSave, onRu
             <button className="primary" disabled={research.confirmed && !edited}>
               {research.confirmed ? "Save brief changes" : "Confirm brief"}
             </button>
-            {research.confirmed && !research.researched && (
+            {allowDemo && research.confirmed && !research.researched && (
               <button type="button" disabled={edited} onClick={onRun}>Run demo research</button>
             )}
             {research.confirmed && <button type="button" disabled={edited} onClick={onCandidates}>Go to candidates</button>}
@@ -110,6 +116,53 @@ export function BuyingBriefForm({ research, fields, busy, onChange, onSave, onRu
       {!!progress.length && <ul className="progress" aria-label="Research progress">
         {progress.map((message) => <li key={message}>{message}</li>)}
       </ul>}
+    </section>
+  );
+}
+
+const emptySource = (): ModelSource => ({ url: "", text: "", checked: false });
+
+export function ModelSourcesForm({ busy, connected, briefSaved, onRun }: {
+  busy: boolean;
+  connected: boolean;
+  briefSaved: boolean;
+  onRun: (sources: ModelSource[]) => Promise<boolean>;
+}) {
+  const [sources, setSources] = useState<ModelSource[]>([emptySource()]);
+
+  function change(index: number, patch: Partial<ModelSource>) {
+    setSources((previous) => previous.map((source, position) => position === index ? { ...source, ...patch } : source));
+  }
+
+  return (
+    <section className="panel agent-panel">
+      <h2>Research with model</h2>
+      <p className="muted">Add product links and paste the relevant text. The model extracts candidates and quotes the evidence it used.</p>
+      {!connected && <p className="notice">Connect a model to continue this research.</p>}
+      {!briefSaved && <p className="notice">Save your brief changes before researching sources.</p>}
+      <form onSubmit={async (event) => {
+        event.preventDefault();
+        if (await onRun(sources)) setSources([emptySource()]);
+      }}>
+        <fieldset disabled={busy || !connected || !briefSaved}>
+          {sources.map((source, index) => <div className="model-source" key={index}>
+            <div className="section-head">
+              <h3>Source {index + 1}</h3>
+              {sources.length > 1 && <button type="button" onClick={() =>
+                setSources((previous) => previous.filter((_, position) => position !== index))}>Remove</button>}
+            </div>
+            <label>Product URL<input type="url" value={source.url} onChange={(e) => change(index, { url: e.target.value })} required /></label>
+            <label>Relevant excerpt<textarea rows={4} maxLength={6000} value={source.text}
+              onChange={(e) => change(index, { text: e.target.value })} required /></label>
+            <label className="check"><input type="checkbox" checked={source.checked}
+              onChange={(e) => change(index, { checked: e.target.checked })} /> I checked the excerpt against the source</label>
+          </div>)}
+          <div className="actions">
+            <button type="button" disabled={sources.length === 6} onClick={() => setSources((previous) => [...previous, emptySource()])}>Add source</button>
+            <button className="primary">Run model research</button>
+          </div>
+        </fieldset>
+      </form>
     </section>
   );
 }

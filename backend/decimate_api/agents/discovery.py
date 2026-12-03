@@ -10,6 +10,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from ..db.models import Candidate
+from ..discovery.engine import run_source_discovery
+from ..discovery.registry import ensure_default_sources, has_enabled_sources
 from ..domain.enums import Operator, RequirementKind
 from ..llm.base import LLMError, LLMUnavailable
 from ..research.sources import classify_url
@@ -71,25 +73,40 @@ def count_candidates(tk: Toolkit) -> int:
 async def run_discovery(tk: Toolkit, user_urls: list[str]) -> dict[str, int]:
     with tk.ctx() as c:
         category = c.research(tk.research_id).category
-    tk.emitter.emit("progress", "Starting candidate discovery", AGENT)
+    tk.emitter.emit("progress", "Starting automated product discovery", AGENT)
     for url in user_urls:
         await tk.process_url(url, category, AGENT, provided_by_user=True, via="user_url", force=True)
     if user_urls and not (count_candidates(tk) < tk.settings.target_candidates_min):
         return dict(tk.stats)
-    queries = await plan_queries(tk)
-    tk.emitter.emit("progress", f"Planned {len(queries)} search queries", AGENT, queries=queries)
-    seen: set[str] = set()
-    for q in queries:
-        if count_candidates(tk) >= tk.settings.target_candidates_max:
-            break
-        results = await tk.search(q, AGENT)
-        urls = [r.url for r in sorted(results, key=lambda r: _rank(r.url)) if r.url not in seen][:5]
-        seen.update(urls)
-        await asyncio.gather(*(tk.process_url(u, category, AGENT) for u in urls))
-        if count_candidates(tk) >= tk.settings.target_candidates_min and tk.pages_used >= 8:
-            break
+
+    with tk.ctx() as c:
+        ensure_default_sources(c.db, c.now)
+        sources_available = has_enabled_sources(c.db)
+
+    if tk.settings.discovery_enabled and tk.http_client is not None and sources_available:
+        await run_source_discovery(tk, http_client=tk.http_client)
+
+    can_fallback_search = tk.search_provider is not None or tk.settings.search_provider != "none"
+    if count_candidates(tk) < tk.settings.target_candidates_min and can_fallback_search:
+        queries = await plan_queries(tk)
+        tk.emitter.emit("progress", f"Planned {len(queries)} search queries", AGENT, queries=queries)
+        seen: set[str] = set()
+        for q in queries:
+            if count_candidates(tk) >= tk.settings.target_candidates_max:
+                break
+            results = await tk.search(q, AGENT)
+            urls = [r.url for r in sorted(results, key=lambda r: _rank(r.url)) if r.url not in seen][:5]
+            seen.update(urls)
+            await asyncio.gather(*(tk.process_url(u, category, AGENT) for u in urls))
+            if count_candidates(tk) >= tk.settings.target_candidates_min and tk.pages_used >= 8:
+                break
+
     n = count_candidates(tk)
     tk.emitter.emit("progress", f"Discovery finished with {n} candidate(s)", AGENT, candidates=n)
     if n < tk.settings.target_candidates_min:
-        tk.warn(f"Only {n} candidate(s) were found (target {tk.settings.target_candidates_min}-{tk.settings.target_candidates_max}). Add product URLs or broaden the brief.", AGENT)
+        tk.warn(
+            f"Only {n} candidate(s) were found (target {tk.settings.target_candidates_min}-{tk.settings.target_candidates_max}). "
+            "Check website source availability or broaden your requirements.",
+            AGENT,
+        )
     return dict(tk.stats)

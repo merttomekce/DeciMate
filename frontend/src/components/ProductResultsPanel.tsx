@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, streamResearchRun } from "../api/client";
 import type {
   BlockerReport,
@@ -19,7 +19,49 @@ interface Props {
   suggestions: Suggestion[];
   blockers: BlockerReport;
   latestRun?: ResearchRun | null;
+  autoResearchNonce?: number;
   onUpdated: () => void;
+}
+
+const SPEC_LABELS: Record<string, string> = {
+  screen_size_in: "Screen",
+  refresh_rate_hz: "Refresh",
+  panel_type: "Panel",
+  resolution_class: "Resolution",
+  resolution: "Pixels",
+  hdmi_2_1: "HDMI 2.1",
+  vrr: "VRR",
+  dolby_vision: "Dolby Vision",
+  hdr_formats: "HDR",
+  os: "OS",
+  ram_gb: "RAM",
+  storage_gb: "Storage",
+  cpu: "CPU",
+  gpu: "GPU",
+  weight_kg: "Weight",
+  battery_hours: "Battery",
+  battery_mah: "Battery",
+  camera_mp: "Camera",
+  wireless: "Wireless",
+  noise_cancelling: "ANC",
+};
+
+function formatSpecChip(key: string, val: unknown): string {
+  const lbl = SPEC_LABELS[key] ?? key.replace(/_/g, " ");
+  if (typeof val === "boolean") return `${lbl}: ${val ? "Yes" : "No"}`;
+  if (key === "screen_size_in") return `${lbl}: ${val}"`;
+  if (key === "refresh_rate_hz") return `${lbl}: ${val} Hz`;
+  if (key === "ram_gb" || key === "storage_gb") return `${lbl}: ${val} GB`;
+  if (key === "weight_kg") return `${lbl}: ${val} kg`;
+  return `${lbl}: ${String(val)}`;
+}
+
+function formatPrice(value: number, currency: string): string {
+  try {
+    return `${value.toLocaleString("tr-TR", { maximumFractionDigits: 0 })} ${currency}`;
+  } catch {
+    return `${value} ${currency}`;
+  }
 }
 
 export function ProductResultsPanel({
@@ -30,6 +72,7 @@ export function ProductResultsPanel({
   suggestions,
   blockers,
   latestRun,
+  autoResearchNonce = 0,
   onUpdated,
 }: Props) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -40,6 +83,7 @@ export function ProductResultsPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const stopRef = useRef<(() => void) | null>(null);
+  const lastAutoNonceRef = useRef(0);
 
   useEffect(() => {
     return () => {
@@ -51,36 +95,46 @@ export function ProductResultsPanel({
   const selected = allCandidates.find((c) => c.id === selectedId) ?? null;
   const pendingSuggestions = suggestions.filter((s) => s.status === "proposed");
 
-  async function runTask(
-    task: "initial_research" | "add_urls" | "refresh_prices" | "investigate",
-    urls: string[] = [],
-    candidateIds: string[] = [],
-  ) {
-    setError(null);
-    setProgress([]);
-    setRunning(true);
-    try {
-      const run = await api.startResearch(sessionId, task, urls, candidateIds);
-      stopRef.current?.();
-      stopRef.current = streamResearchRun(
-        sessionId,
-        run.id,
-        (ev) => setProgress((prev) => [...prev, ev]),
-        () => {
-          setRunning(false);
-          onUpdated();
-        },
-        (msg) => {
-          setRunning(false);
-          setError(msg);
-          onUpdated();
-        },
-      );
-    } catch (err) {
-      setRunning(false);
-      setError(err instanceof ApiError ? err.message : "Could not start research.");
+  const runTask = useCallback(
+    async (
+      task: "initial_research" | "add_urls" | "refresh_prices" | "investigate",
+      urls: string[] = [],
+      candidateIds: string[] = [],
+    ) => {
+      setError(null);
+      setProgress([]);
+      setRunning(true);
+      try {
+        const run = await api.startResearch(sessionId, task, urls, candidateIds);
+        stopRef.current?.();
+        stopRef.current = streamResearchRun(
+          sessionId,
+          run.id,
+          (ev) => setProgress((prev) => [...prev, ev]),
+          () => {
+            setRunning(false);
+            onUpdated();
+          },
+          (msg) => {
+            setRunning(false);
+            setError(msg);
+            onUpdated();
+          },
+        );
+      } catch (err) {
+        setRunning(false);
+        setError(err instanceof ApiError ? err.message : "Could not start research.");
+      }
+    },
+    [onUpdated, sessionId],
+  );
+
+  useEffect(() => {
+    if (autoResearchNonce > 0 && autoResearchNonce !== lastAutoNonceRef.current && briefConfirmed && !running) {
+      lastAutoNonceRef.current = autoResearchNonce;
+      void runTask("initial_research");
     }
-  }
+  }, [autoResearchNonce, briefConfirmed, running, runTask]);
 
   async function decide(cid: string, action: "shortlist" | "unshortlist" | "eliminate" | "reopen") {
     let reason = "";
@@ -143,63 +197,116 @@ export function ProductResultsPanel({
     }
   }
 
-  const renderCard = (c: Candidate) => (
-    <article
-      key={c.id}
-      className={`candidate-card state-${c.state} ${selectedId === c.id ? "candidate-selected" : ""}`}
-    >
-      <div className="row space-between wrap gap-sm">
-        <div>
-          <button type="button" className="link-btn" onClick={() => setSelectedId(selectedId === c.id ? null : c.id)}>
-            <strong>{c.name}</strong>
-          </button>{" "}
-          <span className={`badge state-badge-${c.state}`}>
-            {c.state === "shortlisted" ? "SHORTLISTED" : c.state === "active" ? "VIABLE" : c.state.toUpperCase()}
+  const renderCard = (c: Candidate) => {
+    const specEntries = Object.entries(c.specs || {})
+      .filter(([k, s]) => k !== "price_try" && k !== "brand" && s.value !== null && s.value !== undefined)
+      .slice(0, 5);
+    const hardChecks = (c.checks || []).filter((ch) => ch.kind === "hard");
+    const hardPassed = hardChecks.filter((ch) => ch.verdict === "satisfied").length;
+    const prefPassed = (c.checks || []).filter((ch) => ch.kind === "preference" && ch.verdict === "satisfied").length;
+
+    return (
+      <article
+        key={c.id}
+        className={`candidate-card state-${c.state} ${selectedId === c.id ? "candidate-selected" : ""}`}
+      >
+        <div className="row space-between wrap gap-sm">
+          <div className="row gap-sm">
+            {c.image_url && (
+              <img src={c.image_url} alt={c.name} className="candidate-thumb" loading="lazy" />
+            )}
+            <div className="stack gap-xs">
+              <div>
+                <button type="button" className="link-btn" onClick={() => setSelectedId(selectedId === c.id ? null : c.id)}>
+                  <strong>{c.name}</strong>
+                </button>{" "}
+                <span className={`badge state-badge-${c.state}`}>
+                  {c.state === "shortlisted" ? "SHORTLISTED" : c.state === "active" ? "VIABLE" : c.state.toUpperCase()}
+                </span>
+              </div>
+              <div className="small muted row gap-sm wrap">
+                {(c.brand || c.model) && (
+                  <span>{[c.brand, c.model].filter(Boolean).join(" · ")}</span>
+                )}
+                {c.price && (
+                  <span className="price-pill">
+                    <strong>{formatPrice(c.price.value, c.price.currency)}</strong>
+                    {c.price.seller ? ` · ${c.price.seller}` : ""}
+                    {c.price.stale ? <span className="msg-warn ml-sm">Stale price</span> : null}
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+          <div className="row gap-xs">
+            <button type="button" className="btn-xs btn-secondary" onClick={() => setSelectedId(selectedId === c.id ? null : c.id)}>
+              {selectedId === c.id ? "Hide Details" : "Inspect"}
+            </button>
+            {c.state === "active" && (
+              <button type="button" className="btn-xs" onClick={() => decide(c.id, "shortlist")} disabled={busy}>
+                Pin to Shortlist
+              </button>
+            )}
+            {c.state === "shortlisted" && (
+              <button type="button" className="btn-xs btn-secondary" onClick={() => decide(c.id, "unshortlist")} disabled={busy}>
+                Unpin
+              </button>
+            )}
+            {c.state !== "eliminated" && (
+              <button type="button" className="btn-xs btn-danger" onClick={() => decide(c.id, "eliminate")} disabled={busy}>
+                Exclude
+              </button>
+            )}
+            {c.state === "eliminated" && (
+              <button type="button" className="btn-xs" onClick={() => decide(c.id, "reopen")} disabled={busy}>
+                Reopen
+              </button>
+            )}
+          </div>
+        </div>
+
+        {specEntries.length > 0 && (
+          <div className="spec-chips mt-xs">
+            {specEntries.map(([k, s]) => (
+              <span key={k} className={`spec-chip ${s.status === "conflicting" ? "spec-chip-conflict" : ""}`}>
+                {s.status === "conflicting" ? `${SPEC_LABELS[k] ?? k}: conflicting` : formatSpecChip(k, s.value)}
+              </span>
+            ))}
+          </div>
+        )}
+
+        <div className="row space-between wrap gap-xs mt-xs small muted">
+          <span>
+            {hardChecks.length > 0 ? `${hardPassed}/${hardChecks.length} mandatory checks matched` : ""}
+            {prefPassed > 0 ? ` · ${prefPassed} preference(s) matched` : ""}
+            {c.state_reason ? ` · ${c.state_reason}` : ""}
           </span>
-          {c.price && (
-            <span className="ml-sm small">
-              {c.price.value} {c.price.currency}
-              {c.price.stale ? <span className="msg-warn ml-sm">Stale price — refresh needed</span> : null}
+          {c.sources && c.sources.length > 0 && (
+            <span className="source-links row gap-xs wrap">
+              {c.sources.slice(0, 3).map((src) => (
+                <a key={src.url} href={src.url} target="_blank" rel="noreferrer">
+                  {src.label} ↗
+                </a>
+              ))}
             </span>
           )}
         </div>
-        <div className="row gap-xs">
-          <button type="button" className="btn-xs btn-secondary" onClick={() => setSelectedId(selectedId === c.id ? null : c.id)}>
-            {selectedId === c.id ? "Hide Details" : "Inspect"}
-          </button>
-          {c.state === "active" && (
-            <button type="button" className="btn-xs" onClick={() => decide(c.id, "shortlist")} disabled={busy}>
-              Pin to Shortlist
-            </button>
-          )}
-          {c.state === "shortlisted" && (
-            <button type="button" className="btn-xs btn-secondary" onClick={() => decide(c.id, "unshortlist")} disabled={busy}>
-              Unpin
-            </button>
-          )}
-          {c.state !== "eliminated" && (
-            <button type="button" className="btn-xs btn-danger" onClick={() => decide(c.id, "eliminate")} disabled={busy}>
-              Exclude
-            </button>
-          )}
-          {c.state === "eliminated" && (
-            <button type="button" className="btn-xs" onClick={() => decide(c.id, "reopen")} disabled={busy}>
-              Reopen
-            </button>
-          )}
-        </div>
-      </div>
-      {c.state_reason && <div className="small muted mt-xs">{c.state_reason}</div>}
-    </article>
-  );
+      </article>
+    );
+  };
 
   return (
     <section className="card workspace-results stack gap-md" aria-label="Product results">
       <div className="row space-between wrap gap-sm">
-        <h2>Product Results</h2>
+        <div>
+          <h2>Product Results</h2>
+          <div className="muted small">
+            Automatically searches configured product sources once requirements are confirmed.
+          </div>
+        </div>
         <div className="row gap-xs wrap">
           <button type="button" onClick={() => void runTask("initial_research")} disabled={!briefConfirmed || running}>
-            {running ? "Researching…" : "Start Research"}
+            {running ? "Discovering Products…" : allCandidates.length > 0 ? "Re-run Discovery" : "Discover Products"}
           </button>
           <button type="button" className="btn-secondary" onClick={() => void runTask("refresh_prices")} disabled={!briefConfirmed || running}>
             Refresh Prices
@@ -209,32 +316,12 @@ export function ProductResultsPanel({
       </div>
 
       {!briefConfirmed && (
-        <p className="msg-warn">Confirm your requirements above before starting product research.</p>
+        <p className="msg-warn">Confirm your requirements above to start automated product discovery.</p>
       )}
-
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          const urls = urlInput.split(/\s+/).map((u) => u.trim()).filter(Boolean);
-          if (urls.length) void runTask("add_urls", urls);
-        }}
-        className="row gap-xs wrap"
-      >
-        <input
-          className="grow"
-          value={urlInput}
-          onChange={(e) => setUrlInput(e.target.value)}
-          placeholder="Add a product URL to research (e.g. https://www.teknosa.com/...)"
-          disabled={!briefConfirmed || running}
-        />
-        <button type="submit" className="btn-secondary" disabled={!briefConfirmed || running || !urlInput.trim()}>
-          Add URL
-        </button>
-      </form>
 
       {progress.length > 0 && (
         <div className="hint-box small">
-          <strong>Research Progress</strong>
+          <strong>Discovery Progress</strong>
           <ul>
             {progress.map((p) => (
               <li key={p.id}>{p.message}</li>
@@ -280,7 +367,6 @@ export function ProductResultsPanel({
         </div>
       )}
 
-      {/* Shortlist directly followed by Pending */}
       <div className="stack gap-sm">
         <h3>Shortlist ({grouped.shortlist.length})</h3>
         {grouped.shortlist.length === 0 ? (
@@ -311,10 +397,20 @@ export function ProductResultsPanel({
 
       {selected && selected.state !== "pending" && (
         <div className="detail-drawer" role="region" aria-label={`Details for ${selected.name}`}>
-          <div className="row space-between">
-            <h3>
-              {selected.name} ({selected.state.toUpperCase()})
-            </h3>
+          <div className="row space-between wrap gap-sm">
+            <div className="row gap-sm">
+              {selected.image_url && (
+                <img src={selected.image_url} alt={selected.name} className="candidate-thumb" />
+              )}
+              <div>
+                <h3>
+                  {selected.name} ({selected.state.toUpperCase()})
+                </h3>
+                {(selected.brand || selected.model) && (
+                  <div className="small muted">{[selected.brand, selected.model].filter(Boolean).join(" · ")}</div>
+                )}
+              </div>
+            </div>
             <div className="row gap-xs">
               {selected.reversible_event_id && (
                 <button type="button" className="btn-xs btn-secondary" onClick={() => reverseLast(selected.reversible_event_id!)} disabled={busy}>
@@ -327,6 +423,29 @@ export function ProductResultsPanel({
             </div>
           </div>
           <p className="small">{selected.state_reason}</p>
+
+          {selected.offers && selected.offers.length > 0 && (
+            <div className="small">
+              <strong>Seller Offers:</strong>
+              <ul>
+                {selected.offers.map((o, i) => (
+                  <li key={`${o.seller}-${o.price}-${i}`}>
+                    <strong>{formatPrice(o.price, o.currency)}</strong> — {o.seller ?? "Retailer"}
+                    {o.stale ? " [Stale]" : ""}
+                    {o.url && (
+                      <>
+                        {" · "}
+                        <a href={o.url} target="_blank" rel="noreferrer">
+                          View offer ↗
+                        </a>
+                      </>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           {selected.checks && selected.checks.length > 0 && (
             <ul className="small">
               {selected.checks.map((ch) => (
@@ -336,8 +455,9 @@ export function ProductResultsPanel({
               ))}
             </ul>
           )}
+
           <div className="small muted">
-            <strong>Evidence:</strong>
+            <strong>Verified Evidence &amp; Sources:</strong>
             <ul>
               {evidence
                 .filter((e) => e.candidate_id === selected.id)
@@ -346,14 +466,13 @@ export function ProductResultsPanel({
                     <code>{e.key}</code> = {String(e.value)} {e.unit ?? ""} ·{" "}
                     {e.source_url ? (
                       <a href={e.source_url} target="_blank" rel="noreferrer">
-                        source
+                        {e.source_name || "source"} ↗
                       </a>
                     ) : (
                       "user provided"
                     )}{" "}
                     · {new Date(e.retrieved_at).toLocaleString()}
                     {e.time_sensitive ? ` [${e.freshness}]` : ""}
-                    {e.passage ? ` — “${e.passage}”` : ""}
                   </li>
                 ))}
             </ul>
@@ -370,13 +489,37 @@ export function ProductResultsPanel({
 
       {briefConfirmed && (
         <details>
-          <summary className="small">+ Add Candidate Manually</summary>
-          <form onSubmit={addCandidate} className="row gap-xs mt-xs">
-            <input value={manualName} onChange={(e) => setManualName(e.target.value)} placeholder="Product name (e.g. LG 55C4)" required />
-            <button type="submit" className="btn-xs" disabled={busy}>
-              Add Candidate
-            </button>
-          </form>
+          <summary className="small">Optional: Add Specific Product URL or Name</summary>
+          <div className="stack gap-xs mt-xs">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const urls = urlInput.split(/\s+/).map((u) => u.trim()).filter(Boolean);
+                if (urls.length) {
+                  setUrlInput("");
+                  void runTask("add_urls", urls);
+                }
+              }}
+              className="row gap-xs wrap"
+            >
+              <input
+                className="grow"
+                value={urlInput}
+                onChange={(e) => setUrlInput(e.target.value)}
+                placeholder="Optional product URL to evaluate..."
+                disabled={running}
+              />
+              <button type="submit" className="btn-xs btn-secondary" disabled={running || !urlInput.trim()}>
+                Check URL
+              </button>
+            </form>
+            <form onSubmit={addCandidate} className="row gap-xs">
+              <input value={manualName} onChange={(e) => setManualName(e.target.value)} placeholder="Product name (e.g. LG 55C4)" required />
+              <button type="submit" className="btn-xs" disabled={busy}>
+                Add Candidate
+              </button>
+            </form>
+          </div>
         </details>
       )}
 

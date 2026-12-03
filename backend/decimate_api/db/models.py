@@ -4,7 +4,7 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, TypeDecorator, create_engine, event
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, TypeDecorator, create_engine, event, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -122,7 +122,8 @@ class Candidate(Base):
     identity_key: Mapped[str] = mapped_column(String(300), index=True)
     state: Mapped[str] = mapped_column(String(16), default="active")
     product_url: Mapped[str | None] = mapped_column(Text, nullable=True)
-    discovered_via: Mapped[str] = mapped_column(String(32), default="research")  # research | user_url | manual
+    image_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    discovered_via: Mapped[str] = mapped_column(String(32), default="research")  # research | user_url | manual | source:<key>
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow)
 
@@ -212,6 +213,55 @@ class RunEvent(Base):
     run: Mapped[ResearchRun] = relationship(back_populates="events")
 
 
+class Source(Base):
+    """A configured website source for automated product discovery."""
+
+    __tablename__ = "sources"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    key: Mapped[str] = mapped_column(String(40), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    base_url: Mapped[str] = mapped_column(String(300))
+    adapter: Mapped[str] = mapped_column(String(40))  # name in the adapter registry
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    categories: Mapped[list] = mapped_column(JSON, default=list)
+    config: Mapped[dict] = mapped_column(JSON, default=dict)
+    notes: Mapped[str] = mapped_column(Text, default="")
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False)
+    # runtime health -----------------------------------------------------------------
+    status: Mapped[str] = mapped_column(String(24), default="unknown")  # unknown ok blocked robots_blocked credentials_missing error
+    status_detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+    blocked_until: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    last_success_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    last_attempt_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    consecutive_failures: Mapped[int] = mapped_column(Integer, default=0)
+    last_test_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    last_test_ok: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    last_test_report: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow)
+
+
+class SourceRun(Base):
+    """One attempt to use a source for a research session (or an admin test)."""
+
+    __tablename__ = "source_runs"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    source_id: Mapped[str] = mapped_column(ForeignKey("sources.id"), index=True)
+    research_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    run_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    purpose: Mapped[str] = mapped_column(String(16), default="research")  # research | test
+    status: Mapped[str] = mapped_column(String(24), default="running")  # running ok partial blocked robots_blocked error skipped
+    method: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    requests_made: Mapped[int] = mapped_column(Integer, default=0)
+    listings_found: Mapped[int] = mapped_column(Integer, default=0)
+    products_extracted: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    detail: Mapped[dict] = mapped_column(JSON, default=dict)
+    started_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+
+
 class AgentExecution(Base):
     """Structured execution record for Admin monitoring. Never exposed to regular users."""
 
@@ -258,7 +308,17 @@ def make_engine(url: str) -> Engine:
             cur.close()
 
     Base.metadata.create_all(engine)
+    if url.startswith("sqlite"):
+        _ensure_sqlite_columns(engine)
     return engine
+
+
+def _ensure_sqlite_columns(engine: Engine) -> None:
+    """Idempotent additive migrations for existing local SQLite databases."""
+    with engine.begin() as conn:
+        cols = {row[1] for row in conn.execute(text("PRAGMA table_info(candidates)"))}
+        if cols and "image_url" not in cols:
+            conn.execute(text("ALTER TABLE candidates ADD COLUMN image_url TEXT"))
 
 
 def make_session_factory(engine: Engine) -> sessionmaker[Session]:

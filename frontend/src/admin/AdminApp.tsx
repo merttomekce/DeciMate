@@ -12,10 +12,14 @@ import { ApiError } from "../api/client";
 import { AdminLogin } from "./AdminLogin";
 import { AgentWorkflowMap } from "./AgentWorkflowMap";
 import { NodeInspector } from "./NodeInspector";
+import { SourcesManager } from "./SourcesManager";
+
+type AdminTab = "monitor" | "sources";
 
 export function AdminApp() {
   const [username, setUsername] = useState<string | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
+  const [tab, setTab] = useState<AdminTab>("monitor");
   const [overview, setOverview] = useState<AdminOverviewData | null>(null);
   const [sessions, setSessions] = useState<AdminSessionListItem[]>([]);
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
@@ -120,6 +124,22 @@ export function AdminApp() {
           <span className="badge badge-ok">Signed in: {username}</span>
         </div>
         <div className="row gap-sm">
+          <div className="tabs" role="tablist" aria-label="Admin sections">
+            <button
+              type="button"
+              className={tab === "monitor" ? "tab-active" : ""}
+              onClick={() => setTab("monitor")}
+            >
+              Agent Monitor
+            </button>
+            <button
+              type="button"
+              className={tab === "sources" ? "tab-active" : ""}
+              onClick={() => setTab("sources")}
+            >
+              Website Sources
+            </button>
+          </div>
           <button type="button" className="btn-secondary" onClick={() => void loadDashboard()}>
             Refresh
           </button>
@@ -148,13 +168,19 @@ export function AdminApp() {
             <strong>{overview.counts.pending_candidates}</strong>
           </div>
           <div className="card">
-            <div className="muted small">Failed Agent Executions</div>
-            <strong>{overview.counts.failed_executions}</strong>
+            <div className="muted small">Sources (Enabled / Blocked)</div>
+            <strong>
+              {overview.counts.sources_enabled ?? 0} / {overview.counts.sources_total ?? 0} (
+              {overview.counts.sources_blocked ?? 0} blocked)
+            </strong>
           </div>
         </section>
       )}
 
-      <div className="admin-layout mt-sm">
+      {tab === "sources" ? (
+        <SourcesManager />
+      ) : (
+        <div className="admin-layout mt-sm">
         <aside className="card stack gap-sm">
           <h2>Research Sessions</h2>
           {sessions.length === 0 ? (
@@ -253,6 +279,7 @@ export function AdminApp() {
           )}
         </main>
       </div>
+      )}
     </div>
   );
 }

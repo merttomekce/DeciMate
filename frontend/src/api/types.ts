@@ -112,12 +112,29 @@ export interface DecisionEvent {
   created_at: string;
 }
 
+export interface CandidateOffer {
+  price: number;
+  currency: string;
+  seller?: string | null;
+  url?: string | null;
+  source_name?: string | null;
+  retrieved_at: string;
+  stale: boolean;
+}
+
+export interface CandidateSourceLink {
+  label: string;
+  url: string;
+}
+
 export interface PriceSummary {
   value: number;
   currency: string;
   status: string;
   checked_at?: string | null;
   stale: boolean;
+  seller?: string | null;
+  offer_url?: string | null;
   note: string;
 }
 
@@ -165,11 +182,14 @@ export interface Candidate {
   model?: string | null;
   state: CandidateState;
   product_url?: string | null;
+  image_url?: string | null;
   discovered_via?: string;
   state_reason: string;
   last_event_id?: string | null;
   reversible_event_id?: string | null;
   price?: PriceSummary | null;
+  offers?: CandidateOffer[];
+  sources?: CandidateSourceLink[];
   specs: Record<string, SpecEntry>;
   checks?: CandidateCheck[];
   preference_score?: { satisfied: number; violated: number; unknown: number; total: number };

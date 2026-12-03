@@ -65,6 +65,26 @@ class Settings(BaseSettings):
     admin_password: str | None = None
     admin_session_ttl_minutes: int = 60
 
+    # --- Source discovery (shared scraping engine) -------------------------
+    discovery_enabled: bool = True
+    auto_start_research: bool = True  # start discovery as soon as the user confirms the brief
+    bot_user_agent: str = "DeciMateResearchBot/0.2 (+https://github.com/decimate; research assistant, low-volume)"
+    bot_robots_token: str = "DeciMateResearchBot"
+    discovery_http_timeout_seconds: int = 25
+    discovery_max_response_bytes: int = 4_000_000
+    discovery_blocked_cooldown_minutes: int = 360  # do not hit a source that presented a challenge
+    discovery_detail_pages_per_source: int = 6
+    robots_cache_minutes: int = 360
+
+    # Amazon Creators API (official; PA-API 5.0 was retired). Credentials are issued in
+    # Amazon Associates Central. They are read from the environment only, never stored in the DB.
+    amazon_creators_credential_id: str | None = None
+    amazon_creators_credential_secret: str | None = None
+    amazon_partner_tag: str | None = None
+    amazon_creators_token_url: str = "https://api.amazon.co.uk/auth/o2/token"
+    amazon_creators_api_url: str = "https://creatorsapi.amazon/catalog/v1/searchItems"
+    amazon_creators_scope: str = "creatorsapi::default"
+
 
 @lru_cache
 def get_settings() -> Settings:

@@ -20,6 +20,7 @@ function UserWorkspace() {
   const [snapshot, setSnapshot] = useState<RestoreSnapshot | null>(null);
   const [questions, setQuestions] = useState<QuestionHint[]>([]);
   const [readyToConfirm, setReadyToConfirm] = useState(false);
+  const [autoResearchNonce, setAutoResearchNonce] = useState(0);
   const [view, setView] = useState<SecondaryView>("workspace");
   const [error, setError] = useState<string | null>(null);
 
@@ -186,7 +187,13 @@ function UserWorkspace() {
                 key={`${snapshot.brief.research_id}-${snapshot.brief.revision}`}
                 sessionId={activeId}
                 brief={snapshot.brief}
-                onUpdated={() => void refreshAll()}
+                onUpdated={(confirmedNow) => {
+                  void refreshAll().then(() => {
+                    if (confirmedNow) {
+                      setAutoResearchNonce((n) => n + 1);
+                    }
+                  });
+                }}
               />
               <ProductResultsPanel
                 sessionId={activeId}
@@ -196,6 +203,7 @@ function UserWorkspace() {
                 suggestions={snapshot.suggestions}
                 blockers={snapshot.blockers}
                 latestRun={snapshot.latest_run}
+                autoResearchNonce={autoResearchNonce}
                 onUpdated={() => void refreshAll()}
               />
             </div>

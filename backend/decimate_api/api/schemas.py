@@ -257,6 +257,33 @@ class AdminLoginIn(BaseModel):
     password: str | None = Field(None, repr=False)
 
 
+class SourceCreateIn(BaseModel):
+    key: str = Field(min_length=2, max_length=40)
+    name: str = Field(min_length=1, max_length=120)
+    base_url: str = Field(min_length=8, max_length=300)
+    adapter: str = "generic_structured"
+    enabled: bool = False
+    categories: list[str] = Field(default_factory=lambda: ["*"])
+    config: dict[str, Any] = Field(default_factory=dict)
+    notes: str = ""
+
+
+class SourceUpdateIn(BaseModel):
+    name: str | None = None
+    base_url: str | None = None
+    adapter: str | None = None
+    enabled: bool | None = None
+    categories: list[str] | None = None
+    config: dict[str, Any] | None = None
+    notes: str | None = None
+    clear_cooldown: bool = False
+
+
+class SourceTestIn(BaseModel):
+    category: str = "tv"
+    query: str | None = None
+
+
 class LLMStatusOut(BaseModel):
     connected: bool
     mode: str | None = None

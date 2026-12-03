@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from ..config import Settings
 from ..db.models import Candidate, Evidence, ResearchRun, RunEvent, utcnow
+from ..discovery.http import PoliteHttpClient
 from ..llm.base import LLMClient, LLMUnavailable
 from ..llm.redact import redact
 from ..llm.sessions import LLMHandle
@@ -60,6 +61,7 @@ class Toolkit:
     llm_handle: LLMHandle | None = None
     rag: RagService | None = None
     search_provider: SearchProvider | None = None
+    http_client: PoliteHttpClient | None = None
     clock: Callable[[], datetime] = utcnow
     recorder: Any = None
     queries_used: int = 0

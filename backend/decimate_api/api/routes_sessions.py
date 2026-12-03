@@ -11,6 +11,7 @@ from ..domain.extraction import RequirementDraft
 from ..llm.base import LLMUnavailable
 from ..services import brief_service, conversation_service
 from ..services.context import Ctx
+from ..services.errors import DomainError
 from ..services.monitoring import DbExecutionRecorder
 from ..services.read_models import _user_safe_meta, event_dict, restore_snapshot
 from ..services.runs import AppServices
@@ -115,8 +116,22 @@ def patch_brief(
 
 
 @router.post("/{session_id}/brief/confirm", response_model=BriefOut)
-def confirm_brief(research: Research = Depends(research_of), ctx: Ctx = Depends(get_ctx)) -> dict[str, Any]:
-    return brief_service.confirm_brief(ctx, research)
+async def confirm_brief(
+    auto_research: bool = False,
+    research: Research = Depends(research_of),
+    ident: Identity = Depends(identity),
+    ctx: Ctx = Depends(get_ctx),
+    svc: AppServices = Depends(services),
+) -> dict[str, Any]:
+    view = brief_service.confirm_brief(ctx, research)
+    if auto_research and svc.settings.auto_start_research and svc.settings.discovery_enabled and not svc.runs.is_active(research.id):
+        ctx.db.commit()
+        try:
+            run = await svc.runs.start(research.id, "initial_research", ident.session.handle)
+            view["research_run_id"] = run.id
+        except DomainError:
+            pass
+    return view
 
 
 @router.get("/{session_id}/brief/history")

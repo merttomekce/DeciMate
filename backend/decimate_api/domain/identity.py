@@ -37,11 +37,22 @@ def identity_key(name: str, brand: str | None = None, model: str | None = None) 
     return " ".join(sorted(set(tokens(f"{brand or ''} {name}"))))[:300]
 
 
-def same_product(name_a: str, model_a: str | None, name_b: str, model_b: str | None) -> bool:
+def same_product(
+    name_a: str,
+    model_a: str | None,
+    name_b: str,
+    model_b: str | None,
+    gtin_a: str | None = None,
+    gtin_b: str | None = None,
+) -> bool:
     ta, tb = tokens(name_a), tokens(name_b)
     sa, sb = _sizes(ta), _sizes(tb)
     if sa and sb and sa != sb:
         return False
+    ga = re.sub(r"\D", "", gtin_a or "")
+    gb = re.sub(r"\D", "", gtin_b or "")
+    if len(ga) >= 8 and len(gb) >= 8:
+        return ga == gb
     ma, mb = model_tokens(name_a, model_a), model_tokens(name_b, model_b)
     if ma and mb:
         for x in ma:

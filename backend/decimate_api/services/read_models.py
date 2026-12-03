@@ -7,6 +7,7 @@ just one renderer for it: the frontend maps these nodes and edges, it adds no lo
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urlparse
 
 from sqlalchemy import select
 
@@ -70,15 +71,67 @@ def _pending_details(ctx: Ctx, research: Research, c: Candidate, ev: Evaluation)
     }
 
 
+def _offers_and_links(ctx: Ctx, research_id: str, c: Candidate) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    rows = list_evidence(ctx, research_id, candidate_id=c.id)
+    offers: list[dict[str, Any]] = []
+    seen_offer: set[tuple[str, str]] = set()
+    freshness_hours = ctx.settings.price_freshness_hours
+
+    for e in rows:
+        if e.kind == "offer" and isinstance(e.value, (int, float)):
+            meta = e.meta or {}
+            seller = str(meta.get("seller") or e.source_name or "Retailer")
+            url = str(meta.get("offer_url") or e.source_url or "") or None
+            sig = (seller.casefold(), url or "")
+            if sig in seen_offer:
+                continue
+            seen_offer.add(sig)
+            stale = (ctx.now - e.retrieved_at).total_seconds() / 3600 > freshness_hours
+            offers.append(
+                {
+                    "price": float(e.value),
+                    "currency": e.unit or "TRY",
+                    "seller": seller,
+                    "url": url,
+                    "source_name": e.source_name,
+                    "retrieved_at": e.retrieved_at,
+                    "stale": stale,
+                }
+            )
+    offers.sort(key=lambda o: (bool(o["stale"]), o["price"]))
+
+    links: list[dict[str, str]] = []
+    seen_urls: set[str] = set()
+
+    def _add_link(url: str | None, label: str | None = None) -> None:
+        if not url or not url.startswith(("http://", "https://")) or url in seen_urls:
+            return
+        seen_urls.add(url)
+        host = (urlparse(url).hostname or "").replace("www.", "")
+        lbl = (label or host or "Source").strip()
+        links.append({"label": lbl, "url": url})
+
+    _add_link(c.product_url)
+    for o in offers:
+        _add_link(o.get("url"), o.get("seller"))
+    for e in rows:
+        _add_link(e.source_url, e.source_name)
+    return offers[:10], links[:8]
+
+
 def candidate_view(ctx: Ctx, research: Research, c: Candidate, detailed: bool = True) -> dict[str, Any]:
     events = timeline(ctx, c.id)
     undone = reversed_ids(events)
     last = latest_effective(events)
     basis = current_basis(events)
+    offers, source_links = _offers_and_links(ctx, research.id, c)
     out: dict[str, Any] = {
-        "id": c.id, "name": c.name, "brand": c.brand, "model": c.model, "state": c.state, "product_url": c.product_url, "discovered_via": c.discovered_via,
+        "id": c.id, "name": c.name, "brand": c.brand, "model": c.model, "state": c.state,
+        "product_url": c.product_url, "image_url": c.image_url, "discovered_via": c.discovered_via,
         "state_reason": basis.reason if basis else "", "last_event_id": last.id if last else None, "reversible_event_id": last.id if last and last.kind not in ("candidate_added",) else None,
         "pending_details": None,
+        "offers": offers,
+        "sources": source_links,
     }
     if research.brief_confirmed_revision is not None:
         ev = evaluate_candidate(ctx, research, c)
@@ -89,8 +142,13 @@ def candidate_view(ctx: Ctx, research: Research, c: Candidate, detailed: bool = 
     specs = spec_resolution(ctx, c.id)
     out["specs"] = specs
     price = specs.get("price_try")
-    out["price"] = None if not price or price["value"] is None else {"value": price["value"], "currency": "TRY", "status": price["status"], "checked_at": price.get("checked_at"), "stale": price["status"] == "stale",
-                                                                    "note": "Last known price; refresh before relying on it." if price["status"] == "stale" else "Checked within the freshness window."}
+    best_offer = next((o for o in offers if price and abs(o["price"] - float(price["value"])) < 0.01), offers[0] if offers else None) if price and price["value"] is not None else None
+    out["price"] = None if not price or price["value"] is None else {
+        "value": price["value"], "currency": "TRY", "status": price["status"], "checked_at": price.get("checked_at"), "stale": price["status"] == "stale",
+        "seller": best_offer.get("seller") if best_offer else None,
+        "offer_url": best_offer.get("url") if best_offer else None,
+        "note": "Last known price; refresh before relying on it." if price["status"] == "stale" else "Checked within the freshness window.",
+    }
     sug = ctx.db.scalar(select(Suggestion).where(Suggestion.candidate_id == c.id, Suggestion.status == SuggestionStatus.PROPOSED.value))
     out["pending_suggestion_id"] = sug.id if sug else None
     if detailed:

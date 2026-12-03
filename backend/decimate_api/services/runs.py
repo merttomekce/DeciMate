@@ -18,6 +18,8 @@ from ..agents.toolkit import Emitter, Toolkit, finish_run
 from ..api.admin_auth import AdminSessionStore
 from ..config import Settings
 from ..db.models import Candidate, Research, ResearchRun, make_engine, make_session_factory, utcnow
+from ..discovery.http import HostLimiter, PoliteHttpClient
+from ..discovery.registry import ensure_default_sources, has_enabled_sources
 from ..llm.base import LLMClient
 from ..llm.litellm_client import build_client
 from ..llm.redact import install_log_redaction, redact
@@ -43,9 +45,11 @@ class AppServices:
     sessions: SessionStore
     clock: Callable[[], datetime] = utcnow
     fetcher_factory: Callable[[], PageFetcher] | None = None
+    http_client_factory: Callable[[], PoliteHttpClient] | None = None
     llm_client_factory: Callable[[LLMConfig], LLMClient] = build_client
     search_provider: SearchProvider | None = None  # injected in tests; otherwise built from settings per run
     rag: RagService | None = None
+    host_limiter: HostLimiter = field(default_factory=HostLimiter)
     admin_sessions: AdminSessionStore = field(init=False)
     runs: RunManager = field(init=False)
 
@@ -59,11 +63,22 @@ class AppServices:
     def make_fetcher(self) -> PageFetcher:
         return self.fetcher_factory() if self.fetcher_factory else build_fetcher(self.settings, self.clock)
 
+    def make_http_client(self, *, for_admin_test: bool = False) -> PoliteHttpClient | None:
+        if self.http_client_factory is not None:
+            return self.http_client_factory()
+        if for_admin_test or self.search_provider is None:
+            return PoliteHttpClient(self.settings, limiter=self.host_limiter, clock=self.clock)
+        return None
+
 
 def build_services(settings: Settings) -> AppServices:
     install_log_redaction()
     engine = make_engine(settings.database_url)
-    return AppServices(settings, make_session_factory(engine), SessionStore(settings.session_ttl_minutes * 60), rag=build_rag(settings))
+    factory = make_session_factory(engine)
+    with factory() as db:
+        ensure_default_sources(db, utcnow())
+        db.commit()
+    return AppServices(settings, factory, SessionStore(settings.session_ttl_minutes * 60), rag=build_rag(settings))
 
 
 class RunManager:
@@ -88,7 +103,10 @@ class RunManager:
                 raise BriefNotConfirmed()
             n = db.scalar(select(func.count()).select_from(Candidate).where(Candidate.research_id == research_id)) or 0
             if task == "initial_research" and not urls and n == 0:
-                self._provider()  # raises 503 when no search provider is configured
+                ensure_default_sources(db, self.s.clock())
+                discovery_ready = self.s.settings.discovery_enabled and has_enabled_sources(db) and (self.s.http_client_factory is not None or self.s.search_provider is None)
+                if not discovery_ready:
+                    self._provider()  # raises 503 when neither discovery sources nor search provider are configured
             run = ResearchRun(research_id=research_id, task=task, status="running", params={"urls": urls or [], "focus_ids": focus_ids or []}, started_at=self.s.clock())
             db.add(run)
             db.commit()
@@ -103,8 +121,21 @@ class RunManager:
 
     async def _execute(self, run_id: str, research_id: str, task: str, handle: LLMHandle | None, urls: list[str], focus: list[str], emitter: Emitter) -> None:
         fetcher = self.s.make_fetcher()
+        http_client = self.s.make_http_client()
         recorder = DbExecutionRecorder(self.s.factory, research_id, run_id=run_id, clock=self.s.clock)
-        tk = Toolkit(self.s.settings, self.s.factory, research_id, emitter, fetcher, handle, self.s.rag, self.s.search_provider, self.s.clock, recorder=recorder)
+        tk = Toolkit(
+            self.s.settings,
+            self.s.factory,
+            research_id,
+            emitter,
+            fetcher,
+            handle,
+            self.s.rag,
+            self.s.search_provider,
+            http_client=http_client,
+            clock=self.s.clock,
+            recorder=recorder,
+        )
         status, error, result = "completed", None, {}
         try:
             result = await run_pipeline(tk, task, urls, focus)

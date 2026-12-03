@@ -22,6 +22,7 @@ from ..db.models import (
     Research,
     ResearchRun,
     RunEvent,
+    Source,
     new_id,
     utcnow,
 )
@@ -284,6 +285,9 @@ def admin_overview(db: Session) -> dict[str, Any]:
     runs_running = db.scalar(select(func.count()).select_from(ResearchRun).where(ResearchRun.status == "running")) or 0
     runs_failed = db.scalar(select(func.count()).select_from(ResearchRun).where(ResearchRun.status == "failed")) or 0
     pending_candidates = db.scalar(select(func.count()).select_from(Candidate).where(Candidate.state == "pending")) or 0
+    sources_total = db.scalar(select(func.count()).select_from(Source)) or 0
+    sources_enabled = db.scalar(select(func.count()).select_from(Source).where(Source.enabled.is_(True))) or 0
+    sources_blocked = db.scalar(select(func.count()).select_from(Source).where(Source.status == "blocked")) or 0
     failed_execs = list(
         db.scalars(
             select(AgentExecution)
@@ -301,6 +305,9 @@ def admin_overview(db: Session) -> dict[str, Any]:
             "runs_failed": runs_failed,
             "pending_candidates": pending_candidates,
             "failed_executions": len(failed_execs),
+            "sources_total": sources_total,
+            "sources_enabled": sources_enabled,
+            "sources_blocked": sources_blocked,
         },
         "recent_failures": [_execution_dict(e) for e in failed_execs],
         "recent_runs": [

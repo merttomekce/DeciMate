@@ -102,9 +102,84 @@ export interface AdminOverviewData {
     runs_failed: number;
     pending_candidates: number;
     failed_executions: number;
+    sources_total?: number;
+    sources_enabled?: number;
+    sources_blocked?: number;
   };
   recent_failures: AdminExecutionRecord[];
   recent_runs: AdminRunSummary[];
+}
+
+export interface AdminAdapterMeta {
+  key: string;
+  name: string;
+  description: string;
+  access_method: "structured_html" | "official_api" | string;
+  supports_categories: string[];
+  supports_keyword_search: boolean;
+  requires_credentials: boolean;
+  default_config: Record<string, unknown>;
+}
+
+export interface AdminSource {
+  id: string;
+  key: string;
+  name: string;
+  base_url: string;
+  adapter: string;
+  enabled: boolean;
+  categories: string[];
+  config: Record<string, unknown>;
+  notes: string;
+  is_default: boolean;
+  status: string;
+  status_detail?: string | null;
+  credentials_configured: boolean;
+  in_cooldown: boolean;
+  blocked_until?: string | null;
+  last_success_at?: string | null;
+  last_attempt_at?: string | null;
+  last_error?: string | null;
+  consecutive_failures: number;
+  last_test_at?: string | null;
+  last_test_ok?: boolean | null;
+  last_test_report?: Record<string, unknown>;
+  adapter_meta?: AdminAdapterMeta | null;
+}
+
+export interface AdminSourceRun {
+  id: string;
+  source_id: string;
+  research_id: string | null;
+  run_id: string | null;
+  purpose: string;
+  status: string;
+  method: string | null;
+  requests_made: number;
+  listings_found: number;
+  products_extracted: number;
+  error: string | null;
+  detail: Record<string, unknown>;
+  started_at: string;
+  finished_at: string | null;
+}
+
+export interface AdminSourceListResponse {
+  sources: AdminSource[];
+  adapters: AdminAdapterMeta[];
+}
+
+export interface AdminSourceTestResult {
+  source: AdminSource;
+  report: {
+    ok: boolean;
+    status: string;
+    robots_allowed?: boolean;
+    http_status?: number;
+    listings_found?: number;
+    sample_products?: Array<{ name: string; brand?: string | null; price?: number | null; url: string; specs_count?: number }>;
+    error?: string | null;
+  };
 }
 
 export interface AdminSessionDetail {
@@ -136,6 +211,38 @@ export const adminApi = {
   sessions: () => apiRequest<AdminSessionListItem[]>("/api/v1/admin/sessions"),
   sessionDetail: (sid: string) => apiRequest<AdminSessionDetail>(`/api/v1/admin/sessions/${sid}`),
   runWorkflow: (runId: string) => apiRequest<AdminWorkflowData>(`/api/v1/admin/runs/${runId}/workflow`),
+  listSources: () => apiRequest<AdminSourceListResponse>("/api/v1/admin/sources"),
+  createSource: (body: {
+    key: string;
+    name: string;
+    base_url: string;
+    adapter: string;
+    enabled: boolean;
+    categories: string[];
+    config: Record<string, unknown>;
+    notes: string;
+  }) => apiRequest<AdminSource>("/api/v1/admin/sources", { method: "POST", body: JSON.stringify(body) }),
+  updateSource: (
+    sourceId: string,
+    body: {
+      name?: string;
+      base_url?: string;
+      adapter?: string;
+      enabled?: boolean;
+      categories?: string[];
+      config?: Record<string, unknown>;
+      notes?: string;
+      clear_cooldown?: boolean;
+    },
+  ) => apiRequest<AdminSource>(`/api/v1/admin/sources/${sourceId}`, { method: "PATCH", body: JSON.stringify(body) }),
+  deleteSource: (sourceId: string) =>
+    apiRequest<{ deleted: boolean }>(`/api/v1/admin/sources/${sourceId}`, { method: "DELETE" }),
+  testSource: (sourceId: string, body: { category?: string; query?: string } = {}) =>
+    apiRequest<AdminSourceTestResult>(`/api/v1/admin/sources/${sourceId}/test`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  sourceRuns: (sourceId: string) => apiRequest<AdminSourceRun[]>(`/api/v1/admin/sources/${sourceId}/runs`),
 };
 
 export function streamAdminRun(

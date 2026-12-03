@@ -46,7 +46,7 @@ PROFILES: dict[str, CategoryProfile] = {
             Slot("panel", "Do you have a panel-type preference (OLED, QLED, LED)? Say 'no preference' if not.", 40, ("panel_type",)),
             Slot("brand", "Any brand you prefer or want to avoid?", 20, ("brand",)),
         ),
-        ("price_try", "screen_size_in", "refresh_rate_hz", "hdmi_2_1", "hdmi_ports", "panel_type", "resolution", "dolby_vision", "os"),
+        ("price_try", "screen_size_in", "refresh_rate_hz", "hdmi_2_1", "hdmi_ports", "panel_type", "resolution", "resolution_class", "vrr", "hdr_formats", "dolby_vision", "os"),
     ),
     "laptop": CategoryProfile(
         "laptop",
@@ -84,7 +84,7 @@ PROFILES: dict[str, CategoryProfile] = {
             Slot("storage", "How much storage do you need (GB)?", 55, ("storage_gb",)),
             Slot("screen", "Any screen-size preference (inches)?", 40, ("screen_size_in",)),
         ),
-        ("price_try", "os", "storage_gb", "ram_gb", "screen_size_in", "battery_hours"),
+        ("price_try", "os", "storage_gb", "ram_gb", "screen_size_in", "cpu", "camera_mp", "battery_mah", "battery_hours"),
     ),
 }
 

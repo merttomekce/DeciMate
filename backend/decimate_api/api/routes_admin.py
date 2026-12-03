@@ -10,12 +10,15 @@ import asyncio
 import json
 from typing import Any
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Request, Response, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..db.models import ResearchRun, RunEvent
+from ..db.models import ResearchRun, RunEvent, Source, SourceRun
+from ..discovery import engine as discovery_engine
+from ..discovery import registry as source_registry
+from ..discovery.adapters import list_adapters
 from ..services import monitoring
 from ..services.context import Ctx
 from ..services.errors import NotFound
@@ -29,7 +32,7 @@ from .admin_auth import (
     verify_admin_credentials,
 )
 from .deps import get_ctx, get_db, services
-from .schemas import AdminLoginIn
+from .schemas import AdminLoginIn, SourceCreateIn, SourceTestIn, SourceUpdateIn
 
 router = APIRouter(prefix="/api/v1/admin", tags=["admin"])
 
@@ -173,3 +176,143 @@ async def stream_admin_run(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+# --------------------------------------------------------------------------- website source management
+
+
+@router.get("/sources")
+def list_admin_sources(
+    _: AdminSession = Depends(require_admin),
+    db: Session = Depends(get_db),
+    svc: AppServices = Depends(services),
+) -> dict[str, Any]:
+    now = svc.clock()
+    rows = source_registry.ensure_default_sources(db, now)
+    db.commit()
+    return {
+        "sources": [source_registry.source_dict(s, svc.settings, now) for s in rows],
+        "adapters": [a.model_dump(mode="json") for a in list_adapters()],
+    }
+
+
+@router.post("/sources", status_code=status.HTTP_201_CREATED)
+def create_admin_source(
+    body: SourceCreateIn,
+    _: AdminSession = Depends(require_admin),
+    db: Session = Depends(get_db),
+    svc: AppServices = Depends(services),
+) -> dict[str, Any]:
+    now = svc.clock()
+    source_registry.ensure_default_sources(db, now)
+    src = source_registry.create_source(
+        db,
+        key=body.key,
+        name=body.name,
+        base_url=body.base_url,
+        adapter=body.adapter,
+        enabled=body.enabled,
+        categories=body.categories,
+        config=body.config,
+        notes=body.notes,
+        now=now,
+    )
+    db.commit()
+    return source_registry.source_dict(src, svc.settings, now)
+
+
+@router.patch("/sources/{source_id}")
+def update_admin_source(
+    source_id: str,
+    body: SourceUpdateIn,
+    _: AdminSession = Depends(require_admin),
+    db: Session = Depends(get_db),
+    svc: AppServices = Depends(services),
+) -> dict[str, Any]:
+    src = db.get(Source, source_id)
+    if src is None:
+        raise NotFound("Website source")
+    now = svc.clock()
+    source_registry.update_source(db, src, body.model_dump(exclude_unset=True), now=now)
+    db.commit()
+    return source_registry.source_dict(src, svc.settings, now)
+
+
+@router.delete("/sources/{source_id}")
+def delete_admin_source(
+    source_id: str,
+    _: AdminSession = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict[str, bool]:
+    src = db.get(Source, source_id)
+    if src is None:
+        raise NotFound("Website source")
+    source_registry.delete_source(db, src)
+    db.commit()
+    return {"deleted": True}
+
+
+@router.post("/sources/{source_id}/test")
+async def test_admin_source(
+    source_id: str,
+    body: SourceTestIn | None = None,
+    _: AdminSession = Depends(require_admin),
+    db: Session = Depends(get_db),
+    svc: AppServices = Depends(services),
+) -> dict[str, Any]:
+    src = db.get(Source, source_id)
+    if src is None:
+        raise NotFound("Website source")
+    now = svc.clock()
+    payload = body or SourceTestIn()
+    client = svc.make_http_client(for_admin_test=True)
+    report = await discovery_engine.test_source(
+        db,
+        svc.settings,
+        src,
+        category=payload.category,
+        query=payload.query,
+        client=client,
+        now=now,
+    )
+    db.commit()
+    return {
+        "source": source_registry.source_dict(src, svc.settings, now),
+        "report": report,
+    }
+
+
+@router.get("/sources/{source_id}/runs")
+def get_admin_source_runs(
+    source_id: str,
+    _: AdminSession = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]]:
+    src = db.get(Source, source_id)
+    if src is None:
+        raise NotFound("Website source")
+    rows = db.scalars(
+        select(SourceRun)
+        .where(SourceRun.source_id == source_id)
+        .order_by(SourceRun.started_at.desc())
+        .limit(25)
+    )
+    return [
+        {
+            "id": r.id,
+            "source_id": r.source_id,
+            "research_id": r.research_id,
+            "run_id": r.run_id,
+            "purpose": r.purpose,
+            "status": r.status,
+            "method": r.method,
+            "requests_made": r.requests_made,
+            "listings_found": r.listings_found,
+            "products_extracted": r.products_extracted,
+            "error": r.error,
+            "detail": r.detail or {},
+            "started_at": r.started_at,
+            "finished_at": r.finished_at,
+        }
+        for r in rows
+    ]

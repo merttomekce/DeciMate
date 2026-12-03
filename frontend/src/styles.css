@@ -429,6 +429,50 @@ button.link-btn {
   padding: 10px 12px;
 }
 
+.candidate-thumb {
+  width: 56px;
+  height: 56px;
+  object-fit: contain;
+  border: 1px solid #e1e5eb;
+  border-radius: 4px;
+  background: #ffffff;
+  flex-shrink: 0;
+}
+
+.spec-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.spec-chip {
+  font-size: 0.75rem;
+  background: #eef2f7;
+  color: #243042;
+  border: 1px solid #d6dee8;
+  border-radius: 3px;
+  padding: 2px 7px;
+}
+
+.spec-chip-conflict {
+  background: #fff5db;
+  border-color: #d49b00;
+  color: #6b4600;
+}
+
+.price-pill {
+  color: #12408a;
+}
+
+.source-links a {
+  color: #1f4b99;
+  text-decoration: none;
+}
+
+.source-links a:hover {
+  text-decoration: underline;
+}
+
 .candidate-card.state-eliminated {
   background: #fcf7f7;
 }

@@ -52,16 +52,19 @@ export function CandidateDetails({
         {eligible && <button className={selected ? "" : "primary"} disabled={busy} onClick={onSelect}>{selected ? "Clear final choice" : "Choose as final"}</button>}
       </div>
       {candidate.status !== "eliminated" && (
-        <form className="eliminate" onSubmit={(event) => {
-          event.preventDefault();
-          if (reason.trim()) onDecide("eliminate", reason.trim());
-        }}>
-          <label>
-            Elimination reason
-            <input value={reason} onChange={(event) => setReason(event.target.value)} maxLength={240} required />
-          </label>
-          <button disabled={busy || !reason.trim()}>Eliminate</button>
-        </form>
+        <details className="eliminate-disclosure">
+          <summary>Eliminate candidate</summary>
+          <form className="eliminate" onSubmit={(event) => {
+            event.preventDefault();
+            if (reason.trim()) onDecide("eliminate", reason.trim());
+          }}>
+            <label>
+              Elimination reason
+              <input value={reason} onChange={(event) => setReason(event.target.value)} maxLength={240} required disabled={busy} />
+            </label>
+            <button disabled={busy || !reason.trim()}>Eliminate</button>
+          </form>
+        </details>
       )}
     </section>
   );

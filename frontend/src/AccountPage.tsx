@@ -1,5 +1,7 @@
 import { useState } from "react";
 
+import { WorkspaceIcon } from "./WorkspaceIcon";
+
 import { authenticate, signOut, type AccountStatus } from "./localAccount";
 
 export function accountHref(path: "/" | "/login" | "/register" | "/guest") {
@@ -89,10 +91,13 @@ export function WorkspaceAccount({ status, disabled, onSignOut }: {
   const [error, setError] = useState("");
 
   if (!status.available) return null;
-  if (!status.account) return <div className="workspace-account">
-    <span className="muted">Guest workspace</span>
-    <a href={accountHref("/login")}>Sign in</a>
-  </div>;
+  if (!status.account) return (
+    <div className="rail-account">
+      <a className="rail-profile" href={accountHref("/login")} title="Sign in">
+        <WorkspaceIcon name="profile" /> <span>Sign in</span>
+      </a>
+    </div>
+  );
 
   async function logout() {
     setError("");
@@ -107,12 +112,17 @@ export function WorkspaceAccount({ status, disabled, onSignOut }: {
   }
 
   return (
-    <div className="workspace-account">
-      <span>{status.account.username}</span>
-      <button type="button" disabled={busy || disabled} onClick={() => void logout()}>
-        {busy ? "Signing out…" : "Sign out"}
-      </button>
-      {error && <p className="error" role="alert">{error}</p>}
-    </div>
+    <details className="rail-account">
+      <summary className="rail-profile" aria-label="Account" title={status.account.username}>
+        <span className="profile-initial" aria-hidden="true">{Array.from(status.account.username)[0].toUpperCase()}</span>
+      </summary>
+      <div className="account-menu">
+        <strong>{status.account.username}</strong>
+        <button type="button" disabled={busy || disabled} onClick={() => void logout()}>
+          {busy ? "Signing out…" : "Sign out"}
+        </button>
+        {error && <p className="error" role="alert">{error}</p>}
+      </div>
+    </details>
   );
 }

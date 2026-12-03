@@ -2,6 +2,11 @@
 
 ## 2026-12-03
 
+- **Update**. Moved workspace account access to the lower-left and condensed the desktop research navigation into an icon rail with a labeled History action and an expanded view for the saved library.
+
+- **Update**. Added an opening-screen example brief that updates when visitors try the television or laptop request, with motion tied to the selection.
+
+- **Update**. Refreshed the research workspace with a purchase composer, segmented stages, a collapsible mobile research library, and a high-contrast decision canvas. The phone layout prioritizes the product list and selected evidence, with a sticky stage bar and larger controls. Translucent controls sit over warm reading surfaces, and the map highlights the connection to the selected product. See the [design guidance](../DESIGN.md).
 - **Update**. Connected Decision analysis to optional research specialists, revision-checked evidence persistence, and an explanation of the same report. Tested the [adapter handoff](playbooks/mert-agent-workflow.md) with local callbacks.
 - **Verification**. A local browser smoke test displayed a cited review and an eligible TV after its price was collected from a test callback. The TV remained eligible after reload.
 - **Update**. Added dedicated sign-in and registration screens, with an explicit guest workspace entry.

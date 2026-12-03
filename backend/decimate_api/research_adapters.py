@@ -4,7 +4,8 @@ from typing import NamedTuple, Protocol
 
 from .budget_intent import normalized, read_budget
 from .needs_analysis import budget_reading
-from .research_models import Brief, Candidate, Category, Evidence, EvidenceField, now
+from .product_needs import parse_optional_needs
+from .research_models import AttributeEvidence, Brief, Candidate, Category, Evidence, EvidenceField, now
 
 
 class BriefInterpreter(Protocol):
@@ -29,22 +30,29 @@ _PREFERENCES = {
     "Portability": ("portability", "portable", "taşınabilir", "hafif"),
     "Battery life": ("battery life", "pil ömrü"),
 }
-_SCREEN = re.compile(r'(?<![\d.,])(\d{1,3}(?:[.,]\d+)?)\s*(?:inches\b|inch\b|inç\b|["″])')
+_SCREEN = re.compile(
+    r'(?<![\d.,])(\d{1,3}(?:[.,]\d+)?)\s*(?:inches\b|inch\b|inç\b|["″])'
+    r'(?!\s+(?:genişlik\w*|yükseklik\w*|derinlik\w*|wide|width|height|depth)\b)',
+)
+_PHYSICAL_SIZE = re.compile(r'\b(?:genişlik\w*|yükseklik\w*|derinlik\w*|width|height|depth)\s*[:=]?\s*$')
 
 
 def extract_demo_brief(request: str, *, budget_reply: bool = False, screen_reply: bool = False) -> Brief:
     text = normalized(request)
     standalone = text.strip().rstrip(".!?")
     category = next((name for name, pattern in _CATEGORY.items() if re.search(pattern, text)), "other")
-    screen = _SCREEN.search(text)
+    screen = next((match for match in _SCREEN.finditer(text) if not _PHYSICAL_SIZE.search(text[:match.start()])), None)
     if not screen and screen_reply:
         screen = re.fullmatch(r"(\d{1,3}(?:[.,]\d+)?)", standalone)
     size = float(screen[1].replace(",", ".")) if screen else None
     preferences = [label for label, phrases in _PREFERENCES.items() if any(phrase in text for phrase in phrases)]
+    use_cases, requirements = parse_optional_needs(request)
     brief = Brief(
         category=category,
         min_screen_inches=size if size is not None and 0 < size <= 200 else None,
         preferences=preferences,
+        use_cases=use_cases,
+        requirements=requirements,
     )
     return budget_reading(brief, read_budget(request, reply=budget_reply))
 
@@ -80,6 +88,21 @@ _LAPTOPS = (
     Item("flex-13", "Flex 13", 34_500, 13.3, "Smallest screen in the sample."),
 )
 
+_CATALOG_ATTRIBUTES = {
+    "vista-55": ("Black", "123 cm", ("Movies", "Gaming")),
+    "compact-43": ("Black", "97 cm", ("Movies",)),
+    "frame-55": ("White", "122 cm", ("Movies", "Gaming")),
+    "unclear-50": ("Gray", None, ("Movies",)),
+    "balanced-50": ("Black", "112 cm", ("Movies", "Gaming")),
+    "archive-55": ("Silver", "123 cm", ("Movies",)),
+    "travel-14": ("Silver", "31 cm", ("Travel", "University", "Work")),
+    "work-16": ("Black", "36 cm", ("Programming", "Work")),
+    "basic-15": ("Black", "36 cm", ("University", "Work")),
+    "studio-16": ("Gray", "36 cm", ("Design", "Video editing", "Programming")),
+    "unclear-14": ("Silver", "32 cm", ("Travel", "Work")),
+    "flex-13": ("White", "30 cm", ("University", "Travel")),
+}
+
 
 class FixtureCatalog:
     def discover(self, brief: Brief) -> list[Candidate]:
@@ -102,5 +125,14 @@ class FixtureCatalog:
                     if field == "price_try" and item.old_price else checked_at,
                     mode="fixture",
                 ))
-            candidates.append(Candidate(id=item.id, name=item.name, note=item.note, evidence=evidence))
+            color, width, uses = _CATALOG_ATTRIBUTES[item.id]
+            specs = [("Color", color), ("Width", width), *(("Use", value) for value in uses)]
+            attributes = [
+                AttributeEvidence(
+                    id=f"{item.id}-attribute-{index}", name=name, value=value,
+                    verification="verified", source_label="Synthetic demo catalog",
+                )
+                for index, (name, value) in enumerate(specs) if value is not None
+            ]
+            candidates.append(Candidate(id=item.id, name=item.name, note=item.note, evidence=evidence, attributes=attributes))
         return candidates

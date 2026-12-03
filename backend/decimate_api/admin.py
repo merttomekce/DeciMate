@@ -14,7 +14,7 @@ from starlette.concurrency import run_in_threadpool
 from .activity import Activity, Area, Outcome, list_activity
 from .compatibility import CompatibilityAssessment, assess_compatibility
 from .local_accounts import AccountSession, LocalAccounts, ManagedAccount, require_local_request
-from .research_models import CandidateStatus, Category, Constraint, EventKind, Evidence, NeedsField, NeedsReading, NeedsTurn
+from .research_models import AttributeEvidence, CandidateStatus, Category, Constraint, EventKind, Evidence, NeedsField, NeedsReading, NeedsTurn
 from .research_store import ResearchStore
 
 
@@ -66,6 +66,7 @@ class AuditProductDetails(BaseModel):
     model_code: str | None
     saved_reason: str
     evidence: list[Evidence]
+    attributes: list[AttributeEvidence]
 
 
 class AuditFollowUp(BaseModel):
@@ -220,11 +221,12 @@ def admin_router(
                 AuditProduct(
                     id=item.id, name=item.name if include_details else f"Product {number}",
                     status=item.status, failed_constraints=item.failed_constraints,
-                    evidence_count=len(item.evidence),
-                    verified_count=sum(fact.verification == "verified" for fact in item.evidence),
+                    evidence_count=len(item.evidence) + len(item.attributes),
+                    verified_count=sum(fact.verification == "verified" for fact in (*item.evidence, *item.attributes)),
                     checks=assess_compatibility(research.brief, item) if research.confirmed else None,
                     details=AuditProductDetails(
-                        description=item.note, model_code=item.model_code, saved_reason=item.reason, evidence=item.evidence,
+                        description=item.note, model_code=item.model_code, saved_reason=item.reason,
+                        evidence=item.evidence, attributes=item.attributes,
                     ) if include_details else None,
                 )
                 for number, item in enumerate(research.candidates, start=1)

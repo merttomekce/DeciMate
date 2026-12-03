@@ -166,6 +166,52 @@ class ModelConnectionTest(TestCase):
         self.assertIsNone(draft["brief"]["budget_try"])
         self.assertIn("the most you want to spend", draft["follow_up"])
 
+    def test_model_grounded_requirements_and_live_search_refresh_preserve_saved_product(self) -> None:
+        self.client.post(f"{BASE}/session", json={
+            "mode": "local", "base_url": "http://localhost:8001/v1", "model": "test-model",
+        })
+        self.model_responses["Turn the user's buying request"] = json.dumps({
+            "brief": {
+                "category": "television", "budget_try": 30_000, "use_cases": ["Movies"],
+                "requirements": [{"name": "Width", "value": "120 cm", "comparison": "at_most", "required": True}],
+            },
+            "follow_up": "What color would you prefer?",
+        })
+        draft = self.client.post(f"{BASE}/research", json={
+            "request": "A TV under 30,000 TL for movies. Width must be at most 120 cm.",
+        }).json()
+        self.assertIsNone(draft["follow_up"])
+        self.assertEqual(draft["brief"]["use_cases"], ["Movies"])
+        path = f"/api/research/{draft['id']}"
+        model_path = f"{BASE}/research/{draft['id']}"
+        self.assertEqual(self.client.put(path + "/brief", json=draft["brief"]).status_code, 200)
+        self.model_responses["Extract products"] = json.dumps({"candidates": [{
+            "source_index": 0, "name": "North 50", "price_try": {"value": 28_000, "quote": "28,000 TL"},
+            "attributes": [
+                {"name": "Width", "value": "118 cm", "quote": "118 cm wide"},
+                {"name": "Depth", "value": "20 cm", "quote": "120 cm deep"},
+            ],
+        }]})
+        sources = {"sources": [{"url": "https://catalog.example/north", "text": "North 50, 28,000 TL, 118 cm wide, 120 cm deep.", "checked": True}]}
+        first = self.client.post(model_path + "/run", json=sources)
+        self.assertEqual(first.status_code, 200, first.text)
+        product = first.json()["candidates"][0]
+        self.assertEqual(product["status"], "active")
+        self.assertEqual([item["name"] for item in product["attributes"]], ["Width"])
+        self.assertEqual(self.client.get(f"{path}/evidence/{product['attributes'][0]['id']}").json()["value"], "118 cm")
+        self.assertEqual(self.client.post(path + f"/candidates/{product['id']}/decision", json={"action": "shortlist"}).status_code, 200)
+
+        self.model_responses["Turn the user's buying request"] = json.dumps({"brief": {"budget_try": 35_000}})
+        edited = self.client.post(model_path + "/needs-reply", json={"turn_count": 0, "answer": "Raise the budget to 35,000 TL."})
+        self.assertEqual(edited.status_code, 200, edited.text)
+        self.assertTrue(edited.json()["refresh_pending"])
+        self.assertTrue(edited.json()["candidates"][0]["on_shortlist"])
+        refreshed = self.client.post(model_path + "/run", json=sources)
+        self.assertEqual(refreshed.status_code, 200, refreshed.text)
+        self.assertFalse(refreshed.json()["refresh_pending"])
+        self.assertEqual(len(refreshed.json()["candidates"]), 1)
+        self.assertTrue(refreshed.json()["candidates"][0]["on_shortlist"])
+
     def test_local_profiles_survive_process_restart_without_provider_keys(self) -> None:
         url = f"{BASE}/profiles"
         account = self.client.post("/api/account/register", json={"username": "tester", "password": "test-password"})

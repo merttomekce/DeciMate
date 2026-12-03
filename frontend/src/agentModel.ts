@@ -1,4 +1,4 @@
-import type { NeedsReply, Research } from "./research";
+import type { Constraint, NeedsReply, Research } from "./research";
 
 export const cloudProviders = [
   ["openai", "OpenAI"],
@@ -38,7 +38,8 @@ export interface AgentAnalysis {
     candidate_id: string;
     status: "eligible" | "incompatible" | "pending";
     checks: {
-      constraint: "budget" | "screen";
+      constraint: Constraint;
+      requirement?: string | null;
       outcome: "pass" | "fail" | "pending";
       reason: string;
       evidence_ids: string[];

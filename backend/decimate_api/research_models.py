@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field, HttpUrl, StringConstraints, computed_fiel
 
 Category = Literal["television", "laptop", "monitor", "headphones", "smartphone", "other"]
 CandidateStatus = Literal["active", "pending", "eliminated", "shortlisted"]
-Constraint = Literal["budget", "screen"]
+Constraint = Literal["budget", "screen", "requirements"]
 EvidenceField = Literal["price_try", "screen_inches"]
 EventKind = Literal[
     "brief_confirmed", "brief_changed", "research_completed", "candidate_added", "candidate_evaluated",
@@ -14,9 +14,11 @@ EventKind = Literal[
     "user_eliminated", "user_shortlisted", "decision_reversed",
     "final_selected", "final_cleared",
 ]
-NeedsField = Literal["category", "budget", "screen", "model"]
+NeedsField = Literal["category", "budget", "screen", "model", "revision"]
 MAX_NEEDS_TURNS = 12
+MAX_CONVERSATION_TURNS = 80
 ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]
+AttributeName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
 
 
 def now() -> datetime:
@@ -33,14 +35,23 @@ class ResearchRequest(BaseModel):
 
 
 class NeedsAnswer(BaseModel):
-    turn_count: int = Field(ge=0, le=MAX_NEEDS_TURNS)
+    turn_count: int = Field(ge=0, le=MAX_CONVERSATION_TURNS)
     answer: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2_000)] | None = None
+    brief_version: int | None = Field(default=None, ge=0)
 
 
 class NeedsTurn(BaseModel):
     field: NeedsField
-    question: str
+    question: str | None
     answer: str | None
+    response: str | None = None
+
+
+class Requirement(BaseModel):
+    name: AttributeName
+    value: ShortText
+    required: bool = False
+    comparison: Literal["match", "at_most", "at_least"] = "match"
 
 
 class Brief(BaseModel):
@@ -49,6 +60,8 @@ class Brief(BaseModel):
     budget_try: int | None = Field(default=None, gt=0, le=100_000_000)
     min_screen_inches: float | None = Field(default=None, gt=0, le=200)
     preferences: list[ShortText] = Field(default_factory=list, max_length=12)
+    use_cases: list[ShortText] = Field(default_factory=list, max_length=12)
+    requirements: list[Requirement] = Field(default_factory=list, max_length=20)
 
 
 class NeedsReading(BaseModel):
@@ -69,12 +82,24 @@ class Evidence(BaseModel):
     mode: Literal["fixture", "manual", "live"]
 
 
+class AttributeEvidence(BaseModel):
+    id: str
+    name: AttributeName
+    value: ShortText
+    verification: Literal["verified", "unverified"]
+    source_label: str
+    source_url: str | None = None
+    quote: str | None = None
+
+
 class Candidate(BaseModel):
     id: str
     name: str
     note: str
     model_code: ShortText | None = None
     evidence: list[Evidence]
+    attributes: list[AttributeEvidence] = Field(default_factory=list)
+    preference_matches: list[ShortText] = Field(default_factory=list)
     status: CandidateStatus = "active"
     failed_constraints: list[Constraint] = Field(default_factory=list)
     reason: str = ""
@@ -104,11 +129,14 @@ class Research(BaseModel):
     brief: Brief
     follow_up: str | None = None
     needs_field: NeedsField | None = None
-    needs_turns: list[NeedsTurn] = Field(default_factory=list, max_length=MAX_NEEDS_TURNS)
-    needs_readings: list[NeedsReading] = Field(default_factory=list, max_length=MAX_NEEDS_TURNS + 1)
+    needs_turns: list[NeedsTurn] = Field(default_factory=list, max_length=MAX_CONVERSATION_TURNS)
+    needs_readings: list[NeedsReading] = Field(default_factory=list, max_length=MAX_CONVERSATION_TURNS + 1)
     budget_clarification: bool = False
+    pending_brief: Brief | None = None
+    brief_version: int = 0
     confirmed: bool = False
     researched: bool = False
+    refresh_pending: bool = False
     candidates: list[Candidate] = Field(default_factory=list)
     history: list[DecisionEvent] = Field(default_factory=list)
     selection: str | None = None
@@ -116,7 +144,8 @@ class Research(BaseModel):
     @computed_field
     @property
     def needs_exhausted(self) -> bool:
-        return bool(self.follow_up and len(self.needs_turns) >= MAX_NEEDS_TURNS)
+        limit = MAX_CONVERSATION_TURNS if self.confirmed else MAX_NEEDS_TURNS
+        return len(self.needs_turns) >= limit
 
     @model_validator(mode="after")
     def restore_legacy_choices(self) -> "Research":

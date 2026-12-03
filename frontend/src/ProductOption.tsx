@@ -31,6 +31,7 @@ export function ProductOption({ item, research, surface = "results", busy, onCho
         {screen?.value != null && <span>{evidenceValue(screen)}</span>}
       </p>
       {reason && <p className="muted">{reason}</p>}
+      {item.preference_matches.length > 0 && <p className="product-preferences">Matches preferences · {item.preference_matches.join(" · ")}</p>}
       <details>
         <summary>Price, specs and sources</summary>
         <CandidateEvidence candidate={item} researchId={research.id} />

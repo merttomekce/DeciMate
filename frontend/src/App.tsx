@@ -203,13 +203,16 @@ function Workspace({ account, onAccountChange }: {
     setProgress(null);
   }
 
-  async function confirmAndFind(current: Research, brief: Brief) {
-    const next = await perform("I’ll use these details for the search…", () => saveBrief(current.id, brief));
-    if (next && !next.researched) await findProducts(next);
+  async function confirmAndFind(current: Research, brief: Brief, version = current.brief_version) {
+    const next = await perform("I’ll use these details for the search…", () => saveBrief(current.id, brief, version));
+    if (next && (!next.researched || next.refresh_pending) && !next.follow_up) await findProducts(next);
+    return next !== null;
   }
 
   async function advance(next: Research | null) {
-    if (next && !next.follow_up && next.brief.category !== "other") await confirmAndFind(next, next.brief);
+    if (!next || next.follow_up || next.brief.category === "other") return;
+    if (!next.confirmed) await confirmAndFind(next, next.brief);
+    else if (!next.researched || next.refresh_pending) await findProducts(next);
   }
 
   function startNew() {
@@ -300,7 +303,7 @@ function Workspace({ account, onAccountChange }: {
         <WorkspaceAccount status={account} disabled={!!busy} onSignOut={onAccountChange} />
       </aside>
 
-      <main className="workspace">
+      <main className={"workspace" + (research && !onShortlistPage ? " workspace-research" : "")}>
         {onShortlistPage ? <>
           {busy === loadingSaved && <p role="status">Loading your shortlist…</p>}
           {error && <p className="error" role="alert">{error}</p>}
@@ -321,12 +324,13 @@ function Workspace({ account, onAccountChange }: {
         {research && <ShoppingConversation key={research.id} research={research} {...productActions}
           status={progress ?? (busy === savingProduct ? null : busy)} error={error} shortlistUrl={shortlistUrl}
           onReply={async (answer) => {
-            const payload = { answer, turn_count: research.needs_turns.length };
+            const payload = { answer, turn_count: research.needs_turns.length, brief_version: research.brief_version };
             const send = research.mode === "model" && answer !== null ? replyWithModel : replyToNeeds;
             const next = await perform("I’m updating your search…", () => send(research.id, payload));
             await advance(next);
             return next !== null;
           }}
+          onEdit={(brief, version) => confirmAndFind(research, brief, version)}
           onContinue={() => void confirmAndFind(research, research.brief)}
           onRun={() => void findProducts(research)}
         />}

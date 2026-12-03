@@ -3,7 +3,8 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 _NUMBER = r"\d+(?:[.,\s]\d{3})*(?:[.,]\d{1,2})?"
-_THOUSANDS = r"\s*(?:k|bin)\b"
+_THOUSAND_SUFFIX = r"(?:k|bin(?:['’]?[ei])?)"
+_THOUSANDS = rf"\s*{_THOUSAND_SUFFIX}\b"
 _AMOUNT = rf"{_NUMBER}(?:{_THOUSANDS})?"
 _CURRENCY = r"(?:₺|\b(?:tl|try|lira)\b)"
 _MONEY = re.compile(rf"(?<![\w.,])(?:(?P<before>{_AMOUNT})\s*{_CURRENCY}|{_CURRENCY}\s*(?P<after>{_AMOUNT}))")
@@ -44,12 +45,10 @@ def normalized(text: str) -> str:
 
 def _value(raw: str, *, shared_thousands: bool = False) -> int | None:
     amount = re.sub(r"\s", "", raw)
-    multiplier = 1
-    for suffix in ("bin", "k"):
-        if amount.endswith(suffix):
-            amount = amount.removesuffix(suffix)
-            multiplier = 1_000
-            break
+    suffix = re.search(_THOUSAND_SUFFIX + "$", amount)
+    multiplier = 1_000 if suffix else 1
+    if suffix:
+        amount = amount[:suffix.start()]
     pieces = re.split(r"[.,]", amount)
     if len(pieces) > 1 and len(pieces[-1]) <= 2:
         amount = "".join(pieces[:-1]) + "." + pieces[-1]

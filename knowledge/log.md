@@ -2,6 +2,8 @@
 
 ## 2026-12-03
 
+- **Update**. Added a split research workspace, editable needs, and in-chat revisions. The agent captures optional specifications and intended uses without asking for every field. Evidence checks distinguish explicit requirements from preferences and preserve shortlist decisions during changes.
+
 - **Update**. Distinguished minimum prices, ceilings and targets in Needs Analysis. Replaced the customer brief editor with conversational clarification and grouped results.
 
 - **Update**. Added administrator-owned test runs with extraction snapshots, product descriptions and compatibility evidence. Kept removing a shortlist entry separate from hiding a result.

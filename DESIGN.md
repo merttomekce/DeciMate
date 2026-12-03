@@ -10,7 +10,7 @@ This document records shared design guidance for the landing page and the applic
 
 ## Application
 
-- Keep the first request, assistant questions, interpreted requirements and interactive results in one research conversation. Ask for clarification in the transcript. Use the decision map in the operator test and audit view.
+- Keep the first request and assistant questions in the left conversation pane after submission. Put editable requirements above interactive recommendations on the right. Keep the composer available for revisions, stack both panes on phones, and leave the opening composer layout in place. Use the decision map in the operator test and audit view.
 - Give the shortlist a dedicated navigation destination. Removing a shortlist item keeps it in chat results. Hide and restore products in the results view. Show evidence and uncertainty beside each result and keep detailed sources in a disclosure.
 - In administration, keep overview metrics close to their definitions. Give accounts, research audits and activity their own sections with keyboard-reachable filters and row actions.
 - Label shortlisted, pending, and eliminated candidates in text. Use color as a secondary cue and keep keyboard focus visible. Explain uncertainty in the candidate's own context.

@@ -6,7 +6,7 @@ import { AdminResearchLab } from "./AdminResearchLab";
 import { CandidateEvidence } from "./CandidateDetails";
 import { DecisionMap } from "./DecisionMap";
 import { NeedsSummary } from "./NeedsSummary";
-import { categoryLabel, openResearch, type Brief, type Candidate, type Evidence, type Research } from "./research";
+import { categoryLabel, openResearch, type Brief, type Candidate, type Constraint, type Evidence, type Research } from "./research";
 
 type ManagedAccount = {
   id: string; username: string; admin: boolean; enabled: boolean; active_sessions: number; last_sign_in: string | null;
@@ -18,13 +18,13 @@ type RunSummary = {
 };
 type AccountPage = { accounts: ManagedAccount[]; next_offset: number | null };
 type RunsPage = { runs: RunSummary[]; next_offset: number | null };
-type Check = { constraint: "budget" | "screen"; outcome: "pass" | "fail" | "pending"; reason: string; evidence_ids: string[] };
+type Check = { constraint: Constraint; requirement?: string | null; outcome: "pass" | "fail" | "pending"; reason: string; evidence_ids: string[] };
 type ProductAudit = Pick<Candidate, "id" | "name" | "status" | "failed_constraints"> & {
   evidence_count: number; verified_count: number;
   checks: { status: "eligible" | "incompatible" | "pending"; checks: Check[] } | null;
-  details: { description: string; model_code: string | null; saved_reason: string; evidence: Evidence[] } | null;
+  details: { description: string; model_code: string | null; saved_reason: string; evidence: Evidence[]; attributes: Candidate["attributes"] } | null;
 };
-type FollowUpField = "category" | "budget" | "screen" | "model";
+type FollowUpField = "category" | "budget" | "screen" | "model" | "revision";
 type RunAudit = {
   confirmed: boolean;
   brief: Pick<Brief, "min_budget_try" | "budget_try" | "min_screen_inches">;
@@ -46,7 +46,7 @@ type Overview = {
 
 const stateLabel = { active: "Matching", shortlisted: "Shortlisted", eliminated: "Excluded", pending: "Pending" };
 const outcomeLabel = { pass: "Passed", fail: "Failed", pending: "Pending" };
-const fieldLabel = { category: "Product category", budget: "Budget", screen: "Screen size", model: "Model follow-up" };
+const fieldLabel = { category: "Product category", budget: "Budget", screen: "Screen size", model: "Model follow-up", revision: "Requirements updated" };
 const views = { overview: "Overview", accounts: "Accounts", research: "Research", activity: "Activity log" };
 type View = keyof typeof views;
 
@@ -406,8 +406,8 @@ function AuditPanel({ run, revision, focusOnOpen, onClose, onActivity, onResume 
           <p className="muted">Saved status: {stateLabel[product.status]} · {product.verified_count} of {product.evidence_count} evidence records marked verified</p>
           <h3>Current constraint checks</h3>
           {product.checks?.checks.length ? <ul className="admin-list admin-checks">{product.checks.checks.map((check) => (
-            <li key={check.constraint}>
-              <div><strong>{check.constraint === "budget" ? "Budget" : "Screen size"}</strong>
+            <li key={check.constraint + (check.requirement ?? "")}>
+              <div><strong>{check.requirement ?? (check.constraint === "budget" ? "Budget" : "Screen size")}</strong>
                 <p className="muted">{check.reason}</p>
                 <small className="muted">{check.evidence_ids.length} referenced evidence {check.evidence_ids.length === 1 ? "record" : "records"}</small>
               </div>

@@ -12,7 +12,9 @@ export function DecisionMap({
   research: {
     confirmed: boolean;
     brief: Pick<Brief, "min_budget_try" | "budget_try" | "min_screen_inches">;
-    candidates: Pick<Candidate, "id" | "name" | "status" | "failed_constraints">[];
+    candidates: (Pick<Candidate, "id" | "name" | "status" | "failed_constraints"> & {
+      checks?: { checks: { constraint: Candidate["failed_constraints"][number]; outcome: string }[] } | null;
+    })[];
   };
   selected: string | null;
   onSelect: (id: string) => void;
@@ -36,21 +38,22 @@ export function DecisionMap({
   const edges: Edge[] = [];
   const floor = research.brief.min_budget_try?.toLocaleString();
   const ceiling = research.brief.budget_try?.toLocaleString();
+  const constraints = [];
   if (floor || ceiling) {
     const label = floor && ceiling ? floor + "–" + ceiling + " TL" : floor ? "Price ≥ " + floor + " TL" : "Price ≤ " + ceiling + " TL";
-    nodes.push({
-      id: "budget", position: { x: compact ? 0 : 100, y: 75 },
-      data: { label },
-    });
-    edges.push({ id: "brief-budget", source: "brief", target: "budget" });
+    constraints.push({ id: "budget", label });
   }
   if (research.brief.min_screen_inches !== null) {
-    nodes.push({
-      id: "screen", position: { x: compact ? columnGap : 370, y: 75 },
-      data: { label: "Screen ≥ " + research.brief.min_screen_inches + " in" },
-    });
-    edges.push({ id: "brief-screen", source: "brief", target: "screen" });
+    constraints.push({ id: "screen", label: "Screen ≥ " + research.brief.min_screen_inches + " in" });
   }
+  if (research.candidates.some((candidate) => candidate.checks?.checks.some((check) => check.constraint === "requirements"))) {
+    constraints.push({ id: "requirements", label: "Required specifications" });
+  }
+  const constraintRows = Math.ceil(constraints.length / columns);
+  constraints.forEach(({ id, label }, index) => {
+    nodes.push({ id, position: { x: (index % columns) * columnGap, y: 75 + Math.floor(index / columns) * 62 }, data: { label } });
+    edges.push({ id: "brief-" + id, source: "brief", target: id });
+  });
   research.candidates.forEach((candidate, index) => {
     nodes.push({
       id: candidate.id,
@@ -58,12 +61,14 @@ export function DecisionMap({
       targetPosition: Position.Top,
       position: {
         x: (index % columns) * columnGap,
-        y: 158 + Math.floor(index / columns) * (compact ? 75 : 92),
+        y: 158 + Math.max(0, constraintRows - 1) * 62 + Math.floor(index / columns) * (compact ? 75 : 92),
       },
       data: { label: <><strong>{candidate.name}</strong><small>{candidate.status}</small></> },
       className: "candidate-node " + candidate.status + (candidate.id === selected ? " chosen" : ""),
     });
-    const parents = candidate.failed_constraints.length ? candidate.failed_constraints : ["brief"];
+    const waiting = candidate.checks?.checks.filter((check) => check.outcome === "pending").map((check) => check.constraint) ?? [];
+    const links = candidate.failed_constraints.length ? candidate.failed_constraints : waiting;
+    const parents = links.length ? [...new Set(links)] : ["brief"];
     for (const parent of parents) {
       edges.push({
         id: parent + "-" + candidate.id,

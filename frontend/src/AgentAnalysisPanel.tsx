@@ -92,7 +92,7 @@ export function AgentAnalysisPanel({ research, connected, onUpdate }: {
               return <li key={item.candidate_id}>
                 <strong>{name ?? item.candidate_id}</strong> · {item.status}
                 <ul>{item.checks.map((check) =>
-                  <li key={check.constraint}>{check.reason}{sources(check.evidence_ids)}</li>,
+                  <li key={check.constraint + (check.requirement ?? "")}>{check.reason}{sources(check.evidence_ids)}</li>,
                 )}</ul>
               </li>;
             })}</ul>

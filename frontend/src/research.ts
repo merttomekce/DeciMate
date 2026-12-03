@@ -9,6 +9,8 @@ export const categories = [
 
 export type Category = (typeof categories)[number][0];
 export type CandidateStatus = "active" | "pending" | "eliminated" | "shortlisted";
+export type Constraint = "budget" | "screen" | "requirements";
+export type Requirement = { name: string; value: string; required: boolean; comparison: "match" | "at_most" | "at_least" };
 
 export interface Brief {
   category: Category;
@@ -16,6 +18,8 @@ export interface Brief {
   budget_try: number | null;
   min_screen_inches: number | null;
   preferences: string[];
+  use_cases: string[];
+  requirements: Requirement[];
 }
 
 export interface Evidence {
@@ -36,12 +40,24 @@ export interface Candidate {
   note: string;
   model_code?: string | null;
   evidence: Evidence[];
+  attributes: AttributeEvidence[];
+  preference_matches: string[];
   status: CandidateStatus;
-  failed_constraints: ("budget" | "screen")[];
+  failed_constraints: Constraint[];
   reason: string;
   can_undo: boolean;
   on_shortlist: boolean;
   dismissed: boolean;
+}
+
+export interface AttributeEvidence {
+  id: string;
+  name: string;
+  value: string;
+  verification: "verified" | "unverified";
+  source_label: string;
+  source_url: string | null;
+  quote?: string | null;
 }
 
 export interface ResearchSummary {
@@ -51,8 +67,8 @@ export interface ResearchSummary {
   shortlisted: number;
 }
 
-export type NeedsReply = { turn_count: number; answer: string | null };
-export type NeedsField = "category" | "budget" | "screen" | "model";
+export type NeedsReply = { turn_count: number; answer: string | null; brief_version?: number };
+export type NeedsField = "category" | "budget" | "screen" | "model" | "revision";
 
 export interface Research {
   id: string;
@@ -63,9 +79,11 @@ export interface Research {
   needs_field: NeedsField | null;
   needs_exhausted: boolean;
   follow_up: string | null;
-  needs_turns: { field: NeedsField; question: string; answer: string | null }[];
+  needs_turns: { field: NeedsField; question: string | null; answer: string | null; response?: string | null }[];
+  brief_version: number;
   confirmed: boolean;
   researched: boolean;
+  refresh_pending: boolean;
   candidates: Candidate[];
   history: {
     id: string;
@@ -132,8 +150,8 @@ export const openResearch = (id: string, signal?: AbortSignal) =>
 export const draftResearch = (message: string, test = false) => request<Research>("", json("POST", { request: message, test }));
 export const replyToNeeds = (id: string, payload: NeedsReply) =>
   request<Research>("/" + encodeURIComponent(id) + "/needs-reply", json("POST", payload));
-export const saveBrief = (id: string, brief: Brief) =>
-  request<Research>("/" + id + "/brief", json("PUT", brief));
+export const saveBrief = (id: string, brief: Brief, version?: number) =>
+  request<Research>("/" + id + "/brief" + (version === undefined ? "" : "?version=" + version), json("PUT", brief));
 export type ProductAction = "eliminate" | "shortlist" | "undo";
 export const saveDecision = (id: string, candidateId: string, action: ProductAction, reason?: string) =>
   request<Research>("/" + id + "/candidates/" + encodeURIComponent(candidateId) + "/decision", json("POST", { action, reason }));

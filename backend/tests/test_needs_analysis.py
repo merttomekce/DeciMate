@@ -36,14 +36,11 @@ class NeedsAnalysisTest(TestCase):
         self.assertEqual(self.client.put(url + "/brief", json=replied["brief"]).status_code, 200)
         self.assertIn("event: complete", self.client.post(url + "/run").text)
 
-    def test_soft_budget_stays_a_preference_and_optional_answer_can_be_skipped(self) -> None:
-        draft, url = self.draft("35 bin lira civarı bir laptop arıyorum.")
+    def test_soft_budget_can_start_research_without_a_hard_ceiling(self) -> None:
+        draft, _ = self.draft("35 bin lira civarı bir laptop arıyorum.")
         self.assertIsNone(draft["brief"]["budget_try"])
         self.assertEqual(draft["brief"]["preferences"], ["Prefer a price around 35,000 TL"])
-        reply = self.client.post(url + "/needs-reply", json={"turn_count": 0, "answer": None})
-        self.assertEqual(reply.status_code, 200)
-        self.assertIsNone(reply.json()["follow_up"])
-        self.assertEqual(reply.json()["brief"], draft["brief"])
+        self.assertIsNone(draft["follow_up"])
 
     def test_first_message_can_finish_analysis_without_extra_input(self) -> None:
         draft, _ = self.draft("En fazla 30.000 TL, en az 50 inç televizyon. Film izlemek için.")
@@ -93,3 +90,59 @@ class NeedsAnalysisTest(TestCase):
         skipped = self.client.post(url + "/needs-reply", json={"turn_count": 1, "answer": "no maximum"}).json()
         self.assertIsNone(skipped["follow_up"])
         self.assertIsNone(skipped["brief"]["budget_try"])
+
+    def test_optional_details_are_captured_without_asking_for_other_specs(self) -> None:
+        draft, url = self.draft(
+            "35.000 TL bütçeyle film için siyah televizyon; genişliği en fazla 118 cm olmalı; HDMI: 2.1",
+        )
+        self.assertIsNone(draft["follow_up"])
+        self.assertIsNone(draft["brief"]["min_screen_inches"])
+        self.assertEqual(draft["brief"]["use_cases"], ["Movies"])
+        needs = {need["name"]: need for need in draft["brief"]["requirements"]}
+        self.assertEqual(needs["Color"]["value"], "siyah")
+        self.assertFalse(needs["Color"]["required"])
+        self.assertEqual(needs["Width"], {"name": "Width", "value": "118 cm", "required": True, "comparison": "at_most"})
+        self.assertEqual(needs["HDMI"]["value"], "2.1")
+        self.assertEqual(self.client.put(url + "/brief", json=draft["brief"]).status_code, 200)
+        self.assertIn("event: complete", self.client.post(url + "/run").text)
+        candidates = {item["id"]: item for item in self.client.get(url).json()["candidates"]}
+        self.assertEqual(candidates["vista-55"]["failed_constraints"], ["requirements"])
+        self.assertEqual(candidates["balanced-50"]["status"], "active")
+        self.assertIn("Color: siyah", candidates["balanced-50"]["preference_matches"])
+        self.assertIn("Movies", candidates["balanced-50"]["preference_matches"])
+        self.assertEqual(candidates["unclear-50"]["status"], "pending")
+
+    def test_chat_revision_and_editor_recheck_saved_candidates_in_same_session(self) -> None:
+        draft, url = self.draft("30 bin TL bütçeyle siyah televizyon; genişlik en fazla 118 cm.")
+        initial = self.client.put(url + "/brief", json=draft["brief"]).json()
+        self.assertIn("event: complete", self.client.post(url + "/run").text)
+        self.assertEqual(self.client.post(url + "/candidates/balanced-50/decision", json={"action": "shortlist"}).status_code, 200)
+        response = self.client.post(url + "/needs-reply", json={
+            "turn_count": 0, "brief_version": initial["brief_version"], "answer": "Fikrimi değiştirdim.",
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        pending = response.json()
+        self.assertEqual(pending["needs_field"], "revision")
+        self.assertTrue(pending["confirmed"])
+        response = self.client.post(url + "/needs-reply", json={
+            "turn_count": 1, "brief_version": pending["brief_version"],
+            "answer": "Bütçemi 35 bine çıkar. Siyah yerine beyaz. Genişlik en fazla 125 cm.",
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        updated = response.json()
+        self.assertEqual(updated["id"], draft["id"])
+        self.assertIsNone(updated["follow_up"])
+        self.assertEqual(updated["brief"]["budget_try"], 35_000)
+        self.assertEqual(updated["needs_turns"][-1]["response"], "I’ve updated your requirements and checked your saved results against them.")
+        candidates = {item["id"]: item for item in updated["candidates"]}
+        self.assertTrue(candidates["balanced-50"]["on_shortlist"])
+        self.assertEqual(candidates["frame-55"]["status"], "active")
+        self.assertIn("Color: beyaz", candidates["frame-55"]["preference_matches"])
+        edited = {**updated["brief"], "budget_try": 28_000}
+        self.assertEqual(self.client.put(url + "/brief", params={"version": initial["brief_version"]}, json=edited).status_code, 409)
+        response = self.client.put(url + "/brief", params={"version": updated["brief_version"]}, json=edited)
+        self.assertEqual(response.status_code, 200, response.text)
+        products = {item["id"]: item for item in response.json()["candidates"]}
+        self.assertTrue(products["balanced-50"]["on_shortlist"])
+        self.assertEqual(products["frame-55"]["status"], "eliminated")
+        self.assertEqual(self.client.get(url).json(), response.json())

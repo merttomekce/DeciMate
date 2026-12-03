@@ -32,7 +32,9 @@ npm run dev
 
 Open [the frontend](http://127.0.0.1:5173/). Vite forwards `/api` requests to FastAPI on port 8000 during local development. The [health response](http://127.0.0.1:8000/api/health) and [API documentation](http://127.0.0.1:8000/docs) are also available directly.
 
-Choose **Television** or **Laptop**, or describe your own purchase and select **Find products**. DeciMate asks for missing or conflicting details in the conversation. A minimum price, a maximum price and an approximate target have separate meanings. When the requirements are clear, DeciMate shows what it understood and searches. Results are grouped by whether they match, need verification, or fall outside the request. The demo uses synthetic records.
+Choose **Television** or **Laptop**, or describe a purchase and select **Find products**. Once the conversation starts, the desktop workspace keeps it on the left and shows editable needs and recommendations on the right. The conversation and results stack on smaller screens. To revise an existing search, send a message or select **Edit needs**. Existing shortlist choices are retained when the brief changes.
+
+DeciMate asks for the product type or missing price guidance, and clarifies conflicting limits. It accepts optional details such as color, width, weight, storage, and use cases. A minimum price, a maximum price and an approximate target have separate meanings. Use a label such as **Material: aluminum** for an extra requirement, or add it in the needs editor. Explicit requirements affect eligibility when supported by evidence. Supported preferences move products higher within matching results. Results are grouped by whether they match, need verification, or fall outside the request. The demo uses synthetic records.
 
 Use **Add to shortlist** to save candidates, including options that still need verification. Open **Shortlist** to compare up to three saved products from the same conversation. **Remove from shortlist** leaves the product in the conversation. **Hide from results** moves it to **Hidden by you**, where **Restore to results** brings it back. Choosing a product saves the final preference separately.
 
@@ -42,7 +44,7 @@ Research is saved locally in `backend/data/decimate.sqlite3`. Set `DECIMATE_DB_P
 
 Open **Model connection** and select **Cloud** to connect OpenAI, Anthropic, Gemini, or OpenRouter with a provider key. For **Local**, enter the model ID and a backend-reachable OpenAI-compatible endpoint, such as `http://127.0.0.1:11434/v1` for a locally running Ollama server. Use **Connect and test** to verify the configuration. [Model session details](knowledge/concepts/model-sessions.md)
 
-After connecting, select **New research** to use the model for the first brief and follow-up replies. Set `DECIMATE_TAVILY_API_KEY` in the backend process environment for connected-model discovery. Automatic search sends the product category and numeric constraints to Tavily, and the model extracts observations from the returned excerpts. These observations remain unverified. When search is unavailable, the confirmed brief stays saved for retry. The model API also accepts supplied excerpts for integration workflows.
+After connecting, select **New research** to use the model for the brief, follow-up replies, and revisions. Set `DECIMATE_TAVILY_API_KEY` in the backend process environment for connected-model discovery. Automatic search uses the category, numeric constraints and supported color and dimension terms. The model extracts observations from the returned excerpts. These observations remain unverified. When search is unavailable, the confirmed brief and any existing candidates stay saved for retry. The model API also accepts supplied excerpts for integration workflows.
 
 ### Create a local account
 

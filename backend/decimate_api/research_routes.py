@@ -2,7 +2,7 @@ import json
 from collections.abc import Callable, Iterator
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 
 from .decisions import add_candidate, apply_choice, complete_research, confirm_brief, select_candidate
@@ -10,7 +10,7 @@ from .local_accounts import LocalAccounts
 from .needs_analysis import initialize_needs, pending_field, record_reply
 from .research_adapters import BriefInterpreter, ResearchCatalog, extract_demo_brief
 from .research_models import (
-    Brief, Candidate, DecisionRequest, Evidence, ManualCandidateRequest, NeedsAnswer, Research, ResearchRequest,
+    AttributeEvidence, Brief, Candidate, DecisionRequest, Evidence, ManualCandidateRequest, NeedsAnswer, Research, ResearchRequest,
     ResearchSummary, SelectionRequest,
 )
 from .research_store import ResearchStore
@@ -85,8 +85,16 @@ def research_router(
         return mutate(research_id, owner, change)
 
     @router.put("/{research_id}/brief")
-    def update_brief(research_id: str, brief: Brief, owner: Owner) -> Research:
-        return mutate(research_id, owner, lambda state: confirm_brief(state, brief))
+    def update_brief(
+        research_id: str, brief: Brief, owner: Owner,
+        version: Annotated[int | None, Query(ge=0)] = None,
+    ) -> Research:
+        def change(state: Research) -> None:
+            if version is not None and version != state.brief_version:
+                raise ValueError("Your requirements changed in another tab. Reload and try again.")
+            confirm_brief(state, brief)
+
+        return mutate(research_id, owner, change)
 
     @router.post("/{research_id}/run")
     def run(research_id: str, request: Request, owner: Owner) -> StreamingResponse:
@@ -115,10 +123,10 @@ def research_router(
         )
 
     @router.get("/{research_id}/evidence/{evidence_id}")
-    def evidence(research_id: str, evidence_id: str, owner: Owner) -> Evidence:
+    def evidence(research_id: str, evidence_id: str, owner: Owner) -> Evidence | AttributeEvidence:
         state, _ = load(research_id, owner)
         for candidate in state.candidates:
-            for item in candidate.evidence:
+            for item in (*candidate.evidence, *candidate.attributes):
                 if item.id == evidence_id:
                     return item
         raise HTTPException(404, "Evidence not found.")

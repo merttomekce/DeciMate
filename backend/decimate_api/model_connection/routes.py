@@ -10,7 +10,7 @@ from starlette.concurrency import run_in_threadpool
 
 from ..agents.contracts import SpecialistAdapters, WorkflowReport
 from ..agents.workflow import build_research_graph
-from ..decisions import complete_research, record_specialist_evidence
+from ..decisions import complete_research, enrich_known_products, record_specialist_evidence
 from ..local_accounts import AccountSession, LocalAccounts, require_local_request, workspace_owner
 from ..needs_analysis import initialize_needs, pending_field, record_reply
 from ..research_models import NeedsAnswer, Research, ResearchRequest
@@ -187,7 +187,7 @@ def agent_model_router(
         if payload.test and (account is None or not account.account.admin):
             raise HTTPException(403, "Administrator access is required for test runs.")
         session = connected_session(request, account)
-        text = await call_model(session.connection, BRIEF_PROMPT, payload.request, tokens=900)
+        text = await call_model(session.connection, BRIEF_PROMPT, payload.request, tokens=1500)
         try:
             draft = DraftedBrief.model_validate_json(_model_json(text))
         except ValidationError:
@@ -215,14 +215,16 @@ def agent_model_router(
         context = json.dumps({
             "original_request": research.request,
             "current_brief": research.brief.model_dump(mode="json"),
+            "previous_proposal": research.pending_brief.model_dump(mode="json") if research.pending_brief else None,
+            "is_revision": research.confirmed,
             "question": research.follow_up,
             "answer": payload.answer,
         }, ensure_ascii=False)
         text = await call_model(
             session.connection,
-            BRIEF_PROMPT + " Interpret the answer in context. Report additions to the brief based on the answer. "
-            "Do not repeat known preferences or interpret an approximate price as a ceiling.",
-            context, tokens=900,
+            BRIEF_PROMPT + " Interpret the answer in context. Report only fields added or explicitly changed in this message. "
+            "Omit unchanged fields and do not repeat preferences or treat a price target as a ceiling.",
+            context, tokens=1500,
         )
         try:
             draft = DraftedBrief.model_validate_json(_model_json(text))
@@ -257,7 +259,7 @@ def agent_model_router(
             "brief": research.brief.model_dump(mode="json"),
             "sources": [source.text for source in sources],
         }, ensure_ascii=False)
-        output = await call_model(session.connection, SOURCE_PROMPT, messages, tokens=1800, limit=18_000)
+        output = await call_model(session.connection, SOURCE_PROMPT, messages, tokens=2600, limit=22_000)
         try:
             extracted = ExtractedResearch.model_validate_json(_model_json(output))
         except ValidationError:
@@ -269,8 +271,10 @@ def agent_model_router(
         for candidate in candidates:
             if candidate.id not in seen:
                 additions[candidate.id] = candidate
-        if not additions:
+        if not additions and not (research.refresh_pending and candidates):
             raise HTTPException(422, "No new products matched the available sources.")
+        if research.refresh_pending:
+            enrich_known_products(research, candidates)
         source_label = "the connected model and supplied excerpts" if payload else "the connected model and product search"
         complete_research(research, list(additions.values()), source_label=source_label)
         if not await run_in_threadpool(store.save, research, revision, owner):

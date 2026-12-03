@@ -6,7 +6,8 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel
 
-from .research_models import Brief, Candidate, Constraint, Evidence, EvidenceField, now
+from .product_needs import attribute_key, attribute_match, need_text
+from .research_models import AttributeEvidence, Brief, Candidate, Constraint, Evidence, EvidenceField, Requirement, now
 
 PRICE_MAX_AGE = timedelta(days=1)
 
@@ -16,6 +17,7 @@ class ConstraintCheck(BaseModel):
     outcome: Literal["pass", "fail", "pending"]
     reason: str
     evidence_ids: list[str]
+    requirement: str | None = None
 
 
 class CompatibilityAssessment(BaseModel):
@@ -39,6 +41,41 @@ def _valid_source(item: Evidence) -> bool:
         return url.scheme in ("http", "https") and bool(url.hostname)
     except ValueError:
         return False
+
+
+def _attribute_observations(need: Requirement, candidate: Candidate) -> list[AttributeEvidence]:
+    return [fact for fact in candidate.attributes if attribute_key(fact.name) == attribute_key(need.name)]
+
+
+def _requirement_check(need: Requirement, candidate: Candidate) -> ConstraintCheck:
+    facts = _attribute_observations(need, candidate)
+    verified = [fact for fact in facts if fact.verification == "verified"]
+    label = need_text(need)
+    outcomes = {attribute_match(need, fact.value) for fact in verified}
+    observed = ", ".join(dict.fromkeys(fact.value for fact in verified))
+    outcome: Literal["pass", "fail", "pending"]
+    if outcomes == {True}:
+        outcome, reason = "pass", f"Verified value {observed} meets {label}."
+    elif outcomes == {False}:
+        outcome, reason = "fail", f"Verified value {observed} does not meet {label}."
+    else:
+        outcome, reason = "pending", f"{label} needs comparable, verified evidence."
+    return ConstraintCheck(
+        constraint="requirements", requirement=need.name, outcome=outcome, reason=reason,
+        evidence_ids=[fact.id for fact in verified or facts],
+    )
+
+
+def matching_preferences(brief: Brief, candidate: Candidate) -> list[str]:
+    matches = [
+        need_text(need)[:240] for need in brief.requirements
+        if not need.required and _requirement_check(need, candidate).outcome == "pass"
+    ]
+    supported_uses = {
+        fact.value.casefold() for fact in candidate.attributes
+        if attribute_key(fact.name) == "use" and fact.verification == "verified"
+    }
+    return [*matches, *(use for use in brief.use_cases if use.casefold() in supported_uses)]
 
 
 def resolve_observation(candidate: Candidate, field: EvidenceField, *, at: datetime) -> Observation:
@@ -105,6 +142,7 @@ def assess_compatibility(
         checks.append(ConstraintCheck(
             constraint="screen", outcome=outcome, reason=reason, evidence_ids=list(screen.evidence_ids),
         ))
+    checks.extend(_requirement_check(need, candidate) for need in brief.requirements if need.required)
     outcomes = {check.outcome for check in checks}
     status = "incompatible" if "fail" in outcomes else "pending" if "pending" in outcomes else "eligible"
     return CompatibilityAssessment(candidate_id=candidate.id, status=status, checks=checks)

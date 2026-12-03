@@ -14,6 +14,7 @@ from .research_models import (
     ResearchSummary, SelectionRequest, SourcePassage,
 )
 from .research_store import ResearchStore
+from .review_sources import ReviewPage, extract_reviews
 from .review_agent import Classifier, ReviewAgentError, ReviewSummary, fixture_themes, summarize
 
 
@@ -98,6 +99,22 @@ def research_router(
         return StreamingResponse(
             events(), media_type="text/event-stream", headers={"Cache-Control": "no-store"},
         )
+
+    @router.post("/{research_id}/candidates/{candidate_id}/review-pages")
+    def import_review_page(research_id: str, candidate_id: str, page: ReviewPage, owner: Owner) -> dict[str, int]:
+        state, revision = load(research_id, owner)
+        candidate = _candidate(state, candidate_id)
+        if not state.confirmed or not candidate.model_code:
+            raise HTTPException(409, "Confirm the brief and supply an exact candidate model code.")
+        try:
+            reviews = extract_reviews(page, candidate.model_code)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if not reviews:
+            raise HTTPException(422, "No individually citable reviews matched this model.")
+        if not store.save(state, revision, owner=owner, sources=[(candidate_id, doc) for doc in reviews]):
+            raise HTTPException(409, "Research changed in another request. Reload and retry.")
+        return {"review_count": len(reviews)}
 
     @router.get("/{research_id}/review-summary")
     def review_summary(research_id: str, owner: Owner, model_code: str,

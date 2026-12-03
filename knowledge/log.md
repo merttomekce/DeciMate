@@ -2,6 +2,8 @@
 
 ## 2026-12-03
 
+- **Update**. Added [captured product-page review import](playbooks/review-synthesis.md#import-a-product-page) with model-scoped SQLite citations.
+
 - **Integration**. Merged account-scoped research and specialist analysis with SQLite passage storage and historical evidence.
 
 - **Update**. Connected Decision analysis to optional research specialists, revision-checked evidence persistence, and an explanation of the same report. Tested the [adapter handoff](playbooks/mert-agent-workflow.md) with local callbacks.

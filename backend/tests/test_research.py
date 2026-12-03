@@ -73,6 +73,29 @@ class ResearchTest(TestCase):
             params["limit"] = 0
             self.assertEqual(reopened.get(f"{url}/passages/search", params=params).status_code, 422)
 
+    def test_import_product_reviews_preserves_exact_model_and_review_url(self) -> None:
+        state = self.create("TV under 30,000 TL")
+        url = f"/api/research/{state['id']}"
+        self.confirm(url, state["brief"])
+        self.run_catalog(url)
+        page = {"url": "https://example.invalid/product", "html": """
+            <script type="application/ld+json">{"@graph":[
+              {"@type":"Product","model":"VISTA-55","review":[{"@id":"#r1"},
+                {"@type":"Review","reviewBody":"Without citation"}]},
+              {"@id":"#r1","@type":"Review","reviewBody":"Kurulum kolay."},
+              {"@type":"Product","model":"VISTA-50","review":{"@type":"Review",
+               "url":"#r2","reviewBody":"Diğer model."}}]}</script>"""}
+        endpoint = f"{url}/candidates/vista-55/review-pages"
+        response = self.client.post(endpoint, json=page)
+        self.assertEqual(response.json(), {"review_count": 1})
+        result = self.client.get(f"{url}/passages", params={"model_code": "VISTA-55"}).json()
+        imported = [row for row in result if row["mode"] == "manual"]
+        self.assertEqual(len(imported), 1)
+        self.assertEqual(imported[0]["text"], "Kurulum kolay.")
+        self.assertEqual(imported[0]["source_url"], "https://example.invalid/product#r1")
+        page["html"] = "<p>No structured reviews</p>"
+        self.assertEqual(self.client.post(endpoint, json=page).status_code, 422)
+
     def test_tv_journey_preserves_evidence_and_decisions_across_restart(self) -> None:
         research = self.create("I want a TV, at least 50 inches, up to 30,000 TL for movies.")
         url = f"/api/research/{research['id']}"

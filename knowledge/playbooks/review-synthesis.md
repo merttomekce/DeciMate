@@ -20,3 +20,9 @@ The model receives numbered passages from the full exact-model review corpus of 
 Each review needs a review-specific source URL. The latest observation for each URL contributes to the summary. Two paragraphs from one review count once per theme. A review giving both viewpoints can appear on both sides and still counts once in the theme total. A count of one is a single observation. A count of two or more indicates multiple distinct review URLs.
 
 The endpoint computes the summary on request. The local chat endpoint receives review text when model mode is requested. The current adapter supports keyless local services. The scraper integration and shared UI are subsequent milestones.
+
+## Import a product page
+
+Use `POST /api/research/{id}/candidates/{candidate_id}/review-pages` in the signed-in or guest workspace that owns the confirmed research. Supply the product URL in `url` and the captured page HTML in `html`. The first importer reads embedded JSON-LD Product records with nested Review entries or references in a top-level graph. It matches model, MPN or SKU in that order, requires a review-specific URL or fragment, and stores the review body with the import time and manual provenance. A 422 response indicates missing usable reviews or conflicting texts sharing a citation URL. Inspect the result with the model-scoped passages endpoint. Select model mode to synthesize imported reviews.
+
+The initial API test uses a synthetic HTML page with two variants. Automatic page fetching, rendered JavaScript reviews and retailer-specific source verification remain open.

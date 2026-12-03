@@ -1,4 +1,4 @@
-import { CandidateComparison } from "./ResearchViews";
+import { CandidateComparison, MAX_COMPARISON_PRODUCTS } from "./ResearchViews";
 import { ProductOption, type ProductActions } from "./ProductOption";
 import { categoryLabel, type Research, type ResearchSummary } from "./research";
 import { useState } from "react";
@@ -36,10 +36,10 @@ function SavedOptions({ research, chatUrl, ...actions }: ProductActions & { rese
   const [comparison, setComparison] = useState<string[] | null>(null);
   const saved = research.candidates.filter((item) => item.on_shortlist);
   const previous = research.candidates.find((item) => item.id === research.selection);
-  const selected = comparison === null ? saved.slice(0, 3).map((item) => item.id) :
+  const selected = comparison === null ? saved.slice(0, MAX_COMPARISON_PRODUCTS).map((item) => item.id) :
     comparison.filter((id) => saved.some((item) => item.id === id));
   function toggle(id: string) {
-    setComparison(selected.includes(id) ? selected.filter((item) => item !== id) : [...selected, id].slice(0, 3));
+    setComparison(selected.includes(id) ? selected.filter((item) => item !== id) : [...selected, id].slice(0, MAX_COMPARISON_PRODUCTS));
   }
   return (
     <>

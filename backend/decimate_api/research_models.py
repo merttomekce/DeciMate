@@ -71,6 +71,8 @@ class Candidate(BaseModel):
     failed_constraints: list[Constraint] = Field(default_factory=list)
     reason: str = ""
     can_undo: bool = False
+    on_shortlist: bool = False
+    dismissed: bool = False
 
 
 class DecisionEvent(BaseModel):
@@ -100,11 +102,27 @@ class Research(BaseModel):
     history: list[DecisionEvent] = Field(default_factory=list)
     selection: str | None = None
 
+    @model_validator(mode="after")
+    def restore_legacy_choices(self) -> "Research":
+        if all("on_shortlist" in item.model_fields_set for item in self.candidates):
+            return self
+        reversed_ids = {event.reverses for event in self.history if event.reverses}
+        choices = {
+            event.candidate_id: event.kind for event in self.history
+            if event.kind in ("user_eliminated", "user_shortlisted") and event.id not in reversed_ids
+        }
+        for item in self.candidates:
+            if "on_shortlist" not in item.model_fields_set:
+                item.on_shortlist = choices.get(item.id) == "user_shortlisted" or item.status == "shortlisted"
+                item.dismissed = choices.get(item.id) == "user_eliminated"
+        return self
+
 
 class ResearchSummary(BaseModel):
     id: str
     request: str
     category: Category
+    shortlisted: int = 0
 
 
 class DecisionRequest(BaseModel):

@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from sqlalchemy import JSON, URL, create_engine, select, update
+from sqlalchemy import JSON, URL, create_engine, func, select, update
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from .research_models import Research, ResearchSummary, now
@@ -58,10 +58,23 @@ class ResearchStore:
             snapshots = session.scalars(
                 select(ResearchRow.snapshot).where(ResearchRow.owner == owner).order_by(ResearchRow.updated_at.desc()),
             )
-            return [
-                ResearchSummary(id=data["id"], request=data["request"], category=data["brief"]["category"])
-                for data in snapshots
-            ]
+            return [self._summary(data) for data in snapshots]
+
+    @staticmethod
+    def _summary(data: dict) -> ResearchSummary:
+        items = data.get("candidates", [])
+        if all("on_shortlist" in item for item in items):
+            shortlisted = sum(item["on_shortlist"] for item in items)
+        else:
+            shortlisted = sum(item.on_shortlist for item in Research.model_validate(data).candidates)
+        return ResearchSummary(id=data["id"], request=data["request"], category=data["brief"]["category"], shortlisted=shortlisted)
+
+    def totals(self) -> tuple[int, int]:
+        with Session(self.engine) as session:
+            total, completed = session.execute(select(
+                func.count(ResearchRow.id), func.coalesce(func.sum(ResearchRow.snapshot["researched"].as_boolean()), 0),
+            )).one()
+            return total, completed
 
     def recent_for_audit(self, offset: int) -> list[tuple[Research, datetime]]:
         with Session(self.engine) as session:

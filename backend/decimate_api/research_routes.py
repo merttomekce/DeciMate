@@ -2,7 +2,7 @@ import json
 from collections.abc import Callable, Iterator
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 
 from .decisions import add_candidate, apply_choice, complete_research, confirm_brief, select_candidate
@@ -57,11 +57,12 @@ def research_router(
         return store.list(owner)
 
     @router.post("", status_code=201)
-    def create_session(payload: ResearchRequest, owner: Owner) -> Research:
+    def create_session(payload: ResearchRequest, request: Request, owner: Owner) -> Research:
         draft, follow_up = interpreter.draft(payload.request)
         state = Research(request=payload.request, brief=draft, follow_up=follow_up)
         initialize_needs(state)
         store.create(state, owner)
+        request.state.audit_target = state.id
         return state
 
     @router.get("/{research_id}")
@@ -84,7 +85,7 @@ def research_router(
         return mutate(research_id, owner, lambda state: confirm_brief(state, brief))
 
     @router.post("/{research_id}/run")
-    def run(research_id: str, owner: Owner) -> StreamingResponse:
+    def run(research_id: str, request: Request, owner: Owner) -> StreamingResponse:
         state, revision = load(research_id, owner)
         if state.mode != "demo":
             raise HTTPException(409, "Use model research for this session.")
@@ -94,6 +95,7 @@ def research_router(
             raise HTTPException(409, "This session already has demo research.")
 
         def events() -> Iterator[str]:
+            request.state.audit_failed = True
             yield _sse("progress", {"message": "Reading the confirmed brief."})
             candidates = catalog.discover(state.brief)
             yield _sse("progress", {"message": f"Loaded {len(candidates)} synthetic candidate records."})
@@ -101,6 +103,7 @@ def research_router(
             if not store.save(state, revision, owner):
                 yield _sse("error", {"message": "Research changed in another request. Reload and retry."})
                 return
+            request.state.audit_failed = False
             yield _sse("complete", state.model_dump(mode="json"))
 
         return StreamingResponse(
@@ -121,7 +124,8 @@ def research_router(
         return mutate(research_id, owner, lambda state: add_candidate(state, payload))
 
     @router.post("/{research_id}/candidates/{candidate_id}/decision")
-    def decide(research_id: str, candidate_id: str, decision: DecisionRequest, owner: Owner) -> Research:
+    def decide(research_id: str, candidate_id: str, decision: DecisionRequest, request: Request, owner: Owner) -> Research:
+        request.state.audit_decision = decision.action
         return mutate(research_id, owner, lambda state: apply_choice(state, _candidate(state, candidate_id), decision))
 
     @router.put("/{research_id}/selection")

@@ -77,7 +77,7 @@ export function NewResearchForm({ busy, modelConnected, onDraft }: {
             rows={3} required disabled={busy} />
           <div className="composer-footer">
             <button className="primary" disabled={busy || !request.trim()}>
-              {modelConnected ? "Start research chat" : "Start demo chat"} <WorkspaceIcon name="arrowUp" />
+              {modelConnected ? "Find products" : "Find demo products"} <WorkspaceIcon name="arrowUp" />
             </button>
           </div>
         </form>

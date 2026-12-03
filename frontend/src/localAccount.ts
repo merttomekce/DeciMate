@@ -19,3 +19,7 @@ export const authenticate = (action: "register" | "login", username: string, pas
   body: JSON.stringify({ username, password }),
 });
 export const signOut = () => request("logout", { method: "POST" });
+export const setupAdmin = (username: string, code: string, password: string) => request("admin-setup", {
+  method: "POST", headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ username, code, password }),
+});

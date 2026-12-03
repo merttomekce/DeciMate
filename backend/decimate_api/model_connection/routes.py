@@ -193,6 +193,7 @@ def agent_model_router(
         research = Research(request=payload.request, mode="model", brief=draft.brief, follow_up=draft.follow_up)
         initialize_needs(research)
         await run_in_threadpool(store.create, research, workspace_owner(account))
+        request.state.audit_target = research.id
         return research
 
     @router.post("/research/{research_id}/needs-reply")

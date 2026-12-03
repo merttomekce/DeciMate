@@ -2,6 +2,10 @@
 
 ## 2026-12-03
 
+- **Update**. Continued shopping conversations straight to product options and added a saved shortlist with comparison, dismissal, and restore actions.
+
+- **Update**. Added one-time local administrator setup, account and session controls, operational summaries, and a filterable activity log with CSV export.
+
 - **Update**. Added the local administrator workspace for decision checks, research audits and account access.
 
 - **Update**. Added persistent needs replies, a single shopping conversation, and automatic product discovery after brief confirmation.

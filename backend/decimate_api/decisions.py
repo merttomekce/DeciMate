@@ -41,6 +41,8 @@ def _evaluate(research: Research, candidate: Candidate) -> None:
     candidate.failed_constraints = [check.constraint for check in failed]
     candidate.reason = reason
     candidate.can_undo = choice is not None
+    candidate.on_shortlist = choice is not None and choice.kind == "user_shortlisted"
+    candidate.dismissed = choice is not None and choice.kind == "user_eliminated"
 
 
 def _evidence_ids(candidate: Candidate) -> list[str]:
@@ -170,8 +172,8 @@ def apply_choice(research: Research, candidate: Candidate, decision: DecisionReq
             kind="decision_reversed", reason=f"Undid user decision: {choice.reason}", reverses=choice.id,
         )
     elif decision.action == "shortlist":
-        if candidate.status != "active":
-            raise ValueError("Only active candidates can be shortlisted.")
+        if candidate.status not in ("active", "pending") or candidate.on_shortlist:
+            raise ValueError("Choose an available candidate that is not already on the shortlist.")
         event = DecisionEvent(
             kind="user_shortlisted", reason=decision.reason or "User added this candidate to the shortlist.",
         )

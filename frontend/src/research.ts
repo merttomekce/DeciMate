@@ -39,12 +39,15 @@ export interface Candidate {
   failed_constraints: ("budget" | "screen")[];
   reason: string;
   can_undo: boolean;
+  on_shortlist: boolean;
+  dismissed: boolean;
 }
 
 export interface ResearchSummary {
   id: string;
   request: string;
   category: Category;
+  shortlisted: number;
 }
 
 export type NeedsReply = { turn_count: number; answer: string | null };
@@ -54,6 +57,7 @@ export interface Research {
   request: string;
   mode: "demo" | "model";
   brief: Brief;
+  needs_field: "category" | "budget" | "screen" | "model" | null;
   follow_up: string | null;
   needs_turns: { field: string; question: string; answer: string | null }[];
   confirmed: boolean;
@@ -126,8 +130,9 @@ export const replyToNeeds = (id: string, payload: NeedsReply) =>
   request<Research>("/" + encodeURIComponent(id) + "/needs-reply", json("POST", payload));
 export const saveBrief = (id: string, brief: Brief) =>
   request<Research>("/" + id + "/brief", json("PUT", brief));
-export const saveDecision = (id: string, candidateId: string, action: "eliminate" | "shortlist" | "undo", reason?: string) =>
-  request<Research>("/" + id + "/candidates/" + candidateId + "/decision", json("POST", { action, reason }));
+export type ProductAction = "eliminate" | "shortlist" | "undo";
+export const saveDecision = (id: string, candidateId: string, action: ProductAction, reason?: string) =>
+  request<Research>("/" + id + "/candidates/" + encodeURIComponent(candidateId) + "/decision", json("POST", { action, reason }));
 export const saveSelection = (id: string, candidateId: string | null) =>
   request<Research>("/" + id + "/selection", json("PUT", { candidate_id: candidateId }));
 export const addCandidate = (id: string, candidate: ManualCandidate) =>

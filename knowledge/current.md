@@ -17,8 +17,9 @@ status: stable
 - Local visitors start on a dedicated sign-in screen. Registration and guest access have separate pages. Signing in opens the account workspace.
 - The Decision analysis route accepts configured specialist adapters for model research. It records validated evidence in SQLite and can explain the same report with a connected model. API tests exercise the integration with local callbacks.
 
-- The shopping conversation keeps needs replies in the same draft and runs product discovery after explicit confirmation. Each missing field has at most one follow-up. The customer sees a product list and source details. Connected-model discovery can use a backend-configured Tavily adapter.
-- The administrator workspace shows recent runs, follow-up fields, the decision map, and compatibility checks. It supports disabling standard local accounts and ending their active sessions. An operator grants or revokes the role on the API machine.
+- The shopping conversation keeps needs replies in the same draft. Selecting **Find products** starts the conversation and authorizes the search. The application confirms the assembled brief before calling discovery, with at most one follow-up per missing field. Connected-model discovery can use a backend-configured Tavily adapter.
+- A saved shortlist is scoped to each research conversation. Users can compare up to three saved options, review pending evidence, set aside products, restore them, and save a separate final choice.
+- The administrator workspace has an overview, account search and session controls, research audits, and a filterable 30-day activity log with CSV export. The first local administrator sets a password using an expiring setup link generated on the API machine. Further role changes remain local operator actions.
 
 ## Proposed direction
 

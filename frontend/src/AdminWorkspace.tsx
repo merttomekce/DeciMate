@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 
+import { AdminActivity, type ActivityScope } from "./AdminActivity";
+import { adminDateFormat as dateFormat, adminError as problemText, adminRequest as request } from "./adminApi";
 import { DecisionMap } from "./DecisionMap";
 import { categoryLabel, type Brief, type Candidate, type Research } from "./research";
 
-type ManagedAccount = { id: string; username: string; admin: boolean; enabled: boolean; active_sessions: number };
+type ManagedAccount = {
+  id: string; username: string; admin: boolean; enabled: boolean; active_sessions: number; last_sign_in: string | null;
+};
 type RunSummary = {
   id: string; updated_at: string; category: Brief["category"]; mode: Research["mode"];
   confirmed: boolean; researched: boolean; replies: number; products: number;
@@ -21,175 +25,271 @@ type RunAudit = {
   brief: Pick<Brief, "budget_try" | "min_screen_inches">;
   follow_ups: { field: FollowUpField; answered: boolean }[];
   candidates: ProductAudit[];
+  steps: { at: string; kind: string; status: Candidate["status"] | null; evidence_count: number }[];
+};
+type Overview = {
+  accounts: number; enabled_accounts: number; administrators: number; active_sessions: number;
+  research_runs: number; completed_runs: number; events_24h: number; errors_24h: number; rejected_24h: number;
+  search_configured: boolean;
 };
 
-const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 const stateLabel = { active: "Matching", shortlisted: "Shortlisted", eliminated: "Excluded", pending: "Pending" };
 const outcomeLabel = { pass: "Passed", fail: "Failed", pending: "Pending" };
 const fieldLabel = { category: "Product category", budget: "Budget", screen: "Screen size", model: "Model follow-up" };
-
-async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const response = await fetch("/api/admin/" + path, { cache: "no-store", ...options });
-  const body = await response.json().catch(() => null);
-  if (!response.ok || !body) {
-    throw new Error(typeof body?.detail === "string" ? body.detail : "Could not load the administration data.");
-  }
-  return body as T;
-}
-
-function problemText(problem: unknown) {
-  return problem instanceof Error ? problem.message : "The request failed.";
-}
+const views = { overview: "Overview", accounts: "Accounts", research: "Research", activity: "Activity log" };
+type View = keyof typeof views;
 
 export default function AdminWorkspace({ username }: { username: string }) {
-  const [accountPage, setAccountPage] = useState<AccountPage | null>(null);
-  const [runPage, setRunPage] = useState<RunsPage | null>(null);
-  const [loadError, setLoadError] = useState("");
-  const [accountError, setAccountError] = useState("");
-  const [runError, setRunError] = useState("");
-  const [loadingAccounts, setLoadingAccounts] = useState(false);
-  const [loadingRuns, setLoadingRuns] = useState(false);
-  const [updating, setUpdating] = useState<string | null>(null);
-  const [accountNotice, setAccountNotice] = useState("");
-  const [run, setRun] = useState<RunSummary | null>(null);
-  const [refresh, setRefresh] = useState(0);
-  const inspectButton = useRef<HTMLButtonElement | null>(null);
+  const [view, setView] = useState<View>("overview");
+  const [scope, setScope] = useState<ActivityScope | null>(null);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    void Promise.all([
-      request<AccountPage>("accounts", { signal: controller.signal }),
-      request<RunsPage>("research", { signal: controller.signal }),
-    ]).then(([accounts, runs]) => {
-      if (controller.signal.aborted) return;
-      setAccountPage(accounts);
-      setRunPage(runs);
-    }).catch((problem) => {
-      if (!controller.signal.aborted) setLoadError(problemText(problem));
-    });
-    return () => controller.abort();
-  }, [refresh]);
-
-  async function changeAccess(account: ManagedAccount) {
-    if (account.enabled && !window.confirm("Disable " + account.username + " and end their active sessions?")) return;
-    setUpdating(account.id);
-    setAccountError("");
-    setAccountNotice("");
-    try {
-      const updated = await request<{ enabled: boolean }>("accounts/" + encodeURIComponent(account.id), {
-        method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: !account.enabled }),
-      });
-      setAccountPage((page) => page && ({
-        ...page,
-        accounts: page.accounts.map((item) => item.id === account.id ? {
-          ...item, enabled: updated.enabled, active_sessions: updated.enabled ? item.active_sessions : 0,
-        } : item),
-      }));
-      setAccountNotice(account.username + (updated.enabled ? " can sign in again." : " was disabled."));
-    } catch (problem) {
-      setAccountError(problemText(problem));
-    } finally {
-      setUpdating(null);
-    }
-  }
-
-  async function moreAccounts(offset: number) {
-    setLoadingAccounts(true);
-    setAccountError("");
-    try {
-      const next = await request<AccountPage>("accounts?offset=" + offset);
-      setAccountPage((page) => page && ({
-        ...next, accounts: [...page.accounts, ...next.accounts.filter((item) => !page.accounts.some((shown) => shown.id === item.id))],
-      }));
-    } catch (problem) {
-      setAccountError(problemText(problem));
-    } finally {
-      setLoadingAccounts(false);
-    }
-  }
-
-  async function moreRuns(offset: number) {
-    setLoadingRuns(true);
-    setRunError("");
-    try {
-      const next = await request<RunsPage>("research?offset=" + offset);
-      setRunPage((page) => page && ({
-        ...next, runs: [...page.runs, ...next.runs.filter((item) => !page.runs.some((shown) => shown.id === item.id))],
-      }));
-    } catch (problem) {
-      setRunError(problemText(problem));
-    } finally {
-      setLoadingRuns(false);
-    }
+  function openActivity(next: ActivityScope) {
+    setScope(next);
+    setView("activity");
+    window.scrollTo(0, 0);
   }
 
   return (
     <main className="admin-workspace">
       <header className="admin-header">
-        <div><a href="/">← Back to DeciMate</a><h1>Admin workspace</h1></div>
+        <div><a href="/">Back to DeciMate</a><h1>Admin workspace</h1></div>
         <span className="muted">{username}</span>
       </header>
-      {loadError && <div className="panel">
-        <p className="error" role="alert">{loadError}</p>
-        <button type="button" onClick={() => { setLoadError(""); setRefresh((value) => value + 1); }}>Try again</button>
-      </div>}
-      {!accountPage && !loadError && <p role="status">Loading administration data…</p>}
-      {accountPage && runPage && <div className="admin-overview">
-        <section className="panel admin-section" aria-labelledby="admin-accounts">
-          <h2 id="admin-accounts">Accounts</h2>
-          <p className="muted">Manage sign-in access and view active sessions.</p>
-          <ul className="admin-list">{accountPage.accounts.map((account) => (
-            <li key={account.id}>
-              <div><strong>{account.username}</strong>
-                <p className="muted">{account.admin ? "Administrator" : account.enabled ? "Active" : "Disabled"}
-                  {" · "}{account.active_sessions} {account.active_sessions === 1 ? "session" : "sessions"}</p>
-              </div>
-              {!account.admin && <button type="button" disabled={updating !== null}
-                aria-label={(account.enabled ? "Disable " : "Enable ") + account.username} onClick={() => void changeAccess(account)}>
-                {updating === account.id ? "Saving…" : account.enabled ? "Disable" : "Enable"}
-              </button>}
-            </li>
-          ))}</ul>
-          {accountError && <p className="error" role="alert">{accountError}</p>}
-          <p className="admin-feedback" role="status">{accountNotice}</p>
-          {accountPage.next_offset !== null && <button type="button" disabled={loadingAccounts}
-            onClick={() => void moreAccounts(accountPage.next_offset!)}>{loadingAccounts ? "Loading…" : "More accounts"}</button>}
-        </section>
-        <section className="panel admin-section" aria-labelledby="admin-runs">
-          <h2 id="admin-runs">Research runs</h2>
-          <p className="muted">Inspect follow-up counts, product checks and the decision map.</p>
-          {!runPage.runs.length && <p className="empty">No research runs yet.</p>}
-          <ul className="admin-list">{runPage.runs.map((item) => (
-            <li key={item.id}>
-              <div><strong>{categoryLabel(item.category)}</strong>
-                <p className="muted">{dateFormat.format(new Date(item.updated_at))} · {item.mode === "demo" ? "Demo" : "Connected model"}</p>
-                <p className="muted">{item.researched ? "Results saved" : item.confirmed ? "Brief confirmed" : "Draft"}
-                  {" · "}{item.replies} {item.replies === 1 ? "reply" : "replies"}{" · "}{item.products} {item.products === 1 ? "product" : "products"}</p>
-              </div>
-              <button type="button" className={run?.id === item.id ? "primary" : undefined}
-                aria-expanded={run?.id === item.id} onClick={(event) => {
-                  if (run?.id === item.id) setRun(null);
-                  else {
-                    inspectButton.current = event.currentTarget;
-                    setRun(item);
-                  }
-                }}>Inspect</button>
-            </li>
-          ))}</ul>
-          {runError && <p className="error" role="alert">{runError}</p>}
-          {runPage.next_offset !== null && <button type="button" disabled={loadingRuns}
-            onClick={() => void moreRuns(runPage.next_offset!)}>{loadingRuns ? "Loading…" : "More runs"}</button>}
-        </section>
-      </div>}
-      {run && <AuditPanel key={run.id} run={run} onClose={() => {
-        setRun(null);
-        inspectButton.current?.focus();
-      }} />}
+      <nav className="admin-nav" aria-label="Administration">
+        {(Object.keys(views) as View[]).map((item) => (
+          <button key={item} type="button" aria-pressed={view === item} onClick={() => {
+            if (item === "activity") setScope(null);
+            setView(item);
+          }}>{views[item]}</button>
+        ))}
+      </nav>
+      {view === "overview" && <AdminOverview onActivity={() => { setScope(null); setView("activity"); }} />}
+      {view === "accounts" && <ManagedAccounts onActivity={openActivity} />}
+      {view === "research" && <ResearchRuns onActivity={openActivity} />}
+      {view === "activity" && <AdminActivity scope={scope} onClearScope={() => setScope(null)} />}
     </main>
   );
 }
 
-function AuditPanel({ run, onClose }: { run: RunSummary; onClose: () => void }) {
+function AdminOverview({ onActivity }: { onActivity: () => void }) {
+  const [overview, setOverview] = useState<Overview | null>(null);
+  const [error, setError] = useState("");
+  const [refresh, setRefresh] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    void request<Overview>("overview", { signal: controller.signal })
+      .then((result) => { if (!controller.signal.aborted) setOverview(result); })
+      .catch((problem) => { if (!controller.signal.aborted) setError(problemText(problem)); });
+    return () => controller.abort();
+  }, [refresh]);
+  return (
+    <section className="panel admin-section" aria-labelledby="admin-overview">
+      <div className="section-head"><h2 id="admin-overview">Overview</h2>
+        <button type="button" onClick={() => { setError(""); setRefresh((value) => value + 1); }}>Refresh</button></div>
+      {error && <p className="error" role="alert">{error}</p>}
+      {!overview && !error && <p role="status">Loading overview…</p>}
+      {overview && <div className="admin-overview-groups">
+        <section><h3>Accounts</h3><dl>
+          <div><dt>Local accounts</dt><dd>{overview.accounts}</dd></div>
+          <div><dt>Can sign in</dt><dd>{overview.enabled_accounts}</dd></div>
+          <div><dt>Administrators</dt><dd>{overview.administrators}</dd></div>
+          <div><dt>Active sessions</dt><dd>{overview.active_sessions}</dd></div>
+        </dl></section>
+        <section><h3>Research</h3><dl>
+          <div><dt>Saved runs</dt><dd>{overview.research_runs}</dd></div>
+          <div><dt>Runs with results saved</dt><dd>{overview.completed_runs}</dd></div>
+          <div><dt>Live product search</dt><dd>{overview.search_configured ? "Configured" : "Not configured"}</dd></div>
+        </dl></section>
+        <section><h3>Activity in the last 24 hours</h3><dl>
+          <div><dt>Events recorded</dt><dd>{overview.events_24h}</dd></div>
+          <div><dt>Failed operations</dt><dd>{overview.errors_24h}</dd></div>
+          <div><dt>Rejected requests</dt><dd>{overview.rejected_24h}</dd></div>
+        </dl><button type="button" onClick={onActivity}>Open activity log</button></section>
+      </div>}
+    </section>
+  );
+}
+
+function ManagedAccounts({ onActivity }: { onActivity: (scope: ActivityScope) => void }) {
+  const [page, setPage] = useState<AccountPage | null>(null);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [updating, setUpdating] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [filters, setFilters] = useState("");
+  const [refresh, setRefresh] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setPage(null);
+    setError("");
+    void request<AccountPage>("accounts?" + filters, { signal: controller.signal })
+      .then((result) => { if (!controller.signal.aborted) setPage(result); })
+      .catch((problem) => { if (!controller.signal.aborted) setError(problemText(problem)); });
+    return () => controller.abort();
+  }, [filters, refresh]);
+
+  async function changeAccount(account: ManagedAccount, action: "access" | "sessions") {
+    if (action === "sessions" || account.enabled) {
+      const prompt = action === "sessions" ? "End all active sessions for " + account.username + "?" :
+        "Disable " + account.username + " and end their active sessions?";
+      if (!window.confirm(prompt)) return;
+    }
+    setUpdating(account.id);
+    setError("");
+    setNotice("");
+    try {
+      const path = "accounts/" + encodeURIComponent(account.id);
+      if (action === "sessions") {
+        await request<{ revoked: number }>(path + "/revoke-sessions", { method: "POST" });
+      } else {
+        await request<{ enabled: boolean }>(path, {
+          method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: !account.enabled }),
+        });
+      }
+      setNotice(action === "sessions" ? "Active sessions were ended for " + account.username + "." :
+        account.username + (account.enabled ? " was disabled." : " can sign in again."));
+      setRefresh((value) => value + 1);
+    } catch (problem) {
+      setError(problemText(problem));
+    } finally {
+      setUpdating(null);
+    }
+  }
+
+  async function more(offset: number) {
+    setLoading(true);
+    setError("");
+    try {
+      const next = await request<AccountPage>("accounts?offset=" + offset + (filters ? "&" + filters : ""));
+      setPage((previous) => previous && ({
+        ...next, accounts: [...previous.accounts, ...next.accounts.filter((item) => !previous.accounts.some((shown) => shown.id === item.id))],
+      }));
+    } catch (problem) {
+      setError(problemText(problem));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <section className="panel admin-section" aria-labelledby="admin-accounts">
+      <h2 id="admin-accounts">Accounts</h2>
+      <p className="muted">Manage sign-in access, end sessions, and review account activity.</p>
+      <form className="admin-filters" onSubmit={(event) => {
+        event.preventDefault();
+        const data = new FormData(event.currentTarget);
+        setNotice("");
+        setFilters(new URLSearchParams({ query: String(data.get("query")), state: String(data.get("state")) }).toString());
+        setRefresh((value) => value + 1);
+      }}>
+        <label>Username<input name="query" type="search" maxLength={32} /></label>
+        <label>Status<select name="state"><option value="all">All accounts</option><option value="enabled">Active</option>
+          <option value="disabled">Disabled</option><option value="admin">Administrators</option></select></label>
+        <button type="submit" disabled={loading || updating !== null}>Search accounts</button>
+      </form>
+      {error && <p className="error" role="alert">{error}</p>}
+      <p className="admin-feedback" role="status">{notice}</p>
+      {!page && !error && <p role="status">Loading accounts…</p>}
+      {page && !page.accounts.length && <p className="empty">No accounts match these filters.</p>}
+      {page && <ul className="admin-list">{page.accounts.map((account) => (
+        <li key={account.id} className="admin-account-row">
+          <div><strong>{account.username}</strong>
+            <p className="muted">{account.admin ? "Administrator" : account.enabled ? "Active" : "Disabled"}
+              {" · "}{account.active_sessions} {account.active_sessions === 1 ? "session" : "sessions"}</p>
+            {account.last_sign_in && <p className="muted">Last sign-in {dateFormat.format(new Date(account.last_sign_in))}</p>}
+          </div>
+          <div className="actions">
+            <button type="button" aria-label={"Activity for " + account.username}
+              onClick={() => onActivity({ id: account.id, label: "Account · " + account.username, filter: "subject" })}>Activity</button>
+            {!account.admin && <>
+              {account.active_sessions > 0 && <button type="button" disabled={updating !== null}
+                aria-label={"End sessions for " + account.username} onClick={() => void changeAccount(account, "sessions")}>End sessions</button>}
+              <button type="button" disabled={updating !== null}
+                aria-label={(account.enabled ? "Disable " : "Enable ") + account.username} onClick={() => void changeAccount(account, "access")}>
+                {updating === account.id ? "Saving…" : account.enabled ? "Disable" : "Enable"}
+              </button>
+            </>}
+          </div>
+        </li>
+      ))}</ul>}
+      {page?.next_offset != null && <button type="button" disabled={loading}
+        onClick={() => page.next_offset !== null && void more(page.next_offset)}>{loading ? "Loading…" : "More accounts"}</button>}
+    </section>
+  );
+}
+
+function ResearchRuns({ onActivity }: { onActivity: (scope: ActivityScope) => void }) {
+  const [page, setPage] = useState<RunsPage | null>(null);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [run, setRun] = useState<RunSummary | null>(null);
+  const [refresh, setRefresh] = useState(0);
+  const inspectButton = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    void request<RunsPage>("research", { signal: controller.signal })
+      .then((result) => { if (!controller.signal.aborted) setPage(result); })
+      .catch((problem) => { if (!controller.signal.aborted) setError(problemText(problem)); });
+    return () => controller.abort();
+  }, [refresh]);
+
+  async function more(offset: number) {
+    setLoading(true);
+    setError("");
+    try {
+      const next = await request<RunsPage>("research?offset=" + offset);
+      setPage((previous) => previous && ({
+        ...next, runs: [...previous.runs, ...next.runs.filter((item) => !previous.runs.some((shown) => shown.id === item.id))],
+      }));
+    } catch (problem) {
+      setError(problemText(problem));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <>
+      <section className="panel admin-section" aria-labelledby="admin-runs">
+        <div className="section-head"><div><h2 id="admin-runs">Research runs</h2>
+          <p className="muted">Inspect follow-ups, product evidence, decisions and request activity.</p></div>
+          <button type="button" disabled={loading} onClick={() => { setError(""); setRefresh((value) => value + 1); }}>Refresh runs</button>
+        </div>
+        {error && <p className="error" role="alert">{error}</p>}
+        {!page && !error && <p role="status">Loading research runs…</p>}
+        {page && !page.runs.length && <p className="empty">No research runs yet.</p>}
+        {page && <ul className="admin-list">{page.runs.map((item) => (
+          <li key={item.id}>
+            <div><strong>{categoryLabel(item.category)}</strong>
+              <p className="muted">{dateFormat.format(new Date(item.updated_at))} · {item.mode === "demo" ? "Demo" : "Connected model"}</p>
+              <p className="muted">{item.researched ? "Results saved" : item.confirmed ? "Brief confirmed" : "Draft"}
+                {" · "}{item.replies} {item.replies === 1 ? "reply" : "replies"}{" · "}{item.products} {item.products === 1 ? "product" : "products"}</p>
+            </div>
+            <button type="button" className={run?.id === item.id ? "primary" : undefined}
+              aria-expanded={run?.id === item.id} onClick={(event) => {
+                if (run?.id === item.id) setRun(null);
+                else {
+                  inspectButton.current = event.currentTarget;
+                  setRun(item);
+                }
+              }}>Inspect</button>
+          </li>
+        ))}</ul>}
+        {page?.next_offset != null && <button type="button" disabled={loading}
+          onClick={() => page.next_offset !== null && void more(page.next_offset)}>{loading ? "Loading…" : "More runs"}</button>}
+      </section>
+      {run && <AuditPanel key={run.id} run={run}
+        onActivity={() => onActivity({ id: run.id, label: categoryLabel(run.category) + " research", filter: "target" })}
+        onClose={() => {
+          setRun(null);
+          inspectButton.current?.focus();
+        }} />}
+    </>
+  );
+}
+
+function AuditPanel({ run, onClose, onActivity }: { run: RunSummary; onClose: () => void; onActivity: () => void }) {
   const [audit, setAudit] = useState<RunAudit | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -217,7 +317,8 @@ function AuditPanel({ run, onClose }: { run: RunSummary; onClose: () => void }) 
           <h2 id="audit-heading" ref={heading} tabIndex={-1}>Decision map and checks</h2>
           <p className="muted">{categoryLabel(run.category)} · {dateFormat.format(new Date(run.updated_at))}</p>
         </div>
-        <button type="button" onClick={onClose}>Close audit</button>
+        <div className="actions"><button type="button" onClick={onActivity}>Run activity</button>
+          <button type="button" onClick={onClose}>Close audit</button></div>
       </div>
       {error && <div>
         <p className="error" role="alert">{error}</p>
@@ -254,6 +355,14 @@ function AuditPanel({ run, onClose }: { run: RunSummary; onClose: () => void }) 
             </li>
           ))}</ul> : <p className="empty">{audit.confirmed ? "This brief has no numeric constraints." : "Checks will be available after the brief is confirmed."}</p>}
         </>}
+        {audit.steps.length > 0 && <details className="admin-run-timeline">
+          <summary>Decision history ({audit.steps.length})</summary>
+          <ol className="admin-list">{audit.steps.map((step, index) => (
+            <li key={index}><div><strong>{step.kind.replaceAll("_", " ")}</strong>
+              <p className="muted">{dateFormat.format(new Date(step.at))}{step.evidence_count > 0 && " · " + step.evidence_count + " evidence references"}</p>
+            </div>{step.status && <span className={"state " + step.status}>{stateLabel[step.status]}</span>}</li>
+          ))}</ol>
+        </details>}
       </>}
     </section>
   );

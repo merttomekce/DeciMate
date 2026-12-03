@@ -62,6 +62,9 @@ class AdminTest(TestCase):
         self.assertIsNone(self.customer.get("/api/account/session").json()["account"])
         self.assertEqual(self.customer.post("/api/account/login", json=login).status_code, 200)
         self.assertFalse(self.customer.get("/api/agent-model/session").json()["connected"])
+        self.assertEqual(self.admin.post(path + "/revoke-sessions").json()["revoked"], 1)
+        self.assertIsNone(self.customer.get("/api/account/session").json()["account"])
+        self.assertTrue(self.admin.get(accounts_url + "?query=SHOP&state=enabled").json()["accounts"][0]["enabled"])
 
         self.assertTrue(self.accounts.set_admin("operator", admin=False))
         self.assertEqual(self.admin.get(accounts_url).status_code, 403)
@@ -107,3 +110,28 @@ class AdminTest(TestCase):
         self.assertGreater(products[0]["verified_count"], 0)
         outcomes = {check["outcome"] for item in products for check in item["checks"]["checks"]}
         self.assertTrue({"pass", "fail"}.issubset(outcomes))
+        self.assertIn("research_completed", {step["kind"] for step in report["steps"]})
+        events = self.admin.get("/api/admin/activity", params={"area": "research", "target": draft["id"], "outcome": "ok"})
+        self.assertEqual(events.status_code, 200, events.text)
+        self.assertNotIn("Private", events.text)
+        self.assertEqual([event["action"] for event in events.json()["events"]], [
+            "Demo product search", "Brief confirmed", "Follow-up recorded", "Demo brief drafted",
+        ])
+        stats = self.admin.get("/api/admin/overview").json()
+        self.assertEqual(stats["completed_runs"], 1)
+        self.assertEqual(stats["administrators"], 1)
+        self.assertGreater(stats["rejected_24h"], 0)
+        self.assertEqual(self.customer.get("/api/admin/activity").status_code, 403)
+
+    def test_first_admin_setup_reserves_username_and_code_can_only_be_used_once(self) -> None:
+        code = self.accounts.prepare_admin_setup("operator")
+        login = {"username": "operator", "password": PASSWORD}
+        self.assertEqual(self.customer.post("/api/account/register", json=login).status_code, 409)
+        self.assertEqual(self.customer.post("/api/account/admin-setup", json={**login, "code": "x" * 43}).status_code, 403)
+        self.assertEqual(self.admin.post("/api/account/admin-setup", json={**login, "code": code}).status_code, 201)
+        self.assertTrue(self.admin.get("/api/account/session").json()["account"]["admin"])
+        self.assertEqual(self.customer.post("/api/account/admin-setup", json={**login, "code": code}).status_code, 403)
+        self.assertNotIn(code.encode(), self.accounts.path.read_bytes())
+        self.assertNotIn(code, self.admin.get("/api/admin/activity").text)
+        with self.assertRaises(ValueError):
+            self.accounts.prepare_admin_setup("someone-else")

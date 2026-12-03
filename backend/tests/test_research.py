@@ -93,6 +93,35 @@ class ResearchTest(TestCase):
         self.confirm(url, research["brief"])
         self.assertEqual(self.run_catalog(url)["candidates"][0]["id"], "travel-14")
 
+    def test_shortlist_and_dismissal_are_reversible_without_verifying_pending_products(self) -> None:
+        research = self.create("A TV under 35,000 TL, at least 50 inches.")
+        url = f"/api/research/{research['id']}"
+        self.confirm(url, research["brief"])
+        self.run_catalog(url)
+
+        def decision(candidate: str, action: str, reason: str | None = None) -> dict:
+            response = self.client.post(url + f"/candidates/{candidate}/decision", json={"action": action, "reason": reason})
+            self.assertEqual(response.status_code, 200, response.text)
+            return next(item for item in response.json()["candidates"] if item["id"] == candidate)
+
+        self.assertTrue(decision("vista-55", "shortlist")["on_shortlist"])
+        pending = decision("unclear-50", "shortlist")
+        self.assertTrue(pending["on_shortlist"])
+        self.assertEqual(pending["status"], "pending")
+        self.assertEqual(self.client.put(url + "/selection", json={"candidate_id": "unclear-50"}).status_code, 409)
+        self.assertEqual(self.client.get("/api/research").json()[0]["shortlisted"], 2)
+        self.assertEqual(self.client.put(url + "/selection", json={"candidate_id": "vista-55"}).status_code, 200)
+
+        removed = decision("vista-55", "eliminate", "No longer considering this product.")
+        self.assertTrue(removed["dismissed"])
+        self.assertFalse(removed["on_shortlist"])
+        self.assertIsNone(self.client.get(url).json()["selection"])
+        restored = decision("vista-55", "undo")
+        self.assertTrue(restored["on_shortlist"])
+        self.assertFalse(restored["dismissed"])
+        self.assertFalse(decision("vista-55", "undo")["on_shortlist"])
+        self.assertEqual(self.client.get("/api/research").json()[0]["shortlisted"], 1)
+
     def test_manual_evidence_requires_confirmation_and_preserves_its_source(self) -> None:
         research = self.create("I need a television under 30,000 TL.")
         url = f"/api/research/{research['id']}"

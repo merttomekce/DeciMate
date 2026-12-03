@@ -3,15 +3,18 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from os import environ
 from pathlib import Path
+import re
+from time import time
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, StrictBool
 from starlette.concurrency import run_in_threadpool
 
+from .activity import Activity, Area, Outcome, list_activity
 from .compatibility import CompatibilityAssessment, assess_compatibility
 from .local_accounts import LocalAccounts, ManagedAccount, require_local_request
-from .research_models import CandidateStatus, Category, Constraint, NeedsField
+from .research_models import CandidateStatus, Category, Constraint, EventKind, NeedsField
 from .research_store import ResearchStore
 
 
@@ -60,14 +63,42 @@ class AuditFollowUp(BaseModel):
     answered: bool
 
 
+class AuditStep(BaseModel):
+    at: datetime
+    kind: EventKind
+    status: CandidateStatus | None
+    evidence_count: int
+
+
 class RunAudit(BaseModel):
     confirmed: bool
     brief: AuditBrief
     follow_ups: list[AuditFollowUp]
     candidates: list[AuditProduct]
+    steps: list[AuditStep]
 
 
-def admin_router(accounts: LocalAccounts, store: ResearchStore, revoke_model: Callable[[str], None]) -> APIRouter:
+class ActivityPage(BaseModel):
+    events: list[Activity]
+    next_before: int | None
+
+
+class AdminOverview(BaseModel):
+    accounts: int
+    enabled_accounts: int
+    administrators: int
+    active_sessions: int
+    research_runs: int
+    completed_runs: int
+    events_24h: int
+    errors_24h: int
+    rejected_24h: int
+    search_configured: bool
+
+
+def admin_router(
+    accounts: LocalAccounts, store: ResearchStore, revoke_model: Callable[[str], None], *, search_configured: bool,
+) -> APIRouter:
     def require_admin(request: Request, response: Response) -> None:
         require_local_request(request)
         session = accounts.current(request)
@@ -77,18 +108,58 @@ def admin_router(accounts: LocalAccounts, store: ResearchStore, revoke_model: Ca
 
     router = APIRouter(prefix="/api/admin", tags=["administration"], dependencies=[Depends(require_admin)])
     Offset = Annotated[int, Query(ge=0, le=1_000_000)]
+    IdFilter = Annotated[str | None, Query(pattern=r"^[a-f0-9]{32}$")]
+
+    @router.get("/overview")
+    def overview() -> AdminOverview:
+        current = int(time())
+        with accounts.database() as db:
+            count, enabled, admins = db.execute(
+                "SELECT COUNT(*), COALESCE(SUM(enabled), 0), COALESCE(SUM(admin), 0) FROM accounts",
+            ).fetchone()
+            sessions = db.execute("SELECT COUNT(*) FROM account_sessions WHERE expires_at > ?", (current,)).fetchone()[0]
+            events, errors, rejected = db.execute(
+                "SELECT COUNT(*), COALESCE(SUM(outcome = 'error'), 0), COALESCE(SUM(outcome = 'rejected'), 0) FROM activity WHERE at >= ?",
+                (current - 86_400,),
+            ).fetchone()
+        runs, completed = store.totals()
+        return AdminOverview(
+            accounts=count, enabled_accounts=enabled, administrators=admins, active_sessions=sessions,
+            research_runs=runs, completed_runs=completed, events_24h=events, errors_24h=errors, rejected_24h=rejected,
+            search_configured=search_configured,
+        )
+
+    @router.get("/activity")
+    def activity(
+        before: Annotated[int | None, Query(gt=0)] = None, area: Area | None = None,
+        outcome: Outcome | None = None, target: IdFilter = None, actor: IdFilter = None, subject: IdFilter = None,
+    ) -> ActivityPage:
+        with accounts.database() as db:
+            rows = list_activity(db, before=before, area=area, outcome=outcome, target=target, actor=actor, subject=subject)
+        return ActivityPage(events=rows[:40], next_before=rows[39].id if len(rows) > 40 else None)
 
     @router.get("/accounts")
-    def list_accounts(offset: Offset = 0) -> AccountPage:
-        rows = accounts.list_managed(offset)
+    def list_accounts(
+        offset: Offset = 0, query: Annotated[str, Query(max_length=32)] = "",
+        state: Literal["all", "enabled", "disabled", "admin"] = "all",
+    ) -> AccountPage:
+        rows = accounts.list_managed(offset, query.strip().lower(), state)
         return AccountPage(accounts=rows[:50], next_offset=offset + 50 if len(rows) > 50 else None)
 
     @router.patch("/accounts/{account_id}")
-    async def update_account(account_id: str, payload: AccountUpdate) -> dict[str, bool]:
+    async def update_account(account_id: str, payload: AccountUpdate, request: Request) -> dict[str, bool]:
+        request.state.audit_enabled = payload.enabled
         sessions = await run_in_threadpool(accounts.set_enabled, account_id, payload.enabled)
         for session_id in sessions:
             revoke_model(session_id)
         return {"enabled": payload.enabled}
+
+    @router.post("/accounts/{account_id}/revoke-sessions")
+    async def revoke_account_sessions(account_id: str) -> dict[str, int]:
+        sessions = await run_in_threadpool(accounts.revoke_sessions, account_id)
+        for session_id in sessions:
+            revoke_model(session_id)
+        return {"revoked": len(sessions)}
 
     @router.get("/research")
     def list_research(offset: Offset = 0) -> RunsPage:
@@ -114,6 +185,8 @@ def admin_router(accounts: LocalAccounts, store: ResearchStore, revoke_model: Ca
             confirmed=research.confirmed,
             brief=AuditBrief(budget_try=research.brief.budget_try, min_screen_inches=research.brief.min_screen_inches),
             follow_ups=[AuditFollowUp(field=turn.field, answered=turn.answer is not None) for turn in research.needs_turns],
+            steps=[AuditStep(at=event.at, kind=event.kind, status=event.status, evidence_count=len(event.evidence_ids))
+                   for event in reversed(research.history[-40:])],
             candidates=[
                 AuditProduct(
                     id=item.id, name=f"Product {number}", status=item.status, failed_constraints=item.failed_constraints,
@@ -129,15 +202,25 @@ def admin_router(accounts: LocalAccounts, store: ResearchStore, revoke_model: Ca
 
 
 def main() -> None:
-    parser = ArgumentParser(description="Grant or revoke an existing, enabled local account's admin role.")
-    parser.add_argument("action", choices=("grant", "revoke"))
+    parser = ArgumentParser(description="Set up or manage a local administrator.")
+    parser.add_argument("action", choices=("setup", "grant", "revoke"))
     parser.add_argument("username")
     args = parser.parse_args()
     default = Path(__file__).resolve().parents[1] / "data" / "decimate.sqlite3"
     database_path = Path(environ.get("DECIMATE_DB_PATH", str(default)))
     accounts = LocalAccounts(database_path.with_suffix(".accounts.sqlite3"))
     accounts.start()
-    if not accounts.set_admin(args.username.strip().lower(), admin=args.action == "grant"):
+    username = args.username.strip().lower()
+    if not re.fullmatch(r"[a-z0-9_.-]{3,32}", username):
+        parser.error("Use a valid local username.")
+    if args.action == "setup":
+        try:
+            code = accounts.prepare_admin_setup(username)
+        except ValueError as exc:
+            parser.error(str(exc))
+        print(f"http://127.0.0.1:5173/admin/setup#{username}:{code}")
+        return
+    if not accounts.set_admin(username, admin=args.action == "grant"):
         parser.error("No enabled local account has that username.")
     print("Administrator role updated.")
 

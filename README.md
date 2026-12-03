@@ -6,7 +6,7 @@ The first demonstration targets 6–10 candidates and Turkey-focused offers. A T
 
 ## Project status
 
-The local shopping workspace keeps saved conversations, editable briefs and product comparisons. A separate administrator workspace contains the decision map and its evidence checks. [Current status](knowledge/current.md)
+The local shopping workspace includes saved conversations, a shortlist and product comparisons. A separate administrator workspace includes account controls, research audits and an activity log. [Current status](knowledge/current.md)
 
 The original v0.1 demo is also available as the [standalone Barebones Prototype](prototypes/barebones/README.md). Its ports and database are separate from the app at the repository root.
 
@@ -32,7 +32,9 @@ npm run dev
 
 Open [the frontend](http://127.0.0.1:5173/). Vite forwards `/api` requests to FastAPI on port 8000 during local development. The [health response](http://127.0.0.1:8000/api/health) and [API documentation](http://127.0.0.1:8000/docs) are also available directly.
 
-Choose **Television** or **Laptop**, or describe your own purchase. The conversation remembers the original request and any answers in the same saved session. DeciMate asks one follow-up at a time if a constraint is missing. Review or edit the draft, then select **Confirm and find products**. The demo uses synthetic records. Compare results, inspect evidence, and save a choice in the same session.
+Choose **Television** or **Laptop**, or describe your own purchase and select **Find products**. The conversation keeps your first request and any answers together. It asks one question for each missing field and then confirms the assembled brief and searches from the same conversation. Use **Search details** to review or edit the saved brief. The demo uses synthetic records.
+
+Use **Add to shortlist** to save candidates, including options that still need verification. Open **Shortlist** to compare up to three saved products from the same conversation. Removing a product from the shortlist leaves it in the conversation. Dismiss it to set it aside, and use **Restore product** to bring it back. Choosing a product saves the final preference separately.
 
 Research is saved locally in `backend/data/decimate.sqlite3`. Set `DECIMATE_DB_PATH` when starting the API to use a different SQLite file. The demo runs without provider credentials.
 
@@ -40,7 +42,7 @@ Research is saved locally in `backend/data/decimate.sqlite3`. Set `DECIMATE_DB_P
 
 Open **Model connection** and select **Cloud** to connect OpenAI, Anthropic, Gemini, or OpenRouter with a provider key. For **Local**, enter the model ID and a backend-reachable OpenAI-compatible endpoint, such as `http://127.0.0.1:11434/v1` for a locally running Ollama server. Use **Connect and test** to verify the configuration. [Model session details](knowledge/concepts/model-sessions.md)
 
-After connecting, select **New research** to use the model for the initial brief and follow-up replies. Confirm the saved brief to start product discovery. Set `DECIMATE_TAVILY_API_KEY` in the backend process environment for connected-model discovery. Automatic search sends the product category and numeric constraints to Tavily, and the model extracts observations from the returned excerpts. These observations remain unverified. When search is unavailable, the confirmed brief stays saved for retry. The model API also accepts supplied excerpts for integration workflows.
+After connecting, select **New research** to use the model for the first brief and follow-up replies. Set `DECIMATE_TAVILY_API_KEY` in the backend process environment for connected-model discovery. Automatic search sends the product category and numeric constraints to Tavily, and the model extracts observations from the returned excerpts. These observations remain unverified. When search is unavailable, the confirmed brief stays saved for retry. The model API also accepts supplied excerpts for integration workflows.
 
 ### Create a local account
 
@@ -50,13 +52,20 @@ While signed in, select **Save settings** in **Model connection** to save the en
 
 ### Open the administration workspace
 
-Create a local account, then grant that existing username the administrator role from a terminal on the API machine. Run this command from the repository root with the same `DECIMATE_DB_PATH` setting as the API.
+For the first administrator, run this command from the repository root on the API machine, with the same `DECIMATE_DB_PATH` setting as the API. Open the generated local link within one hour and choose a password. The link can be used once.
+
+```sh
+uv --directory backend run --locked python -m decimate_api.admin setup admin
+```
+
+To grant or revoke administrator access for an existing user, run the corresponding command on the API machine.
 
 ```sh
 uv --directory backend run --locked python -m decimate_api.admin grant USERNAME
+uv --directory backend run --locked python -m decimate_api.admin revoke USERNAME
 ```
 
-Reload the browser, open the account menu, and select **Admin workspace**. An administrator can inspect recent research runs, follow-up fields, the decision map, and current evidence checks. The audit shows numeric constraints and anonymized product labels. Administrators can disable and re-enable standard local accounts. Disabling an account ends its active sessions. The role defaults to standard access, and the same command with `revoke` removes the administrator role.
+Sign in and select **Admin workspace** from the account menu. **Overview** shows local usage and operation outcomes. **Accounts** supports searching users, enabling or disabling sign-in, and ending active sessions. **Research** shows follow-ups, anonymized decisions and current evidence checks. **Activity log** shows 30 days of operational metadata with timestamps, outcomes and request durations. Filter by area, outcome, account or run, and export the visible results as CSV. The application records event metadata without copying chat text, request bodies or credentials into the activity log.
 
 ## Verify changes
 

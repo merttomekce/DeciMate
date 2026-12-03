@@ -10,8 +10,9 @@ This document records shared design guidance for the landing page and the applic
 
 ## Application
 
-- Start with a single research conversation, a compact brief review, and a product list. Use the decision map in the operator view. Use Impeccable's Operate mode to prioritize clear interactions and legible comparisons.
-- Show must-haves and preferences before the user confirms the brief. Show the product's recommendation state and reason together. Keep product evidence available behind a disclosure.
+- Keep the first request, assistant questions and interactive product results in one research conversation. Preserve a search-details disclosure for edits. Use the decision map in the operator view.
+- Give the shortlist a dedicated navigation destination. Keep save, dismiss, restore and final choice separate. Show evidence and uncertainty beside each result and keep detailed sources in a disclosure.
+- In administration, keep overview metrics close to their definitions. Give accounts, research audits and activity their own sections with keyboard-reachable filters and row actions.
 - Label shortlisted, pending, and eliminated candidates in text. Use color as a secondary cue and keep keyboard focus visible. Explain uncertainty in the candidate's own context.
 - Put source URL, model code, and check time near the findings they support. Keep the decision history and undo action discoverable from the related decision.
 - Preserve access to candidate reasons and sources on narrow screens. Check keyboard navigation and the mobile layout on the first prototype.

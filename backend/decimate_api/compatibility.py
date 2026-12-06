@@ -6,8 +6,12 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel
 
+from .budget_intent import normalized
 from .product_needs import attribute_key, attribute_match, need_text
-from .research_models import AttributeEvidence, Brief, Candidate, Constraint, Evidence, EvidenceField, Requirement, now
+from .research_models import (
+    AttributeEvidence, Brief, Candidate, Constraint, Evidence, EvidenceField, Requirement, RequirementEvaluation, now,
+)
+from .scraping.attributes import canonical_attribute_key, normalize_attribute_value, parse_bool_text
 
 PRICE_MAX_AGE = timedelta(days=1)
 
@@ -44,26 +48,126 @@ def _valid_source(item: Evidence) -> bool:
 
 
 def _attribute_observations(need: Requirement, candidate: Candidate) -> list[AttributeEvidence]:
-    return [fact for fact in candidate.attributes if attribute_key(fact.name) == attribute_key(need.name)]
+    want_basic = attribute_key(need.name)
+    want_canon = canonical_attribute_key(need.name)
+    return [
+        fact for fact in candidate.attributes
+        if attribute_key(fact.name) == want_basic
+        or (want_canon is not None and (fact.key == want_canon or canonical_attribute_key(fact.name) == want_canon))
+    ]
+
+
+def _match_fact_value(need: Requirement, observed_value: str) -> bool | None:
+    direct = attribute_match(need, observed_value)
+    canon = canonical_attribute_key(need.name)
+    if direct is True:
+        return True
+    # Try normalized scalar comparison when raw strings differ in unit formatting (e.g., 1600 g vs 1.6 kg)
+    if direct is None and canon:
+        _, exp_scalar, exp_unit = normalize_attribute_value(canon, need.value)
+        _, obs_scalar, obs_unit = normalize_attribute_value(canon, observed_value)
+        if isinstance(exp_scalar, float) and isinstance(obs_scalar, float) and exp_unit == obs_unit:
+            if need.comparison == "at_most":
+                return obs_scalar <= exp_scalar
+            if need.comparison == "at_least":
+                return obs_scalar >= exp_scalar
+            return obs_scalar == exp_scalar
+        if need.comparison == "match":
+            exp_bool = parse_bool_text(need.value)
+            if canon == "hdmi_2_1" and "2.1" in need.value:
+                exp_bool = True
+            obs_bool = parse_bool_text(observed_value)
+            if canon == "hdmi_2_1" and "2.1" in observed_value:
+                obs_bool = True
+            if exp_bool is not None and obs_bool is not None:
+                return exp_bool == obs_bool
+    if direct is False and need.comparison == "match" and canon in (
+        "processor", "gpu", "panel_type", "resolution", "operating_system", "hdr", "connectivity", "display", "camera", "comfort",
+    ):
+        want = " ".join(normalized(need.value).split())
+        have = " ".join(normalized(observed_value).split())
+        if want and have and want in have:
+            return True
+    return direct
 
 
 def _requirement_check(need: Requirement, candidate: Candidate) -> ConstraintCheck:
     facts = _attribute_observations(need, candidate)
-    verified = [fact for fact in facts if fact.verification == "verified"]
     label = need_text(need)
-    outcomes = {attribute_match(need, fact.value) for fact in verified}
+    if any(fact.verification == "conflicting" for fact in facts):
+        return ConstraintCheck(
+            constraint="requirements", requirement=need.name, outcome="pending",
+            reason=f"{label} has conflicting evidence across sources.",
+            evidence_ids=[fact.id for fact in facts],
+        )
+    verified = [fact for fact in facts if fact.verification == "verified"]
+    outcomes = {_match_fact_value(need, fact.value) for fact in verified}
     observed = ", ".join(dict.fromkeys(fact.value for fact in verified))
     outcome: Literal["pass", "fail", "pending"]
-    if outcomes == {True}:
+    if len(verified) > 1 and (len(outcomes) > 1 or outcomes == {None} and len({normalized(f.value) for f in verified}) > 1):
+        outcome, reason = "pending", f"{label} has conflicting source values ({observed})."
+    elif outcomes == {True}:
         outcome, reason = "pass", f"Verified value {observed} meets {label}."
     elif outcomes == {False}:
         outcome, reason = "fail", f"Verified value {observed} does not meet {label}."
+    elif not verified and facts:
+        sample = ", ".join(dict.fromkeys(f"{fact.value} ({fact.verification})" for fact in facts[:2]))
+        outcome, reason = "pending", f"{label} needs verified evidence (currently only {sample})."
     else:
         outcome, reason = "pending", f"{label} needs comparable, verified evidence."
     return ConstraintCheck(
         constraint="requirements", requirement=need.name, outcome=outcome, reason=reason,
         evidence_ids=[fact.id for fact in verified or facts],
     )
+
+
+def build_requirement_evaluations(
+    brief: Brief,
+    candidate: Candidate,
+    assessment: CompatibilityAssessment,
+    *,
+    at: datetime | None = None,
+) -> list[RequirementEvaluation]:
+    evaluated_at = at or now()
+    url_by_id: dict[str, str] = {}
+    for ev in candidate.evidence:
+        if ev.source_url:
+            url_by_id[ev.id] = ev.source_url
+    for attr in candidate.attributes:
+        if attr.source_url:
+            url_by_id[attr.id] = attr.source_url
+
+    results: list[RequirementEvaluation] = []
+    for check in assessment.checks:
+        req_name = check.requirement or ("Budget" if check.constraint == "budget" else "Screen size")
+        urls = list(dict.fromkeys(url_by_id[eid] for eid in check.evidence_ids if eid in url_by_id))
+        missing = check.reason if check.outcome == "pending" else None
+        results.append(RequirementEvaluation(
+            requirement=req_name,
+            kind="hard",
+            outcome=check.outcome,
+            explanation=check.reason,
+            evidence_ids=list(check.evidence_ids),
+            source_urls=urls,
+            missing_information=missing,
+            evaluated_at=evaluated_at,
+        ))
+    for need in brief.requirements:
+        if need.required:
+            continue
+        pref_check = _requirement_check(need, candidate)
+        urls = list(dict.fromkeys(url_by_id[eid] for eid in pref_check.evidence_ids if eid in url_by_id))
+        results.append(RequirementEvaluation(
+            requirement=need.name,
+            kind="preference",
+            outcome=pref_check.outcome,
+            explanation=pref_check.reason,
+            evidence_ids=list(pref_check.evidence_ids),
+            source_urls=urls,
+            missing_information=pref_check.reason if pref_check.outcome == "pending" else None,
+            evaluated_at=evaluated_at,
+        ))
+    return results
 
 
 def matching_preferences(brief: Brief, candidate: Candidate) -> list[str]:

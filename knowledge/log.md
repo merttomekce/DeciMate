@@ -1,5 +1,10 @@
 # Update log
 
+## 2026-12-06
+
+- **Update**. Implemented automated multi-source product discovery (`decimate_api/scraping/`) with category-aware query planning, `robots.txt` parser, per-host rate limiter, SSRF guard, adapters for Akakçe, Cimri, Amazon Türkiye (official Creators API v1), and extensible schema.org/HTML stores, multilingual Turkish/English attribute normalization, Pydantic-validated AI label classification (`inferred` verification), cross-source matching with variant guards and conflict flags, Pending evidence submission/recheck, side-by-side Feature Comparison (`/compare`), and Admin Web Scraping Management & structured Agent Execution Trace views inside `/admin`.
+- **Verification**. Automated backend `unittest` suite (offline mocked HTTP/Creators API tests plus existing suite) and `tsc --noEmit && vite build` passed. A polite one-shot live availability check against a temporary database confirmed `akakce` operational (`HTTP 200`, `32` listings extracted for `television`), `cimri` restricted (`HTTP 403` verification challenge; stopped without bypass), and `amazon_tr` awaiting operator Creators API environment credentials (`credentials_required`).
+
 ## 2026-12-03
 
 - **Update**. Added a split research workspace, editable needs, and in-chat revisions. The agent captures optional specifications and intended uses without asking for every field. Evidence checks distinguish explicit requirements from preferences and preserve shortlist decisions during changes.

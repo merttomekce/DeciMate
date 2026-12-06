@@ -15,6 +15,7 @@ from ..local_accounts import AccountSession, LocalAccounts, require_local_reques
 from ..needs_analysis import initialize_needs, pending_field, record_reply
 from ..research_models import NeedsAnswer, Research, ResearchRequest
 from ..research_store import ResearchStore
+from ..scraping.engine import DiscoveryCoordinator
 from .config import ConnectionStatus, LocalConnection, ModelConnection, connection_adapter, is_loopback
 from .discovery import DiscoverSources, DiscoveryUnavailable
 from .gateway import ModelGateway, ModelGatewayPort, ModelKeyRejected, ModelUnavailable
@@ -67,6 +68,7 @@ def agent_model_router(
     sessions: ModelSessions | None = None,
     specialists: SpecialistAdapters | None = None,
     discover_sources: DiscoverSources | None = None,
+    coordinator: DiscoveryCoordinator | None = None,
 ) -> APIRouter:
     client = gateway or ModelGateway()
     registry = sessions or ModelSessions()
@@ -193,7 +195,7 @@ def agent_model_router(
         except ValidationError:
             raise HTTPException(502, "The model returned an invalid brief. Try again with a clearer request.") from None
         research = Research(request=payload.request, mode="model", brief=draft.brief, follow_up=draft.follow_up, test=payload.test)
-        initialize_needs(research)
+        initialize_needs(research, preserve_model_question=True)
         await run_in_threadpool(store.create, research, workspace_owner(account))
         request.state.audit_target = research.id
         return research
@@ -230,7 +232,7 @@ def agent_model_router(
             draft = DraftedBrief.model_validate_json(_model_json(text))
         except ValidationError:
             raise HTTPException(502, "The model could not interpret that reply. Try again or edit your brief.") from None
-        record_reply(research, payload, field, draft.brief)
+        record_reply(research, payload, field, draft.brief, preserve_model_question=True)
         if not await run_in_threadpool(store.save, research, revision, owner):
             raise HTTPException(409, "Research changed in another request. Reload and retry.")
         return research
@@ -248,6 +250,13 @@ def agent_model_router(
         sources = payload.sources if payload else None
         if sources is None:
             if discover_sources is None:
+                if coordinator is not None:
+                    await coordinator.start_discovery(research_id, owner, session.connection)
+                    task = coordinator._tasks.get(research_id)
+                    if task is not None:
+                        await task
+                    reloaded = await run_in_threadpool(load_research, research_id, owner)
+                    return reloaded[0]
                 raise HTTPException(503, "Product search is not configured. Your confirmed brief is saved.")
             try:
                 sources = await discover_sources(research.brief)
@@ -303,7 +312,7 @@ def agent_model_router(
         response.headers["Cache-Control"] = "no-store"
         response.set_cookie(
             COOKIE_NAME, token, httponly=True, samesite="strict", secure=request.url.scheme == "https",
-            path="/api/agent-model",
+            path="/api",
         )
         return session.status()
 
@@ -314,7 +323,7 @@ def agent_model_router(
         response.headers["Cache-Control"] = "no-store"
         response.delete_cookie(
             COOKIE_NAME, httponly=True, samesite="strict", secure=request.url.scheme == "https",
-            path="/api/agent-model",
+            path="/api",
         )
         return ConnectionStatus(connected=False)
 

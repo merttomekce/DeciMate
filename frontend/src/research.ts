@@ -26,12 +26,42 @@ export interface Evidence {
   id: string;
   field: "price_try" | "screen_inches";
   value: number | null;
-  verification: "verified" | "unverified" | "unknown" | "conflicting";
+  verification: "verified" | "inferred" | "unverified" | "unknown" | "conflicting";
   source_label: string;
   source_url: string | null;
   quote?: string | null;
   checked_at: string;
   mode: "fixture" | "manual" | "live";
+  raw_value?: string | null;
+  unit?: string | null;
+  confidence?: number | null;
+}
+
+export interface AttributeEvidence {
+  id: string;
+  name: string;
+  value: string;
+  verification: "verified" | "inferred" | "unverified" | "conflicting";
+  source_label: string;
+  source_url: string | null;
+  quote?: string | null;
+  key?: string | null;
+  raw_name?: string | null;
+  raw_value?: string | null;
+  unit?: string | null;
+  checked_at?: string | null;
+  confidence?: number | null;
+}
+
+export interface RequirementEvaluation {
+  requirement: string;
+  kind: "hard" | "preference";
+  outcome: "pass" | "fail" | "pending";
+  explanation: string;
+  evidence_ids: string[];
+  source_urls: string[];
+  missing_information?: string | null;
+  evaluated_at: string;
 }
 
 export interface Candidate {
@@ -39,8 +69,15 @@ export interface Candidate {
   name: string;
   note: string;
   model_code?: string | null;
+  brand?: string | null;
+  gtin?: string | null;
+  image_url?: string | null;
+  seller?: string | null;
+  product_url?: string | null;
+  source_urls?: string[];
   evidence: Evidence[];
   attributes: AttributeEvidence[];
+  evaluations?: RequirementEvaluation[];
   preference_matches: string[];
   status: CandidateStatus;
   failed_constraints: Constraint[];
@@ -48,16 +85,6 @@ export interface Candidate {
   can_undo: boolean;
   on_shortlist: boolean;
   dismissed: boolean;
-}
-
-export interface AttributeEvidence {
-  id: string;
-  name: string;
-  value: string;
-  verification: "verified" | "unverified";
-  source_label: string;
-  source_url: string | null;
-  quote?: string | null;
 }
 
 export interface ResearchSummary {
@@ -73,6 +100,7 @@ export type NeedsField = "category" | "budget" | "screen" | "model" | "revision"
 export interface Research {
   id: string;
   request: string;
+  title?: string;
   test: boolean;
   mode: "demo" | "model";
   brief: Brief;
@@ -84,6 +112,9 @@ export interface Research {
   confirmed: boolean;
   researched: boolean;
   refresh_pending: boolean;
+  discovery_status?: "idle" | "running" | "completed" | "failed";
+  discovery_job_id?: string | null;
+  discovery_error?: string | null;
   candidates: Candidate[];
   history: {
     id: string;
@@ -103,6 +134,43 @@ export interface ManualCandidate {
   screen_inches: number | null;
   note: string | null;
   source_checked: boolean;
+}
+
+export interface ProvideEvidencePayload {
+  field: "price_try" | "screen_inches" | "attribute";
+  attribute_name?: string;
+  value: string;
+  source_url: string;
+  source_checked?: boolean;
+}
+
+export interface ComparisonCell {
+  display: string;
+  status: "verified" | "inferred" | "unverified" | "conflicting" | "unavailable" | string;
+  source_url?: string | null;
+  source_label?: string | null;
+}
+
+export interface ComparisonData {
+  research_id: string;
+  category: Category;
+  candidates: Array<{
+    id: string;
+    name: string;
+    brand?: string | null;
+    model_code?: string | null;
+    image_url?: string | null;
+    status: CandidateStatus;
+    on_shortlist: boolean;
+    product_url?: string | null;
+  }>;
+  rows: Array<{
+    key: string;
+    label: string;
+    has_difference: boolean;
+    cells: Record<string, ComparisonCell>;
+  }>;
+  stale_price_window_hours: number;
 }
 
 export function evidenceValue(item?: Evidence): string {
@@ -159,8 +227,38 @@ export const saveSelection = (id: string, candidateId: string | null) =>
   request<Research>("/" + id + "/selection", json("PUT", { candidate_id: candidateId }));
 export const addCandidate = (id: string, candidate: ManualCandidate) =>
   request<Research>("/" + id + "/candidates", json("POST", candidate));
+export const provideCandidateEvidence = (id: string, candidateId: string, payload: ProvideEvidencePayload) =>
+  request<Research>("/" + encodeURIComponent(id) + "/candidates/" + encodeURIComponent(candidateId) + "/evidence", json("POST", payload));
+export const recheckCandidate = (id: string, candidateId: string) =>
+  request<Research>("/" + encodeURIComponent(id) + "/candidates/" + encodeURIComponent(candidateId) + "/recheck", { method: "POST" });
+export const fetchComparison = (id: string, signal?: AbortSignal) =>
+  request<ComparisonData>("/" + encodeURIComponent(id) + "/comparison", { signal });
 export const evidenceLink = (id: string, evidenceId: string) =>
   base + "/" + id + "/evidence/" + encodeURIComponent(evidenceId);
+
+export async function discoverProducts(id: string, onProgress: (message: string) => void): Promise<Research> {
+  const started = await request<{
+    job: { status: string; progress_message?: string };
+    research?: Research;
+  }>("/" + encodeURIComponent(id) + "/discover", { method: "POST" });
+  if (started.job?.progress_message) onProgress(started.job.progress_message);
+
+  for (let i = 0; i < 180; i++) {
+    const state = await request<{
+      job: { status: string; progress_message?: string } | null;
+      research: Research;
+    }>("/" + encodeURIComponent(id) + "/discovery");
+    if (state.job?.progress_message) onProgress(state.job.progress_message);
+    if (!state.job || state.job.status !== "running") {
+      if (state.job?.status === "failed" && !state.research.candidates.length) {
+        throw new Error(state.research.discovery_error || "Product discovery did not find results.");
+      }
+      return state.research;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  throw new Error("Product discovery is still running. Reopen this session shortly to view results.");
+}
 
 export async function runResearch(id: string, onProgress: (message: string) => void): Promise<Research> {
   const response = await fetch(base + "/" + id + "/run", { method: "POST" });

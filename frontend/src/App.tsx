@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 
 import { AccountPage, accountHref, AdminSetupPage, WorkspaceAccount } from "./AccountPage";
+import { ComparisonPage } from "./ComparisonPage";
 import { ModelConnectionPanel } from "./ModelConnectionPanel";
 import { draftWithModel, replyWithModel, runWithModel, type ModelStatus } from "./agentModel";
 import { getAccountStatus, type AccountStatus } from "./localAccount";
@@ -9,8 +10,9 @@ import { ShoppingConversation } from "./ShoppingConversation";
 import { ShortlistPage } from "./ShortlistPage";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 import {
-  categoryLabel, draftResearch, listResearch, openResearch, replyToNeeds, runResearch, saveBrief,
-  saveDecision, saveSelection, type Brief, type ProductAction, type Research, type ResearchSummary,
+  categoryLabel, discoverProducts, draftResearch, listResearch, openResearch, provideCandidateEvidence,
+  recheckCandidate, replyToNeeds, saveBrief, saveDecision, saveSelection, type Brief, type ProductAction,
+  type ProvideEvidencePayload, type Research, type ResearchSummary,
 } from "./research";
 import "./styles.css";
 
@@ -43,7 +45,7 @@ export function App() {
   const path = window.location.pathname;
   const adminNext = new URLSearchParams(window.location.search).get("next") === "admin";
   const authPath = path === "/register" ? "/register" : "/login";
-  const needsSignIn = account?.available && !account.account && path !== "/guest" && path !== "/shortlist";
+  const needsSignIn = account?.available && !account.account && path !== "/guest" && path !== "/shortlist" && path !== "/compare";
 
   useEffect(() => {
     const controller = new AbortController();
@@ -70,7 +72,7 @@ export function App() {
   }, [retry]);
 
   useEffect(() => {
-    if (!account || path === "/admin" || path === "/admin/setup" || path === "/shortlist") return;
+    if (!account || path === "/admin" || path === "/admin/setup" || path === "/shortlist" || path === "/compare") return;
     const next = needsSignIn ? authPath : account.account || !account.available ? "/" : "/guest";
     if (path !== next) window.history.replaceState(null, "", accountHref(next));
   }, [account, authPath, needsSignIn, path]);
@@ -135,9 +137,12 @@ function Workspace({ account, onAccountChange }: {
   const [model, setModel] = useState<ModelStatus | null>(null);
   const active = useRef(false);
   const onShortlistPage = window.location.pathname === "/shortlist";
+  const onComparePage = window.location.pathname === "/compare";
+  const onSubPage = onShortlistPage || onComparePage;
   const chatPath = account.account || !account.available ? "/" : "/guest";
   const researchQuery = research ? "?research=" + encodeURIComponent(research.id) : "";
   const shortlistUrl = "/shortlist" + researchQuery;
+  const compareUrl = "/compare" + researchQuery;
   const chatUrl = chatPath + researchQuery;
 
   const present = useCallback((next: Research, opening = false) => {
@@ -162,7 +167,7 @@ function Workspace({ account, onAccountChange }: {
         const savedSessions = await listResearch(controller.signal);
         setSessions(savedSessions);
         const id = new URLSearchParams(window.location.search).get("research") ??
-          (onShortlistPage ? savedSessions.find((item) => item.shortlisted > 0)?.id ?? savedSessions[0]?.id : undefined);
+          (onSubPage ? savedSessions.find((item) => item.shortlisted > 0)?.id ?? savedSessions[0]?.id : undefined);
         if (id) present(await openResearch(id, controller.signal), true);
       } catch (problem) {
         if (!controller.signal.aborted) {
@@ -177,7 +182,7 @@ function Workspace({ account, onAccountChange }: {
       active.current = false;
       controller.abort();
     };
-  }, [onShortlistPage, present]);
+  }, [onSubPage, present]);
 
   async function perform(label: string, action: () => Promise<Research>, opening = false) {
     setBusy(label);
@@ -197,9 +202,9 @@ function Workspace({ account, onAccountChange }: {
 
   async function findProducts(current: Research) {
     setProgress(null);
-    await perform("I’m looking for matching products…", () => current.mode === "model"
-      ? runWithModel(current.id)
-      : runResearch(current.id, () => setProgress("I’m checking the demo products against your request…")));
+    await perform("I’m searching configured sources for matching products…", () =>
+      discoverProducts(current.id, (message) => setProgress(message)),
+    );
     setProgress(null);
   }
 
@@ -216,7 +221,7 @@ function Workspace({ account, onAccountChange }: {
   }
 
   function startNew() {
-    if (onShortlistPage) {
+    if (onSubPage) {
       window.location.assign(chatPath);
       return;
     }
@@ -233,9 +238,17 @@ function Workspace({ account, onAccountChange }: {
     onChoose: (id: string | null) => {
       if (research) void perform("Saving your choice…", () => saveSelection(research.id, id));
     },
-    onProductAction: (id: string, action: ProductAction) => {
+    onProductAction: (id: string, action: ProductAction, reason?: string) => {
       if (research) void perform(savingProduct, () => saveDecision(research.id, id, action,
-        action === "eliminate" ? "You hid this product from the results." : undefined));
+        reason ?? (action === "eliminate" ? "Excluded by user." : undefined)));
+    },
+    onRecheck: (id: string) => {
+      if (research) void perform("Checking product sources…", () => recheckCandidate(research.id, id));
+    },
+    onProvideEvidence: async (id: string, payload: ProvideEvidencePayload) => {
+      if (!research) return false;
+      const updated = await perform("Updating product evidence…", () => provideCandidateEvidence(research.id, id, payload));
+      return updated !== null;
     },
   };
 
@@ -271,6 +284,9 @@ function Workspace({ account, onAccountChange }: {
           <a className="rail-shortlist" href={shortlistUrl} aria-current={onShortlistPage ? "page" : undefined}>
             <WorkspaceIcon name="bookmark" /><span>Shortlist</span>
           </a>
+          <a className="rail-shortlist" href={compareUrl} aria-current={onComparePage ? "page" : undefined}>
+            <WorkspaceIcon name="compare" /><span>Feature Comparison</span>
+          </a>
         </div>
         <section className="saved-research" id="saved-research" aria-labelledby="saved-heading"
           aria-hidden={!savedExpanded} inert={!savedExpanded}>
@@ -282,7 +298,7 @@ function Workspace({ account, onAccountChange }: {
                   <li key={item.id}>
                     <button className="session" aria-current={research?.id === item.id ? "true" : undefined}
                       title={item.request} disabled={!!busy} onClick={() => {
-                        if (onShortlistPage) {
+                        if (onSubPage) {
                           window.location.assign(chatPath + "?research=" + encodeURIComponent(item.id));
                         } else if (research?.id !== item.id) {
                           void perform("Opening saved research…", () => openResearch(item.id), true);
@@ -303,17 +319,22 @@ function Workspace({ account, onAccountChange }: {
         <WorkspaceAccount status={account} disabled={!!busy} onSignOut={onAccountChange} />
       </aside>
 
-      <main className={"workspace" + (research && !onShortlistPage ? " workspace-research" : "")}>
+      <main className={"workspace" + (research && !onSubPage ? " workspace-research" : "")}>
         {onShortlistPage ? <>
           {busy === loadingSaved && <p role="status">Loading your shortlist…</p>}
           {error && <p className="error" role="alert">{error}</p>}
-          <ShortlistPage research={research} sessions={sessions} chatUrl={chatUrl} {...productActions}
+          <ShortlistPage research={research} sessions={sessions} chatUrl={chatUrl} compareUrl={compareUrl} {...productActions}
+            onOpen={(id) => void perform("Opening conversation…", () => openResearch(id), true)} />
+        </> : onComparePage ? <>
+          {busy === loadingSaved && <p role="status">Loading feature comparison…</p>}
+          {error && <p className="error" role="alert">{error}</p>}
+          <ComparisonPage research={research} sessions={sessions} chatUrl={chatUrl} shortlistUrl={shortlistUrl} busy={!!busy}
             onOpen={(id) => void perform("Opening conversation…", () => openResearch(id), true)} />
         </> : <>
         <header className="page-heading workspace-heading">
           {research && <h1>{categoryLabel(research.brief.category)} research</h1>}
           <span className="workspace-label">
-            {(research?.mode ?? (connected ? "model" : "demo")) === "demo" ? "Demo research" : "Model research"}
+            {(research?.mode ?? (connected ? "model" : "demo")) === "demo" ? "Automated research" : "Model research"}
           </span>
         </header>
         {!research && <><p className={busy === loadingSaved ? "visually-hidden" : "live-status"} role="status">{busy}</p>
@@ -322,7 +343,7 @@ function Workspace({ account, onAccountChange }: {
           void perform("Reading your request…", () => connected ? draftWithModel(message) : draftResearch(message), true).then(advance)} />}
 
         {research && <ShoppingConversation key={research.id} research={research} {...productActions}
-          status={progress ?? (busy === savingProduct ? null : busy)} error={error} shortlistUrl={shortlistUrl}
+          status={progress ?? (busy === savingProduct ? null : busy)} error={error} shortlistUrl={shortlistUrl} compareUrl={compareUrl}
           onReply={async (answer) => {
             const payload = { answer, turn_count: research.needs_turns.length, brief_version: research.brief_version };
             const send = research.mode === "model" && answer !== null ? replyWithModel : replyToNeeds;

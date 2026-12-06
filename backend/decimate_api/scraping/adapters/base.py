@@ -1,0 +1,365 @@
+"""Base adapter protocol, adapter registry, and shared schema.org JSON-LD / HTML helpers."""
+
+from __future__ import annotations
+
+import html as html_lib
+import re
+from datetime import datetime
+from typing import Any, Literal, Protocol
+from urllib.parse import urljoin, urlparse
+
+from pydantic import BaseModel, Field
+
+from ...research_models import Brief
+from ..html_parse import extract_spec_pairs_from_html, parse_price_try
+from ..http import RequestBudget, ScrapingHttpClient
+from ..models import RawOffer, RawProductListing, RawSpec, SourcePlanStep
+
+
+class AdapterMetadata(BaseModel):
+    key: str
+    name: str
+    description: str
+    access_method: Literal["structured_html", "official_api"]
+    supports_categories: list[str] = Field(default_factory=list)
+    supports_keyword_search: bool = False
+    requires_credentials: bool = False
+    default_config: dict[str, Any] = Field(default_factory=dict)
+
+
+class SourceConfigRecord(BaseModel):
+    id: str
+    key: str
+    name: str
+    base_url: str
+    adapter: str
+    enabled: bool = True
+    categories: list[str] = Field(default_factory=list)
+    access_method: str = "structured_html"
+    config: dict[str, Any] = Field(default_factory=dict)
+    notes: str = ""
+    is_default: bool = False
+    availability: str = "untested"  # untested | operational | restricted | robots_blocked | credentials_required | error
+    availability_detail: str | None = None
+    blocked_until: datetime | None = None
+    last_success_at: datetime | None = None
+    last_attempt_at: datetime | None = None
+    last_error: str | None = None
+    consecutive_failures: int = 0
+    last_test_at: datetime | None = None
+    last_test_ok: bool | None = None
+    last_test_report: dict[str, Any] = Field(default_factory=dict)
+
+
+class SourceAdapter(Protocol):
+    meta: AdapterMetadata
+
+    def allowed_hosts(self, source: SourceConfigRecord) -> set[str]: ...
+
+    def credentials_status(self, source: SourceConfigRecord) -> tuple[bool, str | None]: ...
+
+    def plan_step(
+        self,
+        source: SourceConfigRecord,
+        brief: Brief,
+        queries: list[str],
+        detail_limit: int,
+    ) -> SourcePlanStep | None: ...
+
+    async def discover(
+        self,
+        client: ScrapingHttpClient,
+        source: SourceConfigRecord,
+        step: SourcePlanStep,
+        budget: RequestBudget,
+    ) -> tuple[list[RawProductListing], list[str]]: ...
+
+    async def enrich_url(
+        self,
+        client: ScrapingHttpClient,
+        source: SourceConfigRecord,
+        product_url: str,
+        budget: RequestBudget,
+    ) -> RawProductListing | None: ...
+
+    async def test_connection(
+        self,
+        client: ScrapingHttpClient,
+        source: SourceConfigRecord,
+        category: str = "television",
+        query: str | None = None,
+    ) -> dict[str, Any]: ...
+
+
+ADAPTER_REGISTRY: dict[str, SourceAdapter] = {}
+
+
+def register_adapter(adapter: SourceAdapter) -> SourceAdapter:
+    ADAPTER_REGISTRY[adapter.meta.key] = adapter
+    return adapter
+
+
+def get_adapter(key: str) -> SourceAdapter | None:
+    return ADAPTER_REGISTRY.get(key)
+
+
+def list_adapters() -> list[AdapterMetadata]:
+    return [adapter.meta for adapter in ADAPTER_REGISTRY.values()]
+
+
+# --------------------------------------------------------------------------- shared helpers
+
+FEATURE_KEYWORD_RULES: list[tuple[str, re.Pattern[str]]] = [
+    ("vrr", re.compile(r"\bVRR\b|variable refresh rate|de[ğg]i[şs]ken yenileme", re.I)),
+    ("hdmi_2_1", re.compile(r"\bHDMI\s*2\.1\b", re.I)),
+    ("hdr", re.compile(r"\bDolby\s+Vision\b|\bHDR10\+?\b", re.I)),
+    ("noise_cancellation", re.compile(r"\bANC\b|Aktif\s+G[üu]r[üu]lt[üu]\s+Engelleme|Active\s+Noise\s+Cancell", re.I)),
+    ("connectivity", re.compile(r"\bBluetooth(?:\s*\d\.\d)?\b|\bWi-Fi\b", re.I)),
+]
+
+
+def _abs_url(base: str, val: Any) -> str | None:
+    if not isinstance(val, str) or not val.strip():
+        return None
+    u = val.strip()
+    if u.startswith("//"):
+        return f"{urlparse(base).scheme or 'https'}:{u}"
+    return urljoin(base, u)
+
+
+def _image_of(img: Any, base: str) -> str | None:
+    if isinstance(img, str):
+        return _abs_url(base, img)
+    if isinstance(img, list) and img:
+        return _image_of(img[0], base)
+    if isinstance(img, dict):
+        return _abs_url(base, img.get("url") or img.get("contentUrl"))
+    return None
+
+
+def _name_of(val: Any) -> str | None:
+    if isinstance(val, str):
+        return val.strip() or None
+    if isinstance(val, dict) and val.get("name"):
+        return str(val["name"]).strip() or None
+    return None
+
+
+def _types_of(obj: dict[str, Any]) -> set[str]:
+    t = obj.get("@type")
+    if isinstance(t, str):
+        return {t.casefold()}
+    if isinstance(t, list):
+        return {str(x).casefold() for x in t}
+    return set()
+
+
+def _parse_offers(offers: Any, base: str) -> list[RawOffer]:
+    if not offers:
+        return []
+    if isinstance(offers, dict):
+        nested = offers.get("offers")
+        if isinstance(nested, list) and nested:
+            out: list[RawOffer] = []
+            for entry in nested:
+                out.extend(_parse_offers(entry, base))
+            if out:
+                return out
+        price = parse_price_try(offers.get("price") or offers.get("lowPrice"))
+        if price is None:
+            return []
+        currency = str(offers.get("priceCurrency") or "TRY").upper()
+        seller = _name_of(offers.get("seller"))
+        url = _abs_url(base, offers.get("url"))
+        avail = str(offers.get("availability") or "") or None
+        return [RawOffer(price=price, currency=currency, seller=seller, url=url, availability=avail)]
+    if isinstance(offers, list):
+        out = []
+        for entry in offers:
+            out.extend(_parse_offers(entry, base))
+        return out
+    return []
+
+
+def _parse_additional_properties(props: Any) -> list[RawSpec]:
+    if not isinstance(props, list):
+        return []
+    out: list[RawSpec] = []
+    for p in props:
+        if not isinstance(p, dict):
+            continue
+        lbl = str(p.get("name") or "").strip()
+        val = p.get("value")
+        if lbl and val is not None and str(val).strip():
+            unit = str(p.get("unitText") or p.get("unitCode") or "").strip()
+            vstr = f"{str(val).strip()} {unit}".strip() if unit and unit not in str(val) else str(val).strip()
+            out.append(RawSpec(label=lbl, value=vstr, origin="structured"))
+    return out
+
+
+def listing_from_product_dict(
+    obj: dict[str, Any],
+    *,
+    source_key: str,
+    source_name: str,
+    page_url: str,
+    retrieved_at: datetime,
+    detail_level: Literal["listing", "detail"] = "listing",
+    aggregator: bool = False,
+) -> RawProductListing | None:
+    name = html_lib.unescape(str(obj.get("name") or "")).strip()
+    if not name:
+        return None
+    url = _abs_url(page_url, obj.get("url") or obj.get("@id")) or page_url
+    image_url = _image_of(obj.get("image"), page_url)
+    brand = _name_of(obj.get("brand"))
+    sku = str(obj.get("sku") or "").strip() or None
+    model = str(obj.get("model") or obj.get("mpn") or sku or "").strip() or None
+    gtin = str(obj.get("gtin13") or obj.get("gtin14") or obj.get("gtin12") or obj.get("gtin8") or obj.get("gtin") or "").strip() or None
+    desc = html_lib.unescape(str(obj.get("description") or "")).strip() or None
+    return RawProductListing(
+        source_key=source_key,
+        source_name=source_name,
+        name=name,
+        url=url,
+        page_url=page_url,
+        image_url=image_url,
+        brand=brand,
+        model_code=model,
+        gtin=gtin,
+        description=desc,
+        specs=_parse_additional_properties(obj.get("additionalProperty")),
+        offers=_parse_offers(obj.get("offers"), page_url),
+        retrieved_at=retrieved_at,
+        detail_level=detail_level,
+        aggregator=aggregator,
+    )
+
+
+def listings_from_itemlist(
+    objs: list[dict[str, Any]],
+    *,
+    source_key: str,
+    source_name: str,
+    page_url: str,
+    retrieved_at: datetime,
+    aggregator: bool = False,
+) -> list[RawProductListing]:
+    out: list[RawProductListing] = []
+    seen: set[str] = set()
+    for obj in objs:
+        if "itemlist" not in _types_of(obj):
+            continue
+        elems = obj.get("itemListElement")
+        if not isinstance(elems, list):
+            continue
+        for elem in elems:
+            if not isinstance(elem, dict):
+                continue
+            prod = elem.get("item") if isinstance(elem.get("item"), dict) else elem
+            if not isinstance(prod, dict):
+                continue
+            ptypes = _types_of(prod)
+            if ptypes and "product" not in ptypes and not prod.get("name"):
+                continue
+            item = listing_from_product_dict(
+                prod,
+                source_key=source_key,
+                source_name=source_name,
+                page_url=page_url,
+                retrieved_at=retrieved_at,
+                detail_level="listing",
+                aggregator=aggregator,
+            )
+            if item and item.url not in seen:
+                seen.add(item.url)
+                out.append(item)
+    return out
+
+
+def listing_from_product_jsonld(
+    objs: list[dict[str, Any]],
+    *,
+    source_key: str,
+    source_name: str,
+    page_url: str,
+    retrieved_at: datetime,
+    aggregator: bool = False,
+) -> RawProductListing | None:
+    for obj in objs:
+        if "product" in _types_of(obj):
+            item = listing_from_product_dict(
+                obj,
+                source_key=source_key,
+                source_name=source_name,
+                page_url=page_url,
+                retrieved_at=retrieved_at,
+                detail_level="detail",
+                aggregator=aggregator,
+            )
+            if item:
+                return item
+    return None
+
+
+def extract_key_value_text_specs(text: str) -> list[RawSpec]:
+    out: list[RawSpec] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _add(lbl: str, val: str) -> None:
+        l = re.sub(r"\s+", " ", lbl).strip(" :-•|")
+        v = re.sub(r"\s+", " ", val).strip(" :-•|")
+        if 1 < len(l) <= 60 and 0 < len(v) <= 140 and (l.casefold(), v.casefold()) not in seen:
+            seen.add((l.casefold(), v.casefold()))
+            out.append(RawSpec(label=l, value=v, origin="description_text"))
+
+    for seg in re.split(r"[\r\n•|]+", text):
+        if ":" in seg:
+            k, _, v = seg.strip().partition(":")
+            if k and v and not k.lower().startswith(("http", "https")):
+                _add(k, v)
+    for key, pat in FEATURE_KEYWORD_RULES:
+        if pat.search(text):
+            _add(key, "Yes")
+    return out
+
+
+def extract_html_table_specs(raw_html: str) -> list[RawSpec]:
+    return [RawSpec(label=k, value=v, origin="structured") for k, v in extract_spec_pairs_from_html(raw_html)]
+
+
+def rank_listings_for_brief(
+    listings: list[RawProductListing],
+    budget_max: float | None,
+    min_screen: float | None,
+    queries: list[str],
+    limit: int,
+) -> list[RawProductListing]:
+    query_tokens = {t for q in queries for t in re.findall(r"[a-z0-9]+", q.casefold()) if len(t) >= 3}
+
+    def _score(item: RawProductListing) -> tuple[int, float]:
+        score = 0
+        if item.url and item.url != item.page_url:
+            score += 20
+        prices = [o.price for o in item.offers if o.price is not None]
+        best_p = min(prices) if prices else None
+        if budget_max is not None and best_p is not None:
+            if best_p <= budget_max:
+                score += 40
+            elif best_p <= budget_max * 1.15:
+                score += 10
+            else:
+                score -= 25
+        if min_screen is not None:
+            for sp in item.specs:
+                if "ekran" in sp.label.casefold() or "screen" in sp.label.casefold():
+                    m = re.search(r"(\d+(?:[.,]\d+)?)", sp.value)
+                    if m:
+                        sz = float(m.group(1).replace(",", "."))
+                        score += 25 if sz >= min_screen else -25
+                        break
+        haystack = f"{item.name} {item.brand or ''} {item.description or ''}".casefold()
+        score += min(sum(1 for t in query_tokens if t in haystack), 6) * 3
+        return (-score, best_p if best_p is not None else 9e9)
+
+    return sorted(listings, key=_score)[: max(1, limit)]

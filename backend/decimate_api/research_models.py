@@ -74,22 +74,45 @@ class Evidence(BaseModel):
     id: str
     field: EvidenceField
     value: int | float | None
-    verification: Literal["verified", "unverified", "unknown", "conflicting"]
+    verification: Literal["verified", "inferred", "unverified", "unknown", "conflicting"]
     source_label: str
     source_url: str | None = None
     quote: str | None = None
     checked_at: datetime
     mode: Literal["fixture", "manual", "live"]
+    raw_value: str | None = None
+    unit: str | None = None
+    source_id: str | None = None
+    confidence: float | None = None
 
 
 class AttributeEvidence(BaseModel):
     id: str
     name: AttributeName
     value: ShortText
-    verification: Literal["verified", "unverified"]
+    verification: Literal["verified", "inferred", "unverified", "conflicting"]
     source_label: str
     source_url: str | None = None
     quote: str | None = None
+    key: str | None = None
+    raw_name: str | None = None
+    raw_value: str | None = None
+    normalized_value: float | str | bool | None = None
+    unit: str | None = None
+    source_id: str | None = None
+    checked_at: datetime | None = None
+    confidence: float | None = None
+
+
+class RequirementEvaluation(BaseModel):
+    requirement: str
+    kind: Literal["hard", "preference"]
+    outcome: Literal["pass", "fail", "pending"]
+    explanation: str
+    evidence_ids: list[str] = Field(default_factory=list)
+    source_urls: list[str] = Field(default_factory=list)
+    missing_information: str | None = None
+    evaluated_at: datetime = Field(default_factory=now)
 
 
 class Candidate(BaseModel):
@@ -97,8 +120,15 @@ class Candidate(BaseModel):
     name: str
     note: str
     model_code: ShortText | None = None
+    brand: ShortText | None = None
+    gtin: str | None = None
+    image_url: str | None = None
+    seller: ShortText | None = None
+    product_url: str | None = None
+    source_urls: list[str] = Field(default_factory=list)
     evidence: list[Evidence]
     attributes: list[AttributeEvidence] = Field(default_factory=list)
+    evaluations: list[RequirementEvaluation] = Field(default_factory=list)
     preference_matches: list[ShortText] = Field(default_factory=list)
     status: CandidateStatus = "active"
     failed_constraints: list[Constraint] = Field(default_factory=list)
@@ -140,6 +170,10 @@ class Research(BaseModel):
     candidates: list[Candidate] = Field(default_factory=list)
     history: list[DecisionEvent] = Field(default_factory=list)
     selection: str | None = None
+    title: str = ""
+    discovery_status: Literal["idle", "running", "completed", "failed"] = "idle"
+    discovery_job_id: str | None = None
+    discovery_error: str | None = None
 
     @computed_field
     @property

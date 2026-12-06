@@ -5,7 +5,7 @@ from os import environ
 from pathlib import Path
 import re
 from time import time
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, StrictBool
@@ -115,9 +115,7 @@ class AdminOverview(BaseModel):
     search_configured: bool
 
 
-def admin_router(
-    accounts: LocalAccounts, store: ResearchStore, revoke_model: Callable[[str], None], *, search_configured: bool,
-) -> APIRouter:
+def make_admin_guard(accounts: LocalAccounts) -> Callable[[Request, Response], AccountSession]:
     def require_admin(request: Request, response: Response) -> AccountSession:
         require_local_request(request)
         session = accounts.current(request)
@@ -125,6 +123,20 @@ def admin_router(
             raise HTTPException(403, "Administrator access is required.")
         response.headers["Cache-Control"] = "no-store"
         return session
+
+    return require_admin
+
+
+def admin_router(
+    accounts: LocalAccounts,
+    store: ResearchStore,
+    revoke_model: Callable[[str], None],
+    *,
+    search_configured: bool,
+    scraping_store: Any = None,
+    require_admin_dep: Callable[[Request, Response], AccountSession] | None = None,
+) -> APIRouter:
+    require_admin = require_admin_dep or make_admin_guard(accounts)
 
     router = APIRouter(prefix="/api/admin", tags=["administration"], dependencies=[Depends(require_admin)])
     Offset = Annotated[int, Query(ge=0, le=1_000_000)]
@@ -144,10 +156,11 @@ def admin_router(
                 (current - 86_400,),
             ).fetchone()
         runs, completed = store.totals()
+        sources_active = bool(scraping_store is not None and scraping_store.has_enabled_sources())
         return AdminOverview(
             accounts=count, enabled_accounts=enabled, administrators=admins, active_sessions=sessions,
             research_runs=runs, completed_runs=completed, events_24h=events, errors_24h=errors, rejected_24h=rejected,
-            search_configured=search_configured,
+            search_configured=search_configured or sources_active,
         )
 
     @router.get("/activity")

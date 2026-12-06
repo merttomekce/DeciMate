@@ -1,0 +1,766 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import httpx
+from fastapi.testclient import TestClient
+
+from decimate_api.local_accounts import LocalAccounts
+from decimate_api.main import create_app
+from decimate_api.model_connection.config import CloudConnection
+from decimate_api.research_models import Brief, Requirement
+from decimate_api.scraping.adapters import get_adapter
+from decimate_api.scraping.adapters.base import SourceConfigRecord
+from decimate_api.scraping.attributes import canonical_attribute_key, normalize_attribute_value, parse_bool_text
+from decimate_api.scraping.classifier import classify_unmapped_specs
+from decimate_api.scraping.http import (
+    AccessRestrictedError,
+    BudgetExceededError,
+    HostRateLimiter,
+    NetworkFetchError,
+    RequestBudget,
+    RobotsDisallowedError,
+    ScrapingHttpClient,
+    validate_public_url,
+)
+from decimate_api.scraping.matching import merge_normalized_candidates, same_normalized_product
+from decimate_api.scraping.models import RawOffer, RawProductListing, RawSpec
+from decimate_api.scraping.normalize import normalize_listing
+from decimate_api.scraping.planner import build_category_queries, plan_discovery
+from decimate_api.scraping.registry import utcnow
+from decimate_api.scraping.robots import RobotsPolicy
+
+
+AKAKCE_ROBOTS = """User-agent: *
+Disallow: /*?p2=
+Disallow: /*?c=
+Disallow: /*?f=
+Disallow: /*?sayfa=
+Allow: /arama/?q=
+Allow: /televizyon.html$
+Crawl-delay: 0.1
+"""
+
+CIMRI_ROBOTS = """User-agent: *
+Disallow: /arama
+Disallow: /arama?
+Allow: /televizyon
+"""
+
+
+def _akakce_listing_html() -> str:
+    ld = {
+        "@context": "https://schema.org",
+        "@type": "ItemList",
+        "itemListElement": [
+            {
+                "@type": "ListItem",
+                "position": 1,
+                "url": "https://www.akakce.com/televizyon/en-ucuz-lg-oled55c4-4k-ultra-hd-55-140-ekran-uydu-alicili-webos-smart-oled-tv-fiyati,111.html",
+                "item": {
+                    "@type": "Product",
+                    "name": "LG OLED55C4 55 inç 4K Ultra HD OLED TV",
+                    "brand": {"@type": "Brand", "name": "LG"},
+                    "sku": "OLED55C4",
+                    "gtin13": "8806098123456",
+                    "image": "https://cdn.akakce.com/lg-oled55c4.jpg",
+                    "url": "https://www.akakce.com/televizyon/en-ucuz-lg-oled55c4-4k-ultra-hd-55-140-ekran-uydu-alicili-webos-smart-oled-tv-fiyati,111.html",
+                    "offers": {
+                        "@type": "AggregateOffer",
+                        "lowPrice": 44999,
+                        "priceCurrency": "TRY",
+                        "offerCount": 2,
+                    },
+                },
+            },
+            {
+                "@type": "ListItem",
+                "position": 2,
+                "url": "https://www.akakce.com/televizyon/en-ucuz-samsung-qe55s90d-55-140-ekran-4k-smart-tv-fiyati,222.html",
+                "item": {
+                    "@type": "Product",
+                    "name": "Samsung QE55S90D 55 inç 4K Smart TV",
+                    "brand": {"@type": "Brand", "name": "Samsung"},
+                    "sku": "QE55S90D",
+                    "image": "https://cdn.akakce.com/samsung-s90d.jpg",
+                    "url": "https://www.akakce.com/televizyon/en-ucuz-samsung-qe55s90d-55-140-ekran-4k-smart-tv-fiyati,222.html",
+                    "offers": {
+                        "@type": "Offer",
+                        "price": 42500,
+                        "priceCurrency": "TRY",
+                        "seller": {"@type": "Organization", "name": "Vatan"},
+                    },
+                },
+            },
+            {
+                "@type": "ListItem",
+                "position": 3,
+                "url": "https://www.akakce.com/televizyon/en-ucuz-tcl-65c855-4k-tv-fiyati,333.html",
+                "item": {
+                    "@type": "Product",
+                    "name": "TCL 65C855 65 inç 4K MiniLED TV",
+                    "brand": {"@type": "Brand", "name": "TCL"},
+                    "sku": "65C855",
+                    "url": "https://www.akakce.com/televizyon/en-ucuz-tcl-65c855-4k-tv-fiyati,333.html",
+                    "offers": {
+                        "@type": "Offer",
+                        "price": 75000,
+                        "priceCurrency": "TRY",
+                        "seller": {"@type": "Organization", "name": "Teknosa"},
+                    },
+                },
+            },
+        ],
+    }
+    return f"<html><head><script type='application/ld+json'>{json.dumps(ld)}</script></head><body><h1>Televizyon</h1></body></html>"
+
+
+def _akakce_detail_lg_html() -> str:
+    ld = {
+        "@context": "https://schema.org",
+        "@type": "Product",
+        "name": "LG OLED55C4 55 inç 4K Ultra HD OLED TV",
+        "brand": {"@type": "Brand", "name": "LG"},
+        "sku": "OLED55C4",
+        "gtin13": "8806098123456",
+        "offers": [
+            {"@type": "Offer", "price": 44999, "priceCurrency": "TRY", "seller": {"@type": "Organization", "name": "Mediamarkt"}},
+            {"@type": "Offer", "price": 46500, "priceCurrency": "TRY", "seller": {"@type": "Organization", "name": "Hepsiburada"}},
+        ],
+    }
+    return f"""
+    <html>
+      <head><script type='application/ld+json'>{json.dumps(ld)}</script></head>
+      <body>
+        <h1>LG OLED55C4</h1>
+        <table>
+          <tr><th>Ekran Boyutu</th><td>55 inç</td></tr>
+          <tr><th>Çözünürlük</th><td>4K Ultra HD</td></tr>
+          <tr><th>Yenileme Hızı</th><td>120 Hz</td></tr>
+          <tr><th>Panel Tipi</th><td>OLED</td></tr>
+        </table>
+      </body>
+    </html>
+    """
+
+
+def _akakce_detail_samsung_html() -> str:
+    # Missing refresh_rate intentionally -> deterministic evaluator keeps it Pending
+    ld = {
+        "@context": "https://schema.org",
+        "@type": "Product",
+        "name": "Samsung QE55S90D 55 inç 4K Smart TV",
+        "brand": {"@type": "Brand", "name": "Samsung"},
+        "sku": "QE55S90D",
+        "offers": {"@type": "Offer", "price": 42500, "priceCurrency": "TRY", "seller": {"@type": "Organization", "name": "Vatan"}},
+    }
+    return f"""
+    <html>
+      <head><script type='application/ld+json'>{json.dumps(ld)}</script></head>
+      <body>
+        <table>
+          <tr><th>Ekran Boyutu</th><td>55 inç</td></tr>
+          <tr><th>Çözünürlük</th><td>4K Ultra HD</td></tr>
+          <tr><th>Panel Tipi</th><td>QD-OLED</td></tr>
+        </table>
+      </body>
+    </html>
+    """
+
+
+def _cimri_next_data_html() -> str:
+    next_data = {
+        "props": {
+            "pageProps": {
+                "products": [
+                    {
+                        "id": "cm-1",
+                        "title": "LG OLED55C4 55 inç 4K OLED TV",
+                        "brand": "LG",
+                        "model": "OLED55C4",
+                        "url": "/televizyon/en-ucuz-lg-oled55c4-fiyatlari,901",
+                        "minPrice": 45200,
+                        "specs": {"Yenileme Hızı": "120 Hz", "Ekran Boyutu": "55 inç"},
+                    }
+                ]
+            }
+        }
+    }
+    return f"<html><head><script id='__NEXT_DATA__' type='application/json'>{json.dumps(next_data)}</script></head><body></body></html>"
+
+
+def _custom_shop_html() -> str:
+    ld = {
+        "@context": "https://schema.org",
+        "@type": "ItemList",
+        "itemListElement": [
+            {
+                "@type": "ListItem",
+                "position": 1,
+                "url": "https://shop.example.test/products/lg-oled55c4",
+                "item": {
+                    "@type": "Product",
+                    "name": "LG OLED55C4 55 inç 4K OLED TV",
+                    "brand": {"@type": "Brand", "name": "LG"},
+                    "sku": "OLED55C4",
+                    "gtin13": "8806098123456",
+                    "offers": {"@type": "Offer", "price": 45500, "priceCurrency": "TRY", "seller": {"@type": "Organization", "name": "ExampleShop"}},
+                },
+            }
+        ],
+    }
+    return f"""
+    <html>
+      <head><script type='application/ld+json'>{json.dumps(ld)}</script></head>
+      <body>
+        <table>
+          <tr><th>Refresh rate</th><td>120 Hz</td></tr>
+        </table>
+      </body>
+    </html>
+    """
+
+
+def _mock_transport_handler(request: httpx.Request) -> httpx.Response:
+    url = str(request.url)
+    host = (request.url.host or "").lower()
+
+    if host == "www.akakce.com":
+        if request.url.path == "/robots.txt":
+            return httpx.Response(200, text=AKAKCE_ROBOTS)
+        if request.url.path == "/televizyon.html" or request.url.path.startswith("/arama"):
+            return httpx.Response(200, text=_akakce_listing_html(), headers={"content-type": "text/html"})
+        if "lg-oled55c4" in url:
+            return httpx.Response(200, text=_akakce_detail_lg_html(), headers={"content-type": "text/html"})
+        if "samsung-qe55s90d" in url:
+            return httpx.Response(200, text=_akakce_detail_samsung_html(), headers={"content-type": "text/html"})
+        if "tcl-65c855" in url:
+            return httpx.Response(200, text="<html><body><table><tr><th>Ekran Boyutu</th><td>65 inç</td></tr></table></body></html>", headers={"content-type": "text/html"})
+
+    if host == "www.cimri.com":
+        if request.url.path == "/robots.txt":
+            return httpx.Response(200, text=CIMRI_ROBOTS)
+        if "restricted" in url:
+            return httpx.Response(403, text="<html><title>Attention Required | Cloudflare</title></html>")
+        return httpx.Response(200, text=_cimri_next_data_html(), headers={"content-type": "text/html"})
+
+    if host == "shop.example.test":
+        if request.url.path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nAllow: /\n")
+        return httpx.Response(200, text=_custom_shop_html(), headers={"content-type": "text/html"})
+
+    if host == "restricted.example.test":
+        if request.url.path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nAllow: /\n")
+        return httpx.Response(403, text="<html><body>Verify you are human captcha</body></html>")
+
+    if host in ("api.amazon.com", "api.amazon.co.uk") and request.url.path == "/auth/o2/token":
+        return httpx.Response(200, json={"access_token": "test-creators-token", "expires_in": 3600})
+
+    if host == "creatorsapi.amazon":
+        return httpx.Response(
+            200,
+            json={
+                "searchResult": {
+                    "items": [
+                        {
+                            "asin": "B0AMAZON01",
+                            "detailPageURL": "https://www.amazon.com.tr/dp/B0AMAZON01",
+                            "itemInfo": {
+                                "title": {"displayValue": "LG OLED55C4 55 inç 4K Smart TV"},
+                                "byLineInfo": {"brand": {"displayValue": "LG"}},
+                                "technicalInfo": {
+                                    "formats": {"displayValues": ["OLED"]},
+                                },
+                            },
+                            "offersV2": {
+                                "listings": [
+                                    {
+                                        "price": {"money": {"amount": 44800, "currency": "TRY"}},
+                                        "merchantInfo": {"name": "Amazon.com.tr"},
+                                    }
+                                ]
+                            },
+                        }
+                    ]
+                }
+            },
+        )
+
+    return httpx.Response(404, text="Not Found")
+
+
+class RobotsAndHttpTests(unittest.IsolatedAsyncioTestCase):
+    def test_robots_longest_match_and_wildcards(self) -> None:
+        akakce_policy = RobotsPolicy(AKAKCE_ROBOTS, "DeciMateBot")
+        dec = akakce_policy.check("https://www.akakce.com/televizyon.html")
+        self.assertTrue(dec.allowed)
+        self.assertEqual(dec.crawl_delay, 0.1)
+        self.assertTrue(akakce_policy.check("https://www.akakce.com/arama/?q=oled+tv").allowed)
+        self.assertFalse(akakce_policy.check("https://www.akakce.com/televizyon.html?p2=50000").allowed)
+        self.assertFalse(akakce_policy.check("https://www.akakce.com/laptop.html?c=10").allowed)
+
+        cimri_policy = RobotsPolicy(CIMRI_ROBOTS, "DeciMateBot")
+        self.assertTrue(cimri_policy.check("https://www.cimri.com/televizyon").allowed)
+        self.assertFalse(cimri_policy.check("https://www.cimri.com/arama?q=oled").allowed)
+
+    def test_ssrf_guard_rejects_private_and_loopback_urls(self) -> None:
+        for bad in (
+            "http://127.0.0.1:8080/admin",
+            "http://localhost/api",
+            "http://169.254.169.254/latest/meta-data",
+            "http://10.0.0.1/",
+            "ftp://example.com/file",
+            "https://user:pass@www.akakce.com/televizyon.html",
+        ):
+            with self.assertRaises(NetworkFetchError, msg=bad):
+                validate_public_url(bad, skip_dns=True)
+
+        with self.assertRaises(NetworkFetchError):
+            validate_public_url("https://other.test/page", allowed_hosts={"www.akakce.com"}, skip_dns=True)
+
+    async def test_http_client_budget_robots_and_access_restriction(self) -> None:
+        transport = httpx.MockTransport(_mock_transport_handler)
+        sleeps: list[float] = []
+
+        async def record_sleep(d: float) -> None:
+            sleeps.append(d)
+
+        client = ScrapingHttpClient(limiter=HostRateLimiter(), transport=transport, sleep=record_sleep)
+        budget = RequestBudget(2)
+
+        with self.assertRaises(RobotsDisallowedError):
+            await client.get(
+                "https://www.akakce.com/televizyon.html?p2=40000",
+                allowed_hosts={"www.akakce.com"},
+                min_interval=0.0,
+                budget=budget,
+            )
+
+        res = await client.get(
+            "https://www.akakce.com/televizyon.html",
+            allowed_hosts={"www.akakce.com"},
+            min_interval=0.05,
+            budget=budget,
+        )
+        self.assertEqual(res.status, 200)
+
+        with self.assertRaises(AccessRestrictedError):
+            await client.get(
+                "https://restricted.example.test/products",
+                allowed_hosts={"restricted.example.test"},
+                min_interval=0.0,
+                budget=budget,
+            )
+
+        # Budget should now be exhausted (2 requests taken: akakce.html + restricted.example.test)
+        with self.assertRaises(BudgetExceededError):
+            await client.get(
+                "https://shop.example.test/list",
+                allowed_hosts={"shop.example.test"},
+                min_interval=0.0,
+                budget=budget,
+            )
+
+
+class AdapterPlannerNormalizationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_adapters_and_amazon_credentials_gate(self) -> None:
+        transport = httpx.MockTransport(_mock_transport_handler)
+        client = ScrapingHttpClient(transport=transport, sleep=lambda _: None)
+
+        akakce = get_adapter("akakce")
+        assert akakce is not None
+        ak_src = SourceConfigRecord(
+            id="s1",
+            key="akakce",
+            name="Akakçe",
+            base_url="https://www.akakce.com",
+            adapter="akakce",
+            categories=["television"],
+            access_method="html_public",
+        )
+        ak_test = await akakce.test_connection(client, ak_src, category="television")
+        self.assertTrue(ak_test["ok"])
+        self.assertGreaterEqual(ak_test["listings_found"], 3)
+
+        amazon = get_adapter("amazon_tr")
+        assert amazon is not None
+        amz_src = SourceConfigRecord(
+            id="s3",
+            key="amazon_tr",
+            name="Amazon Türkiye",
+            base_url="https://www.amazon.com.tr",
+            adapter="amazon_tr",
+            categories=["television"],
+            access_method="official_api",
+        )
+        with patch.dict(os.environ, {}, clear=False):
+            for k in ("DECIMATE_AMAZON_CREATORS_CREDENTIAL_ID", "DECIMATE_AMAZON_CREATORS_CREDENTIAL_SECRET", "DECIMATE_AMAZON_PARTNER_TAG"):
+                os.environ.pop(k, None)
+            no_creds = await amazon.test_connection(client, amz_src, category="television")
+            self.assertFalse(no_creds["ok"])
+            self.assertEqual(no_creds["status"], "credentials_required")
+
+        with patch.dict(
+            os.environ,
+            {
+                "DECIMATE_AMAZON_CREATORS_CREDENTIAL_ID": "cid",
+                "DECIMATE_AMAZON_CREATORS_CREDENTIAL_SECRET": "csec",
+                "DECIMATE_AMAZON_PARTNER_TAG": "decimate-21",
+            },
+        ):
+            brief = Brief(category="television", budget_try=50000, preferences=["OLED"])
+            step = amazon.plan_step(amz_src, brief, ["OLED TV"], 3)
+            assert step is not None
+            amz_items, _ = await amazon.discover(client, amz_src, step, RequestBudget(4))
+            self.assertEqual(len(amz_items), 1)
+            self.assertEqual(amz_items[0].offers[0].price, 44800.0)
+            self.assertEqual(amz_items[0].offers[0].seller, "Amazon.com.tr")
+
+        cimri = get_adapter("cimri")
+        assert cimri is not None
+        cimri_src = SourceConfigRecord(
+            id="s2",
+            key="cimri",
+            name="Cimri",
+            base_url="https://www.cimri.com",
+            adapter="cimri",
+            categories=["television"],
+            access_method="html_public",
+        )
+        cimri_test = await cimri.test_connection(client, cimri_src, category="television")
+        self.assertTrue(cimri_test["ok"])
+        self.assertEqual(cimri_test["listings_found"], 1)
+
+    def test_planner_multilingual_normalization_and_matching(self) -> None:
+        self.assertEqual(canonical_attribute_key("Yenileme Hızı"), "refresh_rate")
+        self.assertEqual(canonical_attribute_key("Screen Refresh Frequency"), "refresh_rate")
+        self.assertEqual(canonical_attribute_key("Çözünürlük"), "resolution")
+        self.assertEqual(parse_bool_text("Evet"), True)
+        self.assertEqual(parse_bool_text("Yok"), False)
+        disp, scalar, unit = normalize_attribute_value("refresh_rate", "120Hz")
+        self.assertEqual(disp, "120 Hz")
+        self.assertEqual(scalar, 120.0)
+        self.assertEqual(unit, "Hz")
+
+        for cat, req_text in (
+            ("television", "55 inç OLED TV"),
+            ("laptop", "32 GB RAM 1 TB SSD laptop"),
+            ("smartphone", "256 GB telefon"),
+            ("headphones", "ANC kulaklık"),
+        ):
+            queries = build_category_queries(Brief(category=cat, preferences=[req_text]))
+            self.assertTrue(queries, msg=cat)
+
+        now_dt = utcnow()
+        sources = [
+            SourceConfigRecord(id="1", key="akakce", name="Akakçe", base_url="https://www.akakce.com", adapter="akakce", enabled=True, categories=["television", "laptop"]),
+            SourceConfigRecord(id="2", key="disabled", name="Disabled", base_url="https://d.test", adapter="generic", enabled=False, categories=["television"]),
+            SourceConfigRecord(id="3", key="amazon_tr", name="Amazon", base_url="https://www.amazon.com.tr", adapter="amazon_tr", enabled=True, categories=["television"]),
+        ]
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("DECIMATE_AMAZON_CREATORS_CREDENTIAL_ID", None)
+            plan = plan_discovery(Brief(category="television", budget_try=50000), sources, now=now_dt)
+        self.assertEqual([s.source_key for s in plan.steps], ["akakce"])
+        reasons = {s.source_key: s.reason for s in plan.skipped}
+        self.assertEqual(reasons["disabled"], "disabled")
+        self.assertIn("credentials not configured", reasons["amazon_tr"])
+
+        # Variant guard: 55 inch vs 65 inch with similar names must NOT merge
+        tv55 = normalize_listing(
+            RawProductListing(
+                source_key="akakce",
+                source_name="Akakçe",
+                url="https://www.akakce.com/tv-55",
+                page_url="https://www.akakce.com/tv-55",
+                name="LG OLED55C4 55 inç TV",
+                brand="LG",
+                model_code="OLED55C4",
+                specs=[RawSpec(label="Yenileme Hızı", value="120 Hz")],
+                offers=[RawOffer(price=45000, seller="A", url="https://www.akakce.com/tv-55")],
+                retrieved_at=now_dt,
+            ),
+            "1",
+        )
+        tv55_second = normalize_listing(
+            RawProductListing(
+                source_key="cimri",
+                source_name="Cimri",
+                url="https://www.cimri.com/tv-55",
+                page_url="https://www.cimri.com/tv-55",
+                name="LG OLED55C4 55 inç 4K TV",
+                brand="LG",
+                model_code="OLED55C4",
+                specs=[RawSpec(label="Refresh rate", value="144 Hz")],
+                offers=[RawOffer(price=45500, seller="B", url="https://www.cimri.com/tv-55")],
+                retrieved_at=now_dt,
+            ),
+            "2",
+        )
+        tv65 = normalize_listing(
+            RawProductListing(
+                source_key="cimri",
+                source_name="Cimri",
+                url="https://www.cimri.com/tv-65",
+                page_url="https://www.cimri.com/tv-65",
+                name="LG OLED65C4 65 inç TV",
+                brand="LG",
+                model_code="OLED65C4",
+                offers=[RawOffer(price=65000, seller="B", url="https://www.cimri.com/tv-65")],
+                retrieved_at=now_dt,
+            ),
+            "2",
+        )
+        self.assertTrue(same_normalized_product(tv55, tv55_second))
+        self.assertFalse(same_normalized_product(tv55, tv65))
+        merged, dupes, conflicts = merge_normalized_candidates([tv55, tv55_second, tv65])
+        self.assertEqual(len(merged), 2)
+        self.assertEqual(dupes, 1)
+        self.assertEqual(conflicts, 1)
+
+    async def test_ai_classifier_strict_hallucination_guard(self) -> None:
+        now_dt = utcnow()
+        cand = normalize_listing(
+            RawProductListing(
+                source_key="akakce",
+                source_name="Akakçe",
+                url="https://www.akakce.com/laptop-1",
+                page_url="https://www.akakce.com/laptop-1",
+                name="Lenovo ThinkPad X1",
+                specs=[RawSpec(label="Tazeleme Oranı", value="120 Hz")],
+                retrieved_at=now_dt,
+            ),
+            "s1",
+        )
+        self.assertEqual(len(cand.unmapped), 1)
+
+        class FakeGateway:
+            async def complete(self, connection, system_prompt, user_prompt, max_tokens=1200):
+                return json.dumps(
+                    {
+                        "mappings": [
+                            {"raw_label": "Tazeleme Oranı", "classification": "spec", "canonical_key": "refresh_rate"},
+                            {"raw_label": "Made Up Spec", "classification": "spec", "canonical_key": "ram_gb"},
+                        ]
+                    }
+                )
+
+        conn = CloudConnection(mode="cloud", provider="openai", model="gpt-4o-mini", api_key="secret-key")
+        used, meta = await classify_unmapped_specs(FakeGateway(), conn, "laptop", [], [cand])
+        self.assertTrue(used)
+        self.assertEqual(meta["mapped"], 1)
+        self.assertEqual(meta["rejected_unobserved"], 1)
+        inferred = [s for s in cand.specs if s.key == "refresh_rate"]
+        self.assertEqual(len(inferred), 1)
+        self.assertEqual(inferred[0].verification, "inferred")
+        self.assertEqual(inferred[0].normalized_value, 120.0)
+
+
+class DiscoveryE2EAndAdminTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.db_path = tmp_dir / "decimate.sqlite3"
+        transport = httpx.MockTransport(_mock_transport_handler)
+        self.app = create_app(
+            self.db_path,
+            http_client_factory=lambda: ScrapingHttpClient(limiter=HostRateLimiter(), transport=transport, sleep=lambda _: None),
+        )
+        origin = "http://localhost:5173"
+        self.customer = self.enterContext(TestClient(self.app, base_url=origin, client=("127.0.0.1", 50001)))
+        self.admin = self.enterContext(TestClient(self.app, base_url=origin, client=("127.0.0.1", 50000)))
+        self.accounts = LocalAccounts(self.db_path.with_suffix(".accounts.sqlite3"))
+
+        self.customer.post("/api/account/register", json={"username": "shopper1", "password": "shopper-password-123"})
+        self.customer.post("/api/account/login", json={"username": "shopper1", "password": "shopper-password-123"})
+
+        code = self.accounts.prepare_admin_setup("operator1")
+        self.assertEqual(
+            self.admin.post(
+                "/api/account/admin-setup",
+                json={"username": "operator1", "password": "admin-password-123", "code": code},
+            ).status_code,
+            201,
+        )
+
+    def tearDown(self) -> None:
+        pass
+
+    def _poll_discovery(self, research_id: str) -> dict:
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            r = self.customer.get(f"/api/research/{research_id}/discovery")
+            self.assertEqual(r.status_code, 200)
+            body = r.json()
+            status = body["research"]["discovery_status"]
+            if status in ("completed", "failed"):
+                return body
+            time.sleep(0.05)
+        self.fail("Timed out waiting for background discovery job to finish.")
+
+    def test_e2e_automated_discovery_pending_comparison_and_admin_console(self) -> None:
+        # 1. Verify non-admin cannot access scraping admin endpoints
+        self.assertEqual(self.customer.get("/api/admin/scraping/sources").status_code, 403)
+        self.assertEqual(self.customer.get("/api/admin/scraping/executions").status_code, 403)
+        self.assertEqual(self.customer.get("/api/admin/scraping/agent-events").status_code, 403)
+
+        # 2. Seeded sources initially start untested; SSRF rejected on custom URL
+        sources_resp = self.admin.get("/api/admin/scraping/sources")
+        self.assertEqual(sources_resp.status_code, 200)
+        sources = {s["key"]: s for s in sources_resp.json()["sources"]}
+        self.assertEqual(sources["akakce"]["availability"], "untested")
+        self.assertEqual(sources["cimri"]["availability"], "untested")
+        self.assertEqual(sources["amazon_tr"]["availability"], "untested")
+
+        for bad_url in ("http://127.0.0.1:8080", "http://169.254.169.254/latest"):
+            bad_resp = self.admin.post(
+                "/api/admin/scraping/sources",
+                json={"name": "BadLocal", "base_url": bad_url, "adapter": "generic"},
+            )
+            self.assertEqual(bad_resp.status_code, 422)
+
+        # 3. Admin adds a custom public source, edits it, tests it, and tests restricted & credentialed sources
+        custom = self.admin.post(
+            "/api/admin/scraping/sources",
+            json={"name": "ExampleShop", "base_url": "https://shop.example.test", "adapter": "generic", "categories": ["television"]},
+        )
+        self.assertEqual(custom.status_code, 201)
+        custom_id = custom.json()["id"]
+        self.assertEqual(
+            self.admin.patch(f"/api/admin/scraping/sources/{custom_id}", json={"notes": "Structured JSON-LD store"}).status_code,
+            200,
+        )
+        test_ok = self.admin.post(f"/api/admin/scraping/sources/{custom_id}/test", json={"category": "television"})
+        self.assertEqual(test_ok.status_code, 200)
+        self.assertEqual(test_ok.json()["source"]["availability"], "operational")
+
+        # Amazon credentials gate check via Admin Test
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("DECIMATE_AMAZON_CREATORS_CREDENTIAL_ID", None)
+            amz_test = self.admin.post(f"/api/admin/scraping/sources/{sources['amazon_tr']['id']}/test", json={"category": "television"})
+        self.assertEqual(amz_test.status_code, 200)
+        self.assertEqual(amz_test.json()["source"]["availability"], "credentials_required")
+
+        # Restricted 403 source test
+        restricted = self.admin.post(
+            "/api/admin/scraping/sources",
+            json={"name": "BlockedSite", "base_url": "https://restricted.example.test", "adapter": "generic", "categories": ["television"]},
+        )
+        restricted_id = restricted.json()["id"]
+        rtest = self.admin.post(f"/api/admin/scraping/sources/{restricted_id}/test", json={"category": "television"})
+        self.assertEqual(rtest.status_code, 200)
+        self.assertEqual(rtest.json()["source"]["availability"], "restricted")
+        # Disable BlockedSite so discovery logs it cleanly as skipped without delaying
+        self.admin.patch(f"/api/admin/scraping/sources/{restricted_id}", json={"enabled": False})
+
+        # 4. Customer creates research session with a distinctive private phrase
+        private_phrase = "PRIVATE_USER_PHRASE_DO_NOT_LEAK_7741"
+        created = self.customer.post(
+            "/api/research",
+            json={"request": f"Looking for a 55 inch 4K TV under 50000 TL for {private_phrase}"},
+        )
+        self.assertEqual(created.status_code, 201)
+        rid = created.json()["id"]
+        brief = created.json()["brief"]
+
+        # Confirm brief with mandatory 120 Hz refresh_rate and OLED preference
+        brief["category"] = "television"
+        brief["budget_try"] = 50000
+        brief["min_screen_inches"] = 55.0
+        brief["preferences"] = ["OLED"]
+        brief["requirements"] = [
+            {"name": "Refresh rate", "value": "120 Hz", "required": True, "comparison": "match"},
+        ]
+        confirmed = self.customer.put(f"/api/research/{rid}/brief", json=brief)
+        self.assertEqual(confirmed.status_code, 200)
+        self.assertTrue(confirmed.json()["confirmed"])
+
+        # 5. Automated discovery without any manual product URLs
+        disc = self.customer.post(f"/api/research/{rid}/discover")
+        self.assertEqual(disc.status_code, 202)
+        done = self._poll_discovery(rid)
+        research = done["research"]
+        self.assertEqual(research["discovery_status"], "completed")
+
+        # User-facing payload must never expose internal prompts or private agent trace tables
+        user_dump = json.dumps(research)
+        self.assertNotIn("DecisionEngine", user_dump)
+        self.assertNotIn("SourceScrapingRunner", user_dump)
+
+        by_name = {c["name"]: c for c in research["candidates"]}
+        # LG OLED55C4 (44999 TRY, 55 in, 120 Hz, OLED) -> active
+        lg = next(c for n, c in by_name.items() if "OLED55C4" in n)
+        self.assertEqual(lg["status"], "active")
+        self.assertFalse(any(a["key"] == "price_try" for a in lg["attributes"]))  # multi-offer didn't trigger conflict
+
+        # Samsung QE55S90D (42500 TRY, 55 in, missing refresh_rate) -> pending
+        samsung = next(c for n, c in by_name.items() if "QE55S90D" in n)
+        self.assertEqual(samsung["status"], "pending")
+
+        # TCL 65C855 (75000 TRY > 50000 TL) -> eliminated
+        tcl = next(c for n, c in by_name.items() if "65C855" in n)
+        self.assertEqual(tcl["status"], "eliminated")
+
+        # 6. Resolve Pending Samsung by supplying verified evidence via user inspection endpoint
+        ev_resp = self.customer.post(
+            f"/api/research/{rid}/candidates/{samsung['id']}/evidence",
+            json={
+                "field": "attribute",
+                "attribute_name": "Refresh rate",
+                "value": "120 Hz",
+                "source_url": "https://www.akakce.com/televizyon/en-ucuz-samsung-qe55s90d-55-140-ekran-4k-smart-tv-fiyati,222.html",
+                "source_checked": True,
+            },
+        )
+        self.assertEqual(ev_resp.status_code, 200)
+        samsung_after = next(c for c in ev_resp.json()["candidates"] if c["id"] == samsung["id"])
+        self.assertEqual(samsung_after["status"], "active")
+
+        # Recheck endpoint also succeeds
+        recheck_resp = self.customer.post(f"/api/research/{rid}/candidates/{lg['id']}/recheck")
+        self.assertEqual(recheck_resp.status_code, 200)
+
+        # 7. Shortlist both viable TVs and check Feature Comparison table + dynamic budget update
+        self.customer.post(f"/api/research/{rid}/candidates/{lg['id']}/decision", json={"action": "shortlist"})
+        self.customer.post(f"/api/research/{rid}/candidates/{samsung['id']}/decision", json={"action": "shortlist"})
+        cmp1 = self.customer.get(f"/api/research/{rid}/comparison").json()
+        self.assertEqual(len(cmp1["candidates"]), 2)
+        row_keys = {r["key"]: r for r in cmp1["rows"]}
+        self.assertIn("price_try", row_keys)
+        self.assertIn("refresh_rate", row_keys)
+        self.assertTrue(row_keys["price_try"]["has_difference"])
+
+        # Tighten budget to 43000 -> LG (44999 TRY) becomes eliminated & drops off active shortlist comparison
+        brief["budget_try"] = 43000
+        self.customer.put(f"/api/research/{rid}/brief", json=brief)
+        cmp2 = self.customer.get(f"/api/research/{rid}/comparison").json()
+        self.assertEqual([c["id"] for c in cmp2["candidates"]], [samsung["id"]])
+
+        # 8. Admin inspects executions, single run detail, and structured agent events (and private chat is NOT leaked)
+        execs = self.admin.get(f"/api/admin/scraping/executions?research_id={rid}").json()
+        self.assertGreaterEqual(len(execs["jobs"]), 1)
+        self.assertGreaterEqual(len(execs["runs"]), 1)
+        run_id = execs["runs"][0]["id"]
+        run_detail = self.admin.get(f"/api/admin/scraping/executions/{run_id}")
+        self.assertEqual(run_detail.status_code, 200)
+
+        events_resp = self.admin.get(f"/api/admin/scraping/agent-events?research_id={rid}").json()
+        events = events_resp["events"]
+        steps = {e["step"] for e in events}
+        self.assertIn("research_planner", steps)
+        self.assertIn("source_scraping:akakce", steps)
+        self.assertIn("ai_extraction_classifier", steps)
+        self.assertIn("product_matching_and_evaluation", steps)
+
+        admin_dump = json.dumps({"execs": execs, "events": events})
+        self.assertNotIn(private_phrase, admin_dump)
+
+
+if __name__ == "__main__":
+    unittest.main()

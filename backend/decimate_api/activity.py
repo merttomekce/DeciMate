@@ -88,6 +88,9 @@ _OPERATIONS: dict[tuple[str, str], tuple[Area, str]] = {
     ("POST", "/api/agent-model/research/{research_id}/needs-reply"): ("research", "Model follow-up recorded"),
     ("PUT", "/api/research/{research_id}/brief"): ("research", "Brief confirmed"),
     ("POST", "/api/research/{research_id}/run"): ("research", "Demo product search"),
+    ("POST", "/api/research/{research_id}/discover"): ("research", "Automated product discovery"),
+    ("POST", "/api/research/{research_id}/candidates/{candidate_id}/evidence"): ("research", "Evidence provided"),
+    ("POST", "/api/research/{research_id}/candidates/{candidate_id}/recheck"): ("research", "Product recheck requested"),
     ("POST", "/api/agent-model/research/{research_id}/run"): ("research", "Model product search"),
     ("POST", "/api/research/{research_id}/candidates"): ("research", "Product added"),
     ("POST", "/api/research/{research_id}/candidates/{candidate_id}/decision"): ("research", "Product decision"),
@@ -98,6 +101,9 @@ _OPERATIONS: dict[tuple[str, str], tuple[Area, str]] = {
     ("PATCH", "/api/admin/accounts/{account_id}"): ("admin", "Account access updated"),
     ("POST", "/api/admin/accounts/{account_id}/revoke-sessions"): ("admin", "Account sessions revoked"),
     ("GET", "/api/admin/research/{research_id}"): ("admin", "Research audit opened"),
+    ("POST", "/api/admin/scraping/sources"): ("admin", "Scraping source created"),
+    ("PATCH", "/api/admin/scraping/sources/{source_id}"): ("admin", "Scraping source updated"),
+    ("POST", "/api/admin/scraping/sources/{source_id}/test"): ("admin", "Scraping source tested"),
 }
 _DECISIONS = {"shortlist": "Product shortlisted", "eliminate": "Product dismissed", "undo": "Product decision undone"}
 _ACCOUNT_ACCESS = {True: "Account enabled", False: "Account disabled"}

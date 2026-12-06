@@ -1,4 +1,4 @@
-from .compatibility import assess_compatibility, matching_preferences
+from .compatibility import assess_compatibility, build_requirement_evaluations, matching_preferences
 from .research_models import (
     Brief, Candidate, CandidateStatus, Constraint, DecisionEvent, DecisionRequest,
     Evidence, EvidenceField, ManualCandidateRequest, Research, new_id, now,
@@ -44,6 +44,16 @@ def _evaluate(research: Research, candidate: Candidate) -> None:
     candidate.can_undo = choice is not None
     candidate.on_shortlist = choice is not None and choice.kind == "user_shortlisted"
     candidate.dismissed = choice is not None and choice.kind == "user_eliminated"
+    prev_times = {
+        (ev.requirement, ev.kind, ev.outcome, ev.explanation, tuple(ev.evidence_ids)): ev.evaluated_at
+        for ev in candidate.evaluations
+    }
+    new_evals = build_requirement_evaluations(research.brief, candidate, assessment)
+    for item in new_evals:
+        sig = (item.requirement, item.kind, item.outcome, item.explanation, tuple(item.evidence_ids))
+        if sig in prev_times:
+            item.evaluated_at = prev_times[sig]
+    candidate.evaluations = new_evals
 
 
 def _evidence_ids(candidate: Candidate) -> list[str]:

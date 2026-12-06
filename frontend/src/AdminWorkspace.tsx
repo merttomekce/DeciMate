@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { AdminActivity, type ActivityScope } from "./AdminActivity";
 import { adminDateFormat as dateFormat, adminError as problemText, adminRequest as request } from "./adminApi";
 import { AdminResearchLab } from "./AdminResearchLab";
+import { AdminWebScraping } from "./AdminWebScraping";
 import { CandidateEvidence } from "./CandidateDetails";
 import { DecisionMap } from "./DecisionMap";
 import { NeedsSummary } from "./NeedsSummary";
@@ -47,11 +48,21 @@ type Overview = {
 const stateLabel = { active: "Matching", shortlisted: "Shortlisted", eliminated: "Excluded", pending: "Pending" };
 const outcomeLabel = { pass: "Passed", fail: "Failed", pending: "Pending" };
 const fieldLabel = { category: "Product category", budget: "Budget", screen: "Screen size", model: "Model follow-up", revision: "Requirements updated" };
-const views = { overview: "Overview", accounts: "Accounts", research: "Research", activity: "Activity log" };
+const views = {
+  overview: "Overview",
+  accounts: "Accounts",
+  research: "Research",
+  scraping: "Web Scraping Management",
+  activity: "Activity log",
+};
 type View = keyof typeof views;
 
 export default function AdminWorkspace({ username }: { username: string }) {
-  const [view, setView] = useState<View>(() => new URLSearchParams(window.location.search).get("view") === "research" ? "research" : "overview");
+  const [view, setView] = useState<View>(() => {
+    const param = new URLSearchParams(window.location.search).get("view");
+    if (param === "research" || param === "scraping" || param === "accounts" || param === "activity") return param;
+    return "overview";
+  });
   const [scope, setScope] = useState<ActivityScope | null>(null);
 
   function openActivity(next: ActivityScope) {
@@ -77,6 +88,7 @@ export default function AdminWorkspace({ username }: { username: string }) {
       {view === "overview" && <AdminOverview onActivity={() => { setScope(null); setView("activity"); }} />}
       {view === "accounts" && <ManagedAccounts onActivity={openActivity} />}
       {view === "research" && <ResearchRuns onActivity={openActivity} />}
+      {view === "scraping" && <AdminWebScraping />}
       {view === "activity" && <AdminActivity scope={scope} onClearScope={() => setScope(null)} />}
     </main>
   );

@@ -23,7 +23,7 @@ Mert owns LangGraph coordination, Needs and Compatibility, and Decision Support.
 - [x] Expose the report in Decision and add cloud BYOK and local model connections for brief drafting, extraction from supplied excerpts, and decision explanations. See [model sessions](../concepts/model-sessions.md).
 - [x] Connect the Decision analysis route to optional specialist adapters. Save validated observations with revision checks. Pass the same report to the optional model explanation.
 - [ ] Agree on ID conventions, normalized price, and review preference labels with the team.
-- [ ] Supply real discovery, specifications, price, and experience adapters. Run a session against real sources through the API and verify bounded progress with the API and UI owners.
+- [ ] Verify a complete connected-model run against real sources. Add live follow-up callbacks to the optional specification and price nodes if those nodes should fetch missing evidence during analysis.
 
 ## Handoff
 
@@ -38,6 +38,8 @@ The workflow leaves the input snapshot intact. Advice carries evidence IDs. Live
 
 `POST /api/agent-model/research/{id}/analysis` uses saved candidates after brief confirmation. Configured specialists run only for model research. Supply `{ "explain": true }` to explain the same report with the active model session. The response contains `research`, `report`, `explanation`, and `explanation_error`. The existing analysis GET reads saved evidence. Decision shows specialist outcomes and links to cited review findings from its latest run.
 
+The default discovery flow collects prices and specifications through source adapters before running compatibility. The separate LangGraph price and specification nodes accept optional callbacks for missing observations. Feature Comparison requests review analysis when compared model-research products have stored reviews. Shopping replies also receive the read-only LangGraph next step and trade-offs when a confirmed search has candidates.
+
 Adapters own their I/O timeouts. Raise `SpecialistUnavailable` or `TimeoutError` for temporary failures. The graph records the specialist as unavailable and continues. An observation from a live specialist needs an immutable evidence ID, the `live` mode, an HTTP(S) source URL without embedded credentials, and a timezone-aware check time. A verified value also needs a quoted source passage. Recorded evidence triggers the same Python evaluation as saved research. Stale automatic exclusions can be rechecked, and explicit user exclusions still apply.
 
 ## Run independently
@@ -47,9 +49,10 @@ From the repository root, run both commands after `uv --directory backend sync -
 ```sh
 uv --directory backend run --locked python -m decimate_api.agents
 uv --directory backend run --locked python -m unittest discover -s tests -p 'test_agent*.py' -v
+uv --directory backend run --locked python -m unittest discover -s tests -p 'test_scraping_discovery.py' -k model_research_flows -v
 ```
 
-The entry point is `backend/decimate_api/agents/workflow.py`. The default TV fixture returns two eligible, two incompatible, and two pending candidates. Tests inject local callbacks and exercise the FastAPI request, SQLite evidence, the model prompt, failure behavior, and concurrent edits. The real-source run remains a team handoff.
+The entry point is `backend/decimate_api/agents/workflow.py`. The default TV fixture returns two eligible, two incompatible, and two pending candidates. Tests inject local callbacks and exercise the FastAPI request, SQLite evidence, the model prompt, failure behavior, and concurrent edits. The full API scenario uses simulated retailer HTTP responses and model outputs to verify brief drafting, confirmation, scraped prices and specs, compatibility, sourced reviews, decision support, and chat in one saved research session.
 
 [^assignment]: User-supplied team assignment screenshot and task request, 2026-12-01.
 [^graph]: LangGraph Graph API, state, nodes, and conditional edges.

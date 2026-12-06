@@ -7,7 +7,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 from fastapi.testclient import TestClient
@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from decimate_api.local_accounts import LocalAccounts
 from decimate_api.main import create_app
 from decimate_api.model_connection.config import CloudConnection
+from decimate_api.model_connection.gateway import ModelGateway
 from decimate_api.research_models import Brief, Requirement
 from decimate_api.scraping.adapters import get_adapter
 from decimate_api.scraping.adapters.base import SourceConfigRecord
@@ -626,6 +627,81 @@ class DiscoveryE2EAndAdminTests(unittest.TestCase):
                 return body
             time.sleep(0.05)
         self.fail("Timed out waiting for background discovery job to finish.")
+
+    def test_model_research_flows_from_needs_to_sourced_decision_and_chat(self) -> None:
+        calls = []
+
+        async def model_reply(_connection, system, prompt, **_limits):
+            if system.startswith("Reply with the word OK"):
+                return "OK"
+            if system.startswith("Turn the user's buying request"):
+                calls.append("needs")
+                self.assertIn("50,000 TL", prompt)
+                return json.dumps({"brief": {
+                    "category": "television", "budget_try": 50_000, "min_screen_inches": 55,
+                    "preferences": ["Ekran titriyor"],
+                }})
+            if system.startswith("Select review excerpts"):
+                calls.append("experience")
+                reviews = json.loads(prompt)["reviews"]
+                quote = "OLED55C4 ekran titriyor."
+                return json.dumps({"selections": [
+                    {"number": int(number), "quote": quote} for number, text in reviews.items() if quote in text
+                ]})
+            if system.startswith("Explain DeciMate"):
+                calls.append("explanation")
+                self.assertIn("screen-complaint", prompt)
+                return "Check the cited screen-flicker complaint before choosing."
+            if system.startswith("Act as DeciMate"):
+                calls.append("chat")
+                context = json.loads(prompt)
+                self.assertTrue(any(product["model_code"] == "OLED55C4" for product in context["products"]))
+                self.assertEqual(context["decision_support"]["next_step"], decision_step)
+                return '{"intent":"advice","response":"Compare the shortlisted TVs before choosing."}'
+            return '{"mappings":[]}'
+
+        with patch.object(ModelGateway, "complete", new_callable=AsyncMock, side_effect=model_reply):
+            connected = self.customer.post("/api/agent-model/session", json={
+                "mode": "local", "base_url": "http://127.0.0.1:8001/v1", "model": "pipeline-test",
+            })
+            self.assertEqual(connected.status_code, 200, connected.text)
+            draft = self.customer.post("/api/agent-model/research", json={
+                "request": "I want a 55-inch TV under 50,000 TL. I want to check if the screen flickers.",
+            })
+            self.assertEqual(draft.status_code, 201, draft.text)
+            research = draft.json()
+            research_id = research["id"]
+            shared = f"/api/research/{research_id}"
+            model = f"/api/agent-model/research/{research_id}"
+            self.assertEqual(self.customer.post(shared + "/discover").status_code, 409)
+            self.assertEqual(self.customer.put(shared + "/brief", json=research["brief"]).status_code, 200)
+            started = self.customer.post(shared + "/discover")
+            self.assertEqual(started.status_code, 202, started.text)
+            discovered = self._poll_discovery(research_id)["research"]
+            self.assertEqual(discovered["discovery_status"], "completed", discovered["discovery_error"])
+            lg = next(item for item in discovered["candidates"] if item["model_code"] == "OLED55C4")
+            for field, value in (("price_try", 44_999), ("screen_inches", 55)):
+                self.assertTrue(any(e["field"] == field and e["value"] == value and e["mode"] == "live"
+                                    and e["source_url"] for e in lg["evidence"]), (field, lg["evidence"]))
+            self.assertEqual(lg["status"], "active")
+            self.assertTrue(any(c["status"] == "eliminated" for c in discovered["candidates"]))
+
+            analysis = self.customer.post(model + "/analysis", json={"explain": True})
+            self.assertEqual(analysis.status_code, 200, analysis.text)
+            report = analysis.json()["report"]
+            self.assertIn(lg["id"], report["advice"]["eligible_candidate_ids"])
+            decision_step = report["advice"]["next_step"]
+            finding = next(item for item in report["advice"]["preference_findings"] if item["candidate_id"] == lg["id"])
+            self.assertEqual(finding["summary"], "OLED55C4 ekran titriyor.")
+            self.assertTrue(finding["passage_id"])
+            self.assertEqual(finding["source_url"], "https://www.sikayetvar.com/lg/screen-complaint")
+            self.assertEqual(analysis.json()["explanation"], "Check the cited screen-flicker complaint before choosing.")
+            self.assertIsNone(analysis.json()["research"]["selection"])
+            reply = self.customer.post(model + "/needs-reply", json={"turn_count": 0, "answer": "Which should I compare?"})
+            self.assertEqual(reply.status_code, 200, reply.text)
+            self.assertIn("Compare the shortlisted TVs", reply.json()["needs_turns"][-1]["response"])
+            self.assertEqual(reply.json()["brief"], research["brief"])
+        self.assertEqual(calls, ["needs", "experience", "explanation", "chat"])
 
     def test_e2e_automated_discovery_pending_comparison_and_admin_console(self) -> None:
         # 1. Verify non-admin cannot access scraping admin endpoints

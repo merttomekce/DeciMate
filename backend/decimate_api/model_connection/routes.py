@@ -237,9 +237,13 @@ def agent_model_router(
             field = pending_field(research, payload)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from None
+        advice = None
+        if research.confirmed and research.candidates:
+            result = await run_in_threadpool(graph.invoke, {"research": research})
+            advice = result["report"].advice
         text = await call_model(
             session.connection,
-            REPLY_PROMPT, shopping_context(research, payload.answer), tokens=1500,
+            REPLY_PROMPT, shopping_context(research, payload.answer, advice), tokens=1500,
         )
         try:
             reply = ShoppingReply.model_validate_json(_model_json(text))

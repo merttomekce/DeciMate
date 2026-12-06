@@ -42,7 +42,7 @@ Research is saved locally in `backend/data/decimate.sqlite3`. Set `DECIMATE_DB_P
 
 ### Run the agents with a model
 
-Open **Model connection** and select **Cloud** to connect OpenAI, Anthropic, Gemini, or OpenRouter with a provider key. For **Local**, enter the model ID and a backend-reachable OpenAI-compatible endpoint, such as `http://127.0.0.1:11434/v1` for a locally running Ollama server. Use **Connect and test** to verify the configuration. [Model session details](knowledge/concepts/model-sessions.md)
+Open **Model settings** from the sidebar and select **Cloud** to connect a provider with an API key. For **Local**, enter a backend-reachable OpenAI-compatible endpoint, such as `http://127.0.0.1:11434/v1` for a locally running Ollama server, and optionally specify the model ID. Use **Connect and test** to verify the configuration, then go back to research. Guests can connect and test a model for the current session. [Model session details](knowledge/concepts/model-sessions.md)
 
 After connecting, select **New research** to use the model for the brief, follow-up replies, and revisions. Set `DECIMATE_TAVILY_API_KEY` in the backend process environment for connected-model discovery. Automatic search uses the category, numeric constraints and supported color and dimension terms. The model extracts observations from the returned excerpts. These observations remain unverified. When search is unavailable, the confirmed brief and any existing candidates stay saved for retry. The model API also accepts supplied excerpts for integration workflows.
 
@@ -52,7 +52,7 @@ With a model connected, ask for suggestions or compare options in **Conversation
 
 On the **Sign in** screen, select **Create an account**, choose a username and password, and confirm your password. Research and history created while signed in belong to that account. Select **Continue as guest** on the sign-in screen to open the shared guest workspace and its existing research.
 
-While signed in, select **Save settings** in **Model connection** to save the endpoint, model ID and provider to your account. Your latest saved settings fill the form after sign-in. Settings saved by earlier versions in the shared profile store can be entered and saved again in your account. Enter any required model API key again after sign-out, disconnect, expiration or an API restart. When no model is connected, **New research** opens the demo workflow.
+While signed in, select **Save settings** on **Model settings** to save the endpoint, model ID and provider to your account. Your latest saved settings fill the form when you reopen the page. Settings saved by earlier versions in the shared profile store can be entered and saved again in your account. Enter any required model API key again after sign-out, disconnect, expiration or an API restart. When no model is connected, **New research** opens the demo workflow.
 
 ### Open the administration workspace
 

@@ -1,16 +1,17 @@
 import { useEffect, useId, useRef, useState } from "react";
 
 import {
-  cloudProviders, connectModel, defaultCloudModels, disconnectModel, getModelStatus, listModelProfiles,
+  cloudProviders, connectModel, defaultCloudModels, disconnectModel, listModelProfiles,
   providerLabel, providerModelSuggestions, removeModelProfile, saveModelProfile, testModelSession,
   type ModelProfile, type ModelStatus,
 } from "./agentModel";
+import type { useModelConnection } from "./useModelConnection";
 
-export function ModelConnectionPanel({ status, onStatus, canSaveProfiles }: {
-  status: ModelStatus | null;
-  onStatus: (value: ModelStatus) => void;
+export function ModelConnectionPanel({ canSaveProfiles, connection }: {
   canSaveProfiles: boolean;
+  connection: ReturnType<typeof useModelConnection>;
 }) {
+  const { model: status, modelError, retryModelStatus, updateModelStatus } = connection;
   const [mode, setMode] = useState<"cloud" | "local">("local");
   const [provider, setProvider] = useState<(typeof cloudProviders)[number][0]>("openai");
   const [baseUrl, setBaseUrl] = useState("");
@@ -52,38 +53,13 @@ export function ModelConnectionPanel({ status, onStatus, canSaveProfiles }: {
     return () => controller.abort();
   }, [canSaveProfiles]);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    void getModelStatus(controller.signal).then(onStatus).catch((problem: unknown) => {
-      if (!controller.signal.aborted) {
-        setError(problem instanceof Error ? problem.message : "Could not check the model connection.");
-      }
-    });
-    return () => controller.abort();
-  }, [onStatus]);
-
-  useEffect(() => {
-    if (!status?.expires_at) return;
-    const controller = new AbortController();
-    const delay = Math.max(0, new Date(status.expires_at).getTime() - Date.now()) + 250;
-    const timer = window.setTimeout(() => {
-      void getModelStatus(controller.signal).then(onStatus).catch(() => {
-        if (!controller.signal.aborted) onStatus({ connected: false });
-      });
-    }, delay);
-    return () => {
-      controller.abort();
-      window.clearTimeout(timer);
-    };
-  }, [onStatus, status?.expires_at]);
-
   async function apply(action: () => Promise<ModelStatus>, successNotice?: string | ((next: ModelStatus) => string)) {
     setError("");
     setProfileMessage("");
     setBusy(true);
     try {
       const next = await action();
-      onStatus(next);
+      updateModelStatus(next);
       if (successNotice) setProfileMessage(typeof successNotice === "function" ? successNotice(next) : successNotice);
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : "Model connection failed.");
@@ -137,13 +113,20 @@ export function ModelConnectionPanel({ status, onStatus, canSaveProfiles }: {
   const connectedProviderText = status?.mode === "cloud" ? providerLabel(status.provider) : "Local endpoint";
 
   return (
-    <details className="panel model-connection">
-      <summary>
-        Model connection <span className="muted">· {status?.connected ? `${connectedProviderText} · ${status.model}` : "Optional"}</span>
-      </summary>
+    <section className="panel model-connection" aria-labelledby="model-connection-title">
+      <div className="section-head">
+        <h2 id="model-connection-title">Model connection</h2>
+        <span className="workspace-label">
+          {status ? (status.connected ? "Connected" : "Disconnected") : (modelError ? "Status unavailable" : "Checking connection…")}
+        </span>
+      </div>
       <p className="muted">
-        Connect a model to draft briefs, classify scraped specs, and explain decisions. API keys remain in session memory only and are never saved or echoed back.
+        Connect a model for shopping advice, brief drafting, and decision explanations. API keys stay in session memory.
       </p>
+      {modelError && <div className="error model-status-error">
+        <p role="alert">{modelError}</p>
+        <button type="button" onClick={retryModelStatus}>Check again</button>
+      </div>}
       {status?.connected && (
         <div className="section-head model-session-active">
           <div>
@@ -166,7 +149,7 @@ export function ModelConnectionPanel({ status, onStatus, canSaveProfiles }: {
               disabled={busy}
               onClick={() => void apply(disconnectModel, "Disconnected and cleared session API key.")}
             >
-              Remove key
+              Disconnect
             </button>
           </div>
         </div>
@@ -276,6 +259,6 @@ export function ModelConnectionPanel({ status, onStatus, canSaveProfiles }: {
       </form>
       {profileMessage && <p role="status" className="notice">{profileMessage}</p>}
       {error && <p role="alert" className="error">{error}</p>}
-    </details>
+    </section>
   );
 }

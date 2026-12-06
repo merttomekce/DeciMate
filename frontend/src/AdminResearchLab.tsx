@@ -1,14 +1,14 @@
 import { useState } from "react";
 
-import { draftWithModel, replyWithModel, runWithModel, type ModelSource, type ModelStatus } from "./agentModel";
-import { ModelConnectionPanel } from "./ModelConnectionPanel";
+import { draftWithModel, replyWithModel, runWithModel, type ModelSource } from "./agentModel";
 import { draftResearch, replyToNeeds, runResearch, saveBrief, type Research } from "./research";
+import { useModelConnection } from "./useModelConnection";
 
 export function AdminResearchLab({ test, onChange }: {
   test: Research | null;
   onChange: (test: Research) => void;
 }) {
-  const [model, setModel] = useState<ModelStatus | null>(null);
+  const { model, modelError, retryModelStatus } = useModelConnection();
   const [engine, setEngine] = useState<Research["mode"]>("demo");
   const [message, setMessage] = useState("");
   const [reply, setReply] = useState("");
@@ -58,6 +58,11 @@ export function AdminResearchLab({ test, onChange }: {
     <section className="panel admin-section admin-lab" aria-labelledby="admin-lab">
       <h2 id="admin-lab">Test a buying request</h2>
       <p className="muted">Run Needs Analysis and inspect the extracted fields, decision map and product evidence below.</p>
+      <p><a href="/settings?from=admin">Model settings</a></p>
+      {modelError && <div className="error model-status-error">
+        <p role="alert">{modelError}</p>
+        <button type="button" onClick={retryModelStatus}>Check again</button>
+      </div>}
       <form className="admin-lab-input" onSubmit={(event) => {
         event.preventDefault();
         if (!message.trim()) return;
@@ -123,7 +128,6 @@ export function AdminResearchLab({ test, onChange }: {
           </form>
         </details>}
       </>}
-      <ModelConnectionPanel status={model} onStatus={setModel} canSaveProfiles />
     </section>
   );
 }

@@ -41,3 +41,5 @@ During implementation, agree on session lifetime, cookie settings for the deploy
 The shopping composer checks the active session before sending each message. With an active connection, the model handles the conversation even in a saved automated research session or an unconfirmed brief.
 
 In connected chat, DeciMate uses Needs and Compatibility and Decision Support with the saved evidence. An investigation request can run configured specification, price, and review specialists through LangGraph before DeciMate summarizes findings. Explicit shortlist and final choice requests use the same validated research state changes as the product controls.
+
+The conversation displays an in-flight message immediately and shows a typing indicator while the connected model works. The saved reply appears when the request completes. Failed sends restore the draft for retry.

@@ -33,6 +33,9 @@ export function ShoppingConversation({
   onRun: () => void;
 }) {
   const [answer, setAnswer] = useState("");
+  const [sent, setSent] = useState<{ message: string; turnCount: number } | null>(null);
+  const stickToLatest = useRef(true);
+  const openingTurnCount = useRef(research.needs_turns.length);
   const [editing, setEditing] = useState(false);
   const transcript = useRef<HTMLDivElement>(null);
   const editButton = useRef<HTMLButtonElement>(null);
@@ -42,13 +45,29 @@ export function ShoppingConversation({
   const ready = !pending && !research.needs_exhausted && research.brief.category !== "other";
   const canRetrySearch = research.confirmed && (!research.researched || research.refresh_pending);
 
+  const waiting = sent?.turnCount === research.needs_turns.length ? sent : null;
+
   useEffect(() => {
     const scrollbox = transcript.current;
-    if (scrollbox) scrollbox.scrollTop = scrollbox.scrollHeight;
-  }, [research.needs_turns.length, research.follow_up, status]);
+    if (scrollbox && stickToLatest.current) scrollbox.scrollTop = scrollbox.scrollHeight;
+  }, [research.needs_turns.length, research.follow_up, status, waiting]);
 
   async function send(message: string | null) {
-    if (await onReply(message)) setAnswer("");
+    if (message === null) {
+      await onReply(null);
+      return;
+    }
+    stickToLatest.current = true;
+    setSent({ message, turnCount: research.needs_turns.length });
+    setAnswer("");
+    try {
+      if (!await onReply(message)) setAnswer(message);
+    } catch (error) {
+      setAnswer(message);
+      throw error;
+    } finally {
+      setSent(null);
+    }
   }
 
   async function save(brief: Brief, version: number) {
@@ -67,14 +86,22 @@ export function ShoppingConversation({
           <h2 id="conversation-heading">Conversation</h2>
           <a className="conversation-jump" href="#research-needs">View needs and products</a>
         </header>
-        <div className="conversation-scroll" ref={transcript} tabIndex={0} aria-label="Conversation messages">
+        <div className="conversation-scroll" ref={transcript} tabIndex={0} aria-label="Conversation messages"
+          onScroll={(event) => {
+            const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
+            stickToLatest.current = scrollHeight - scrollTop - clientHeight < 40;
+          }}>
           <ol className="chat-transcript">
             <li className="chat-message chat-user"><strong>You</strong><p>{research.request}</p></li>
             {research.needs_turns.map((turn, index) => (
               <li className="chat-turn" key={index}>
                 {turn.question && <div className="chat-message chat-assistant"><strong>DeciMate</strong><p>{turn.question}</p></div>}
                 <div className="chat-message chat-user"><strong>You</strong><p>{turn.answer ?? skipped[turn.field]}</p></div>
-                {turn.response && <div className="chat-message chat-assistant"><strong>DeciMate</strong><p>{turn.response}</p></div>}
+                {turn.response && (
+                  <div className={index >= openingTurnCount.current ? "chat-message chat-assistant chat-arrival" : "chat-message chat-assistant"}>
+                    <strong>DeciMate</strong><p>{turn.response}</p>
+                  </div>
+                )}
               </li>
             ))}
             {pending && (
@@ -82,7 +109,18 @@ export function ShoppingConversation({
                 <strong>DeciMate</strong><p id="needs-question">{research.follow_up}</p>
               </li>
             )}
-            {status && <li className="chat-message chat-assistant" role="status"><strong>DeciMate</strong><p>{status}</p></li>}
+            {waiting && (
+              <>
+                <li className="chat-message chat-user chat-arrival"><strong>You</strong><p>{waiting.message}</p></li>
+                {modelConnected && (
+                  <li className="chat-message chat-assistant chat-typing" role="status">
+                    <strong>DeciMate is replying</strong>
+                    <span className="chat-typing-dots" aria-hidden="true"><i /><i /><i /></span>
+                  </li>
+                )}
+              </>
+            )}
+            {status && !(waiting && modelConnected) && <li className="chat-message chat-assistant" role="status"><strong>DeciMate</strong><p>{status}</p></li>}
           </ol>
           {!editing && !canRetrySearch && error && <p className="error conversation-error" role="alert">{error}</p>}
         </div>
@@ -90,7 +128,7 @@ export function ShoppingConversation({
           className="conversation-composer"
           onSubmit={(event) => {
             event.preventDefault();
-            if (canSend && !busy && answer.trim()) void send(answer.trim());
+            if (canSend && !busy && !sent && answer.trim()) void send(answer.trim());
           }}
         >
           <label htmlFor="needs-reply">{pending && !modelConnected ? "Your reply" : "Message DeciMate"}</label>
@@ -100,19 +138,20 @@ export function ShoppingConversation({
             value={answer}
             rows={2}
             maxLength={2000}
-            disabled={!canSend || busy}
+            disabled={!canSend}
+            readOnly={busy || !!sent}
             placeholder={modelConnected ? "Ask which product fits best or tell me what to change…"
               : pending ? undefined : "Tell me if your needs have changed…"}
             onChange={(event) => setAnswer(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
-                if (canSend && !busy && answer.trim()) void send(answer.trim());
+                if (canSend && !busy && !sent && answer.trim()) void send(answer.trim());
               }
             }}
           />
           <div className="actions">
-            <button type="submit" className="primary" disabled={!canSend || busy || !answer.trim()}>
+            <button type="submit" className="primary" disabled={!canSend || busy || !!sent || !answer.trim()}>
               {pending ? "Send reply" : "Send message"} <WorkspaceIcon name="arrowUp" />
             </button>
             {pending && research.needs_field && !["category", "revision"].includes(research.needs_field) && (

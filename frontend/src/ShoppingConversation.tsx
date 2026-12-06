@@ -38,7 +38,7 @@ export function ShoppingConversation({
   const editButton = useRef<HTMLButtonElement>(null);
   const { busy } = actions;
   const pending = Boolean(research.follow_up && !research.needs_exhausted);
-  const canSend = !research.needs_exhausted && (pending || research.confirmed);
+  const canSend = !research.needs_exhausted && (modelConnected || pending || research.confirmed);
   const ready = !pending && !research.needs_exhausted && research.brief.category !== "other";
   const canRetrySearch = research.confirmed && (!research.researched || research.refresh_pending);
 

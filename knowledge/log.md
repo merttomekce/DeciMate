@@ -2,6 +2,8 @@
 
 ## 2026-12-06
 
+- **Fix**. Check the active model session on every conversation message and allow connected-model chat before brief confirmation.
+
 - **Fix**. Recognized explicit unlimited budgets and OLED requirements. Used saved Decision Support results to answer recommendation questions in automated research.
 
 - **Fix**. Aligned compact sidebar controls and placed Model settings in the shared workspace shell.

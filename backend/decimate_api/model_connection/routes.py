@@ -234,7 +234,7 @@ def agent_model_router(
         if payload.answer is None:
             raise HTTPException(409, "Enter a message for the shopping assistant.")
         try:
-            field = pending_field(research, payload)
+            field = pending_field(research, payload, model_chat=True)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from None
         advice = None

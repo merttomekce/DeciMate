@@ -98,8 +98,8 @@ def initialize_needs(research: Research, *, preserve_model_question: bool = Fals
     _record_reading(research, extracted)
 
 
-def pending_field(research: Research, payload: NeedsAnswer) -> NeedsField:
-    if not research.confirmed and not research.follow_up:
+def pending_field(research: Research, payload: NeedsAnswer, *, model_chat: bool = False) -> NeedsField:
+    if not model_chat and not research.confirmed and not research.follow_up:
         raise ValueError("This draft is not waiting for a reply.")
     if payload.turn_count != len(research.needs_turns) or research.needs_exhausted:
         raise ValueError("The draft changed. Open the saved conversation before replying.")

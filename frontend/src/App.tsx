@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 
 import { AccountPage, accountHref, AdminSetupPage, WorkspaceAccount } from "./AccountPage";
 import { ComparisonPage } from "./ComparisonPage";
-import { draftWithModel, replyWithModel } from "./agentModel";
+import { draftWithModel, getModelStatus, replyWithModel } from "./agentModel";
 import { getAccountStatus, type AccountStatus } from "./localAccount";
 import { NewResearchForm } from "./ResearchForms";
 import { SettingsPage } from "./SettingsPage";
@@ -136,7 +136,7 @@ function Workspace({ account, onAccountChange }: {
   const [error, setError] = useState("");
   const [progress, setProgress] = useState<string | null>(null);
   const modelConnection = useModelConnection();
-  const { model, modelError, retryModelStatus } = modelConnection;
+  const { model, modelError, retryModelStatus, updateModelStatus } = modelConnection;
   const active = useRef(false);
   const onShortlistPage = window.location.pathname === "/shortlist";
   const onComparePage = window.location.pathname === "/compare";
@@ -362,22 +362,34 @@ function Workspace({ account, onAccountChange }: {
           <p role="alert">{modelError}</p>
           <button type="button" onClick={retryModelStatus}>Check again</button>
         </div>}
-        {model && !connected && research?.mode === "model" && <p className="notice">
-          Reconnect your model in <a href={settingsUrl}>Model settings</a> to continue chatting.
+        {model && !connected && research && <p className="notice">
+          {research.mode === "model" ? "Reconnect your model" : "Connect a model"} in <a href={settingsUrl}>Model settings</a> for agent chat.
         </p>}
         {!research && <><p className={busy === loadingSaved ? "visually-hidden" : "live-status"} role="status">{busy}</p>
           {error && <p role="alert" className="error">{error}</p>}</>}
         {!research && <NewResearchForm busy={!!busy || model === null} modelConnected={connected} onDraft={(message) =>
-          void perform("Reading your request…", () => connected ? draftWithModel(message) : draftResearch(message), true).then(advance)} />}
+          void perform("Reading your request…", async () => {
+            const status = await getModelStatus();
+            updateModelStatus(status);
+            if (status.connected) return draftWithModel(message);
+            if (connected) throw new Error("Reconnect your model in Model settings, then try again.");
+            return draftResearch(message);
+          }, true).then(advance)} />}
 
         {research && <ShoppingConversation key={research.id} research={research} modelConnected={connected} {...productActions}
           status={progress ?? (busy === savingProduct ? null : busy)} error={error} shortlistUrl={shortlistUrl} compareUrl={compareUrl}
           onReply={async (answer) => {
             const payload = { answer, turn_count: research.needs_turns.length, brief_version: research.brief_version };
-            const useModel = answer !== null && (connected || research.mode === "model");
-            const send = useModel ? replyWithModel : replyToNeeds;
-            const next = await perform(useModel ? "I’m working on your reply…" : "I’m updating your search…",
-              () => send(research.id, payload));
+            const next = await perform("I’m working on your reply…", async () => {
+              if (answer === null) return replyToNeeds(research.id, payload);
+              const status = await getModelStatus();
+              updateModelStatus(status);
+              if (status.connected) return replyWithModel(research.id, payload);
+              if (connected || research.mode === "model") {
+                throw new Error("Reconnect your model in Model settings, then send your message again.");
+              }
+              return replyToNeeds(research.id, payload);
+            });
             if (next && (!next.confirmed || next.brief_version !== research.brief_version)) await advance(next);
             return next !== null;
           }}

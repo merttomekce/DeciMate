@@ -1,3 +1,4 @@
+import { WorkspaceSelect } from "./WorkspaceSelect";
 import { useState } from "react";
 
 import { ProductOption, type ProductActions } from "./ProductOption";
@@ -26,21 +27,21 @@ export function ShortlistPage({
           <p className="muted">Viable and saved products from your research session.</p>
         </div>
         <div className="actions">
-          <a href={compareUrl}>Open Feature Comparison</a>
-          <a href={chatUrl}>{research ? "Back to chat" : "Open research chat"}</a>
+          <a className="action-link" href={compareUrl}>Compare products</a>
+          <a className="action-link" href={chatUrl}>{research ? "Back to chat" : "Open research chat"}</a>
         </div>
       </header>
       {sessions.length > 0 && (
         <label className="shortlist-session">
           Research conversation
-          <select value={research?.id ?? ""} onChange={(event) => onOpen(event.target.value)} disabled={actions.busy}>
+          <WorkspaceSelect value={research?.id ?? ""} onValueChange={(value) => onOpen(value)} disabled={actions.busy}>
             {!research && <option value="" disabled>Choose a conversation</option>}
             {sessions.map((item) => (
               <option key={item.id} value={item.id}>
                 {categoryLabel(item.category)} · {item.shortlisted} saved · {item.request.slice(0, 72)}
               </option>
             ))}
-          </select>
+          </WorkspaceSelect>
         </label>
       )}
       {research ? (
@@ -79,7 +80,7 @@ function SavedOptions({
         <div className="panel">
           <h2>No shortlisted products yet</h2>
           <p className="muted">Viable products meeting hard constraints or products you save in chat appear here.</p>
-          <a href={chatUrl}>Open conversation</a>
+          <a className="action-link" href={chatUrl}>Open conversation</a>
         </div>
       )}
       {saved.length > 0 && (

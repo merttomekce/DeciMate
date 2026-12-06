@@ -1,3 +1,4 @@
+import { WorkspaceSelect } from "./WorkspaceSelect";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 
 import { adminDateFormat, adminError, adminRequest } from "./adminApi";
@@ -577,13 +578,13 @@ export function AdminWebScraping() {
           <div className="scraping-toolbar">
             <label>
               Test category
-              <select value={testCategory} onChange={(e) => setTestCategory(e.target.value)} aria-label="Test category">
+              <WorkspaceSelect value={testCategory} onValueChange={(value) => setTestCategory(value)} aria-label="Test category">
                 {categoryOptions.map(([key, label]) => (
                   <option key={key} value={key}>
                     {label}
                   </option>
                 ))}
-              </select>
+              </WorkspaceSelect>
             </label>
             <button type="button" onClick={() => void loadAll()} disabled={loading}>
               {loading ? "Refreshing…" : "Refresh"}
@@ -726,13 +727,13 @@ export function AdminWebScraping() {
                       </label>
                       <label>
                         Adapter
-                        <select value={editAdapter} onChange={(e) => setEditAdapter(e.target.value)}>
+                        <WorkspaceSelect value={editAdapter} onValueChange={(value) => setEditAdapter(value)}>
                           {adapters.map((a) => (
                             <option key={a.key} value={a.key}>
                               {a.name} ({a.key})
                             </option>
                           ))}
-                        </select>
+                        </WorkspaceSelect>
                       </label>
                       <label>
                         Categories (comma-separated)
@@ -816,13 +817,13 @@ export function AdminWebScraping() {
             </label>
             <label>
               Adapter
-              <select value={newAdapter} onChange={(e) => setNewAdapter(e.target.value)}>
+              <WorkspaceSelect value={newAdapter} onValueChange={(value) => setNewAdapter(value)}>
                 {adapters.map((a) => (
                   <option key={a.key} value={a.key}>
                     {a.name} ({a.key})
                   </option>
                 ))}
-              </select>
+              </WorkspaceSelect>
             </label>
             <label>
               Categories (comma-separated)
@@ -871,10 +872,10 @@ export function AdminWebScraping() {
           </div>
           <div className="admin-filter-field">
             <label htmlFor="scrape-filter-source">Source</label>
-            <select
+            <WorkspaceSelect
               id="scrape-filter-source"
               value={filterSourceId}
-              onChange={(e) => setFilterSourceId(e.target.value)}
+              onValueChange={(value) => setFilterSourceId(value)}
             >
               <option value="">All sources</option>
               {sources.map((s) => (
@@ -882,7 +883,7 @@ export function AdminWebScraping() {
                   {s.name} ({s.key})
                 </option>
               ))}
-            </select>
+            </WorkspaceSelect>
           </div>
           <div className="admin-filter-field">
             <label htmlFor="scrape-filter-job">Job ID (for trace)</label>

@@ -1,3 +1,4 @@
+import { WorkspaceSelect } from "./WorkspaceSelect";
 import { useEffect, useRef, useState } from "react";
 
 import { AdminActivity, type ActivityScope } from "./AdminActivity";
@@ -75,7 +76,7 @@ export default function AdminWorkspace({ username }: { username: string }) {
   return (
     <main className="admin-workspace">
       <header className="admin-header">
-        <div><a href="/">Back to DeciMate</a><h1>Admin workspace</h1></div>
+        <div><a className="action-link" href="/">Back to DeciMate</a><h1>Admin workspace</h1></div>
         <span className="muted">{username}</span>
       </header>
       <nav className="admin-nav" aria-label="Administration">
@@ -208,8 +209,8 @@ function ManagedAccounts({ onActivity }: { onActivity: (scope: ActivityScope) =>
         setRefresh((value) => value + 1);
       }}>
         <label>Username<input name="query" type="search" maxLength={32} /></label>
-        <label>Status<select name="state"><option value="all">All accounts</option><option value="enabled">Active</option>
-          <option value="disabled">Disabled</option><option value="admin">Administrators</option></select></label>
+        <label>Status<WorkspaceSelect name="state"><option value="all">All accounts</option><option value="enabled">Active</option>
+          <option value="disabled">Disabled</option><option value="admin">Administrators</option></WorkspaceSelect></label>
         <button type="submit" disabled={loading || updating !== null}>Search accounts</button>
       </form>
       {error && <p className="error" role="alert">{error}</p>}
@@ -379,9 +380,9 @@ function AuditPanel({ run, revision, focusOnOpen, onClose, onActivity, onResume 
       {!audit && !error && <p role="status">Loading decision checks…</p>}
       {audit && <>
         <nav className="admin-audit-links" aria-label="Research inspection sections">
-          <a href="#audit-needs">Needs analysis</a>
-          <a href="#audit-map">Decision map</a>
-          {product?.details && <a href="#audit-evidence">Product evidence</a>}
+          <a className="action-link" href="#audit-needs">Needs analysis</a>
+          <a className="action-link" href="#audit-map">Decision map</a>
+          {product?.details && <a className="action-link" href="#audit-evidence">Product evidence</a>}
         </nav>
         <h3>Evidence summary</h3>
         <dl className="shopping-needs">
@@ -420,9 +421,9 @@ function AuditPanel({ run, revision, focusOnOpen, onClose, onActivity, onResume 
         {product && <>
           <DecisionMap research={audit} selected={selected} onSelect={setSelected} />
           <div className="admin-picker"><label htmlFor="audit-product">Product to inspect</label>
-            <select id="audit-product" value={product.id} onChange={(event) => setSelected(event.target.value)}>
+            <WorkspaceSelect id="audit-product" value={product.id} onValueChange={(value) => setSelected(value)}>
               {audit.candidates.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-            </select>
+            </WorkspaceSelect>
           </div>
           <p>Indexed sources · {audit.document_counts[product.id]?.offer ?? 0} offers · {audit.document_counts[product.id]?.specification ?? 0} specifications · {audit.document_counts[product.id]?.review ?? 0} reviews</p>
           <p className="muted">Saved status: {stateLabel[product.status]} · {product.verified_count} of {product.evidence_count} evidence records marked verified</p>

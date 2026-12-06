@@ -86,7 +86,7 @@ export function AgentAnalysisPanel({ research, connected, onUpdate }: {
             </li>)}
           </ul>}
           {!!report?.compatibility.length && <details>
-            <summary>Compatibility checks</summary>
+            <summary className="disclosure-action">Compatibility checks</summary>
             <ul className="agent-checks">{report.compatibility.map((item) => {
               const name = research.candidates.find((candidate) => candidate.id === item.candidate_id)?.name;
               return <li key={item.candidate_id}>

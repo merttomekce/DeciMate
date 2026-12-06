@@ -1117,7 +1117,7 @@ button.text-button:hover { text-decoration: underline; }
   border-bottom: 1px solid var(--line);
 }
 .conversation-header h2 { margin: 0; }
-.conversation-jump { display: none; }
+.conversation-header > .conversation-jump { display: none; }
 .conversation-scroll {
   min-height: 0;
   min-width: 0;
@@ -1226,7 +1226,7 @@ button.text-button:hover { text-decoration: underline; }
   .shopping-workspace { grid-template-columns: minmax(0, 1fr); }
   .conversation-pane { position: static; min-height: 0; height: auto; grid-template-rows: auto auto auto; }
   .conversation-scroll { max-height: min(41dvh, 17rem); }
-  .conversation-jump { display: inline-flex; align-items: center; text-align: right; min-height: var(--touch-target); font-size: 0.85rem; }
+  .conversation-header > .conversation-jump { display: inline-flex; text-align: right; font-size: 0.85rem; }
 }
 @media (max-width: 390px) {
   .needs-editor-basics, .needs-editor-item { grid-template-columns: minmax(0, 1fr); }
@@ -1571,3 +1571,98 @@ button.model-preset-remove {
 .admin-list.admin-event-list > li > div:first-child { flex: 1 1 auto; }
 .admin-event-http { margin-top: 0.35rem; min-width: 0; }
 .admin-event-http summary { font-size: 0.85rem; overflow-wrap: anywhere; }
+
+.action-link, .disclosure-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  width: fit-content;
+  max-width: 100%;
+  min-height: var(--touch-target);
+  padding: 0.4rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
+  background: var(--surface);
+  color: var(--brand);
+  font-size: 0.9rem;
+  font-weight: 650;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.action-link:hover, .disclosure-action:hover, button.subtle-action:enabled:hover {
+  border-color: var(--brand);
+  background: var(--mint-soft);
+  color: var(--brand-hover);
+}
+.disclosure-action { list-style: none; }
+.disclosure-action::-webkit-details-marker { display: none; }
+.disclosure-action::after {
+  content: "";
+  width: 0.42rem;
+  height: 0.42rem;
+  flex: none;
+  margin-inline-start: 0.15rem;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-0.12rem) rotate(45deg);
+}
+details[open] > .disclosure-action::after { transform: translateY(0.1rem) rotate(225deg); }
+button.subtle-action { justify-self: start; color: var(--brand); }
+.workspace-select { display: block; min-width: 0; width: 100%; }
+.workspace-select select[hidden] { display: none; }
+button.workspace-select-trigger {
+  justify-content: space-between;
+  width: 100%;
+  gap: 0.55rem;
+  padding: 0.5rem 0.65rem;
+  min-height: var(--touch-target);
+  background: var(--canvas-warm);
+  text-align: left;
+  font-weight: 550;
+}
+button.workspace-select-trigger[aria-expanded="true"] { border-color: var(--brand); }
+.workspace-select-trigger span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-select-trigger svg { width: 1rem; height: 1rem; flex: none; color: var(--brand); transform: rotate(90deg); }
+.workspace-select-trigger[aria-expanded="true"] svg { transform: rotate(-90deg); }
+.workspace-select-options {
+  position: fixed;
+  margin: 0;
+  padding: 0.3rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--float-shadow);
+}
+.workspace-select-options [role="option"] {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: var(--touch-target);
+  padding: 0.45rem 1.5rem 0.45rem 0.5rem;
+  border-radius: 0.4rem;
+  font-size: 0.9rem;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.workspace-select-options [role="option"]:is(:hover, [data-active="true"]):not([aria-disabled="true"]) {
+  background: var(--soft);
+}
+.workspace-select-options [aria-selected="true"]:not([aria-disabled="true"]) {
+  color: var(--brand-hover);
+  font-weight: 650;
+}
+.workspace-select-options [aria-selected="true"]:not([aria-disabled="true"])::after {
+  content: "";
+  position: absolute;
+  right: 0.7rem;
+  width: 0.32rem;
+  height: 0.55rem;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+.workspace-select-options [aria-disabled="true"] { color: var(--muted); cursor: not-allowed; }

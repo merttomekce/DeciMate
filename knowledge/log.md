@@ -2,6 +2,8 @@
 
 ## 2026-12-06
 
+- **Update**. Styled workspace option menus, page actions, and key evidence disclosures consistently across the app.
+
 - **Update**. Reworked Model Settings with Local and Cloud choices, live model discovery, and reusable account preset cards.
 
 - **Update**. Shopping chat shows sent messages immediately, displays a typing indicator during model replies, and restores the draft if the send fails.

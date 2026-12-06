@@ -8,6 +8,8 @@ status: stable
 
 ## Established
 
+- Workspace selection menus share a themed option list. Workflow links use a common button style across account, shopping, shortlist, comparison, model settings, and administration screens.
+
 - DeciMate will start from the product research workflow in the [proposal](references/proposal.md).
 - The kickoff follows the TMS documentation layout and uses a shared [OKF v0.3 bundle](index.md). See [D-001](decisions/001-shared-knowledge.md).
 - The local v0.1 prototype connected a confirmed brief, a synthetic TV or laptop catalog, the decision map, and SQLite history. The TV flow passed a browser walkthrough through selective reopening, undo, final choice, and reload.

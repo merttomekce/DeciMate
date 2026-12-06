@@ -1,3 +1,4 @@
+import { WorkspaceSelect } from "./WorkspaceSelect";
 import { useState } from "react";
 
 import { CandidateEvidence } from "./CandidateDetails";
@@ -78,10 +79,10 @@ export function DecisionSummary({ research, busy, onChoose, onOpen }: {
           if (id) onChoose(id);
         }}>
           <label>Final candidate
-            <select name="candidate" defaultValue="" required disabled={busy}>
+            <WorkspaceSelect name="candidate" defaultValue="" required disabled={busy}>
               <option value="" disabled>Choose a candidate</option>
               {eligible.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}
-            </select>
+            </WorkspaceSelect>
           </label>
           <button className="primary" disabled={busy}>Save final choice</button>
         </form>
@@ -111,10 +112,10 @@ export function ResearchHistory({ research }: { research: Research }) {
       <div className="section-head">
         <h2>Decision history</h2>
         <label>Filter by candidate
-          <select value={filter} onChange={(event) => setFilter(event.target.value)}>
+          <WorkspaceSelect value={filter} onValueChange={(value) => setFilter(value)}>
             <option value="">All events</option>
             {research.candidates.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-          </select>
+          </WorkspaceSelect>
         </label>
       </div>
       {!events.length ? <p className="empty">No events for this selection yet.</p> : (

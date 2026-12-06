@@ -18,6 +18,8 @@ This document records shared design guidance for the landing page and the applic
 - Put source URL, model code, and check time near the findings they support. Keep the decision history and undo action discoverable from the related decision.
 - Preserve access to candidate reasons and sources on narrow screens. Check keyboard navigation and the mobile layout on the first prototype.
 
+- Use themed option lists for compact selections and explicit action buttons for workflow navigation. Keep citations and inline references recognizable as links.
+
 ## Workspace theme
 
 - Use warm off-white working surfaces, a graphite-green research library, and mint emphasis for selected controls and primary actions. The desktop rail uses the DeciMate branching mark and compact research actions. The labeled History action and brand mark toggle the rail between icon and expanded views. The expanded view shows DeciMate and recent research. History fades in after the rail starts widening. The rail and phone history disclosure snap to the requested state with reduced motion. Account access sits at the lower left. The phone header retains the “Decision studio” descriptor. The opening pairs the buying brief composer with a labeled example brief. Selecting a TV or laptop example fills the composer and traces how its budget and priorities become brief fields. The example is stationary when reduced motion is requested. Use translucent surfaces on the composer, stage controls, and compact phone header. Keep reading surfaces opaque and respect reduced transparency.

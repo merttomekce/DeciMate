@@ -1,3 +1,4 @@
+import { WorkspaceSelect } from "./WorkspaceSelect";
 import { useState } from "react";
 
 import { CandidateEvidence } from "./CandidateDetails";
@@ -138,13 +139,13 @@ export function ProductOption({
       )}
 
       <details>
-        <summary>Price, specs and sources</summary>
+        <summary className="disclosure-action">Price, specs and sources</summary>
         <CandidateEvidence candidate={item} researchId={research.id} />
       </details>
 
       {item.status === "pending" && (
         <details open={inspectOpen} onToggle={(e) => setInspectOpen(e.currentTarget.open)}>
-          <summary>Why is this pending? Resolve or inspect</summary>
+          <summary className="disclosure-action">Resolve or inspect pending evidence</summary>
           <div className="pending-inspector">
             <p><strong>Reason:</strong> {item.reason}</p>
             {pendingEvals.length > 0 && (
@@ -184,11 +185,11 @@ export function ProductOption({
                 <div className="pending-evidence-grid">
                   <label>
                     Type
-                    <select value={evField} onChange={(e) => setEvField(e.target.value as typeof evField)}>
+                    <WorkspaceSelect value={evField} onValueChange={(value) => setEvField(value as typeof evField)}>
                       <option value="attribute">Specification attribute</option>
                       <option value="price_try">Price (TL)</option>
                       <option value="screen_inches">Screen size (in)</option>
-                    </select>
+                    </WorkspaceSelect>
                   </label>
                   {evField === "attribute" && (
                     <label>
@@ -247,7 +248,7 @@ export function ProductOption({
             )}
             {surface === "results" && item.status !== "eliminated" && (
               <button
-                className="text-button product-dismiss"
+                className="subtle-action product-dismiss"
                 disabled={busy}
                 onClick={() => onProductAction(item.id, "eliminate", "Excluded by user.")}
               >

@@ -61,7 +61,7 @@ export function CandidateDetails({
       </div>
       {candidate.status !== "eliminated" && (
         <details className="eliminate-disclosure">
-          <summary>Eliminate candidate</summary>
+          <summary className="disclosure-action">Eliminate candidate</summary>
           <form className="eliminate" onSubmit={(event) => {
             event.preventDefault();
             if (reason.trim()) onDecide("eliminate", reason.trim());

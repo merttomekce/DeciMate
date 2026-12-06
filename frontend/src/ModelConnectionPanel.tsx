@@ -5,10 +5,13 @@ import {
   providerLabel, providerModelSuggestions, removeModelProfile, saveModelProfile, testModelSession,
   type ModelProfile, type ModelStatus,
 } from "./agentModel";
-import { useModelConnection } from "./useModelConnection";
+import type { useModelConnection } from "./useModelConnection";
 
-export function ModelConnectionPanel({ canSaveProfiles }: { canSaveProfiles: boolean }) {
-  const { model: status, modelError, retryModelStatus, updateModelStatus } = useModelConnection();
+export function ModelConnectionPanel({ canSaveProfiles, connection }: {
+  canSaveProfiles: boolean;
+  connection: ReturnType<typeof useModelConnection>;
+}) {
+  const { model: status, modelError, retryModelStatus, updateModelStatus } = connection;
   const [mode, setMode] = useState<"cloud" | "local">("local");
   const [provider, setProvider] = useState<(typeof cloudProviders)[number][0]>("openai");
   const [baseUrl, setBaseUrl] = useState("");

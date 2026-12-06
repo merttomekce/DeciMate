@@ -46,7 +46,7 @@ export function App() {
   const path = window.location.pathname;
   const nextPage = new URLSearchParams(window.location.search).get("next");
   const authPath = path === "/register" ? "/register" : "/login";
-  const needsSignIn = account?.available && !account.account && path !== "/guest" && path !== "/shortlist" && path !== "/compare";
+  const needsSignIn = account?.available && !account.account && !["/guest", "/shortlist", "/compare", "/settings"].includes(path);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -87,8 +87,6 @@ export function App() {
       </> : <p role="status">Loading workspace…</p>}
     </main>
   );
-
-  if (path === "/settings") return <SettingsPage key={account.account?.id ?? "guest"} status={account} />;
 
   if (path === "/admin/setup") return <AdminSetupPage onActivated={(status) => {
     accountVersion.current += 1;
@@ -137,13 +135,18 @@ function Workspace({ account, onAccountChange }: {
   const [busy, setBusy] = useState<string | null>(loadingSaved);
   const [error, setError] = useState("");
   const [progress, setProgress] = useState<string | null>(null);
-  const { model, modelError, retryModelStatus } = useModelConnection();
+  const modelConnection = useModelConnection();
+  const { model, modelError, retryModelStatus } = modelConnection;
   const active = useRef(false);
   const onShortlistPage = window.location.pathname === "/shortlist";
   const onComparePage = window.location.pathname === "/compare";
-  const onSubPage = onShortlistPage || onComparePage;
+  const onSettingsPage = window.location.pathname === "/settings";
+  const onProductPage = onShortlistPage || onComparePage;
+  const onSubPage = onProductPage || onSettingsPage;
   const chatPath = account.account || !account.available ? "/" : "/guest";
-  const researchQuery = research ? "?research=" + encodeURIComponent(research.id) : "";
+  const fromResearch = onSettingsPage ? new URLSearchParams(window.location.search).get("research") : null;
+  const researchId = research?.id ?? fromResearch;
+  const researchQuery = researchId ? "?research=" + encodeURIComponent(researchId) : "";
   const shortlistUrl = "/shortlist" + researchQuery;
   const compareUrl = "/compare" + researchQuery;
   const chatUrl = chatPath + researchQuery;
@@ -170,8 +173,9 @@ function Workspace({ account, onAccountChange }: {
       try {
         const savedSessions = await listResearch(controller.signal);
         setSessions(savedSessions);
+        if (onSettingsPage) return;
         const id = new URLSearchParams(window.location.search).get("research") ??
-          (onSubPage ? savedSessions.find((item) => item.shortlisted > 0)?.id ?? savedSessions[0]?.id : undefined);
+          (onProductPage ? savedSessions.find((item) => item.shortlisted > 0)?.id ?? savedSessions[0]?.id : undefined);
         if (id) present(await openResearch(id, controller.signal), true);
       } catch (problem) {
         if (!controller.signal.aborted) {
@@ -186,7 +190,7 @@ function Workspace({ account, onAccountChange }: {
       active.current = false;
       controller.abort();
     };
-  }, [onSubPage, present]);
+  }, [onProductPage, onSettingsPage, present]);
 
   async function perform(label: string, action: () => Promise<Research>, opening = false) {
     setBusy(label);
@@ -282,14 +286,17 @@ function Workspace({ account, onAccountChange }: {
             aria-controls="saved-research" onClick={() => setSavedExpanded((expanded) => !expanded)}>
             <WorkspaceIcon name="folder" />
             <span className="history-label">History</span>
-            <span className="history-caption" aria-hidden="true">History</span>
             <span className="history-chevron"><WorkspaceIcon name="chevron" /></span>
           </button>
-          <a className="rail-shortlist" href={shortlistUrl} aria-current={onShortlistPage ? "page" : undefined}>
+          <a className="rail-shortlist" href={shortlistUrl} aria-label="Shortlist" title="Shortlist"
+            aria-current={onShortlistPage ? "page" : undefined}>
             <WorkspaceIcon name="bookmark" /><span>Shortlist</span>
           </a>
-          <a className="rail-shortlist" href={compareUrl} aria-current={onComparePage ? "page" : undefined}>
-            <WorkspaceIcon name="compare" /><span>Feature Comparison</span>
+          <a className="rail-shortlist" href={compareUrl} aria-label="Feature Comparison" title="Feature Comparison"
+            aria-current={onComparePage ? "page" : undefined}>
+            <WorkspaceIcon name="compare" />
+            <span className="rail-label-full" aria-hidden="true">Feature Comparison</span>
+            <span className="rail-label-short" aria-hidden="true">Compare</span>
           </a>
         </div>
         <section className="saved-research" id="saved-research" aria-labelledby="saved-heading"
@@ -321,15 +328,20 @@ function Workspace({ account, onAccountChange }: {
           </div>
         </section>
         <div className="sidebar-footer">
-          <a className="rail-shortlist rail-settings" href={settingsUrl}>
-            <WorkspaceIcon name="settings" /><span>Model settings</span>
+          <a className="rail-shortlist rail-settings" href={settingsUrl} aria-label="Model settings" title="Model settings"
+            aria-current={onSettingsPage ? "page" : undefined}>
+            <WorkspaceIcon name="settings" />
+            <span className="rail-label-full" aria-hidden="true">Model settings</span>
+            <span className="rail-label-short" aria-hidden="true">Settings</span>
           </a>
           <WorkspaceAccount status={account} disabled={!!busy} onSignOut={onAccountChange} />
         </div>
       </aside>
 
       <main className={"workspace" + (research && !onSubPage ? " workspace-research" : "")}>
-        {onShortlistPage ? <>
+        {onSettingsPage ?
+          <SettingsPage status={account} researchUrl={chatUrl} modelConnection={modelConnection} />
+        : onShortlistPage ? <>
           {busy === loadingSaved && <p role="status">Loading your shortlist…</p>}
           {error && <p className="error" role="alert">{error}</p>}
           <ShortlistPage research={research} sessions={sessions} chatUrl={chatUrl} compareUrl={compareUrl} {...productActions}

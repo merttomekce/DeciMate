@@ -2,6 +2,8 @@
 
 ## 2026-12-06
 
+- **Fix**. Aligned compact sidebar controls and placed Model settings in the shared workspace shell.
+
 - **Update**. Moved model connection controls to **Model settings** in the sidebar. Guests can manage a session and signed-in users can save private presets.
 
 - **Verification**. Exercised all research stages in one model-connected API scenario with simulated source and model responses. Connected the read-only LangGraph recommendation and trade-offs to shopping replies.

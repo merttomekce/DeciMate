@@ -333,7 +333,8 @@ button.session:disabled { color: var(--sidebar-muted); }
 .workspace-heading > div:first-child { min-width: 0; }
 .workspace-heading:not(:has(h1)) { margin-block: 0; }
 .workspace-controls { display: grid; justify-items: end; margin-left: auto; gap: 0.55rem; min-width: 0; }
-.rail-account { position: relative; align-self: center; margin-top: auto; padding-top: 0.55rem; }
+.sidebar-footer { display: grid; justify-items: start; gap: 0.45rem; margin-top: auto; }
+.rail-account { position: relative; }
 .rail-profile {
   display: grid;
   place-content: center;
@@ -623,8 +624,12 @@ summary { cursor: pointer; font-weight: 650; border-radius: 4px; }
 .auth-guest { display: grid; justify-items: center; margin-top: 1rem; }
 .auth-guest a { font-weight: 650; }
 .workspace-loading { margin: 2rem auto; max-width: 32rem; }
+.settings-page { max-width: 62rem; }
+.settings-page .page-heading > p { margin-top: 0.35rem; }
 .model-connection, .agent-panel { margin: 1rem 0; }
 .model-connection > p, .agent-panel .actions, .model-explanation { margin-top: 0.7rem; }
+.model-status-error { display: flex; align-items: center; flex-wrap: wrap; gap: 0.55rem; margin: 0.65rem 0; }
+.model-status-error p { margin: 0; }
 .model-source, .model-source > label { margin-top: 0.7rem; }
 .model-explanation p { margin: 0.3rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .agent-evidence-links { display: flex; flex-wrap: wrap; gap: 0.6rem; }
@@ -838,12 +843,15 @@ button.text-button:hover { text-decoration: underline; }
   button.session:disabled { color: var(--disabled-ink); }
   .session-icon { color: var(--brand); background: var(--mint-soft); }
 
-  .rail-account {
+  .sidebar-footer {
     position: fixed;
     left: calc(0.75rem + env(safe-area-inset-left));
     bottom: calc(0.65rem + env(safe-area-inset-bottom));
-    padding: 0;
+    display: flex;
+    flex-direction: row-reverse;
+    align-items: end;
   }
+  .sidebar-footer .account-menu { left: 0; bottom: calc(100% + 0.5rem); }
   .rail-profile { background: var(--sidebar); box-shadow: var(--float-shadow); }
   .sidebar .rail-profile:focus-visible { outline-color: var(--focus); }
   .workspace { padding: 0.78rem 1rem 4.35rem; }

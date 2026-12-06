@@ -4,7 +4,7 @@ import { WorkspaceIcon } from "./WorkspaceIcon";
 
 import { authenticate, setupAdmin, signOut, type AccountStatus } from "./localAccount";
 
-export function accountHref(path: "/" | "/login" | "/register" | "/guest") {
+export function accountHref(path: "/" | "/login" | "/register" | "/guest" | "/settings") {
   const url = new URL(window.location.href);
   url.pathname = path;
   return url.pathname + url.search + url.hash;

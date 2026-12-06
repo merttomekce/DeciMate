@@ -2,13 +2,14 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 
 import { AccountPage, accountHref, AdminSetupPage, WorkspaceAccount } from "./AccountPage";
 import { ComparisonPage } from "./ComparisonPage";
-import { ModelConnectionPanel } from "./ModelConnectionPanel";
-import { draftWithModel, replyWithModel, runWithModel, type ModelStatus } from "./agentModel";
+import { draftWithModel, replyWithModel } from "./agentModel";
 import { getAccountStatus, type AccountStatus } from "./localAccount";
 import { NewResearchForm } from "./ResearchForms";
+import { SettingsPage } from "./SettingsPage";
 import { ShoppingConversation } from "./ShoppingConversation";
 import { ShortlistPage } from "./ShortlistPage";
 import { WorkspaceIcon } from "./WorkspaceIcon";
+import { useModelConnection } from "./useModelConnection";
 import {
   categoryLabel, discoverProducts, draftResearch, listResearch, openResearch, provideCandidateEvidence,
   recheckCandidate, replyToNeeds, saveBrief, saveDecision, saveSelection, type Brief, type ProductAction,
@@ -43,7 +44,7 @@ export function App() {
   const [retry, setRetry] = useState(0);
   const accountVersion = useRef(0);
   const path = window.location.pathname;
-  const adminNext = new URLSearchParams(window.location.search).get("next") === "admin";
+  const nextPage = new URLSearchParams(window.location.search).get("next");
   const authPath = path === "/register" ? "/register" : "/login";
   const needsSignIn = account?.available && !account.account && path !== "/guest" && path !== "/shortlist" && path !== "/compare";
 
@@ -72,7 +73,7 @@ export function App() {
   }, [retry]);
 
   useEffect(() => {
-    if (!account || path === "/admin" || path === "/admin/setup" || path === "/shortlist" || path === "/compare") return;
+    if (!account || ["/admin", "/admin/setup", "/shortlist", "/compare", "/settings"].includes(path)) return;
     const next = needsSignIn ? authPath : account.account || !account.available ? "/" : "/guest";
     if (path !== next) window.history.replaceState(null, "", accountHref(next));
   }, [account, authPath, needsSignIn, path]);
@@ -86,6 +87,8 @@ export function App() {
       </> : <p role="status">Loading workspace…</p>}
     </main>
   );
+
+  if (path === "/settings") return <SettingsPage key={account.account?.id ?? "guest"} status={account} />;
 
   if (path === "/admin/setup") return <AdminSetupPage onActivated={(status) => {
     accountVersion.current += 1;
@@ -113,7 +116,7 @@ export function App() {
   if (needsSignIn) return <AccountPage creating={authPath === "/register"} onAuthenticated={(status) => {
     accountVersion.current += 1;
     setLocation(null);
-    window.history.replaceState(null, "", adminNext ? "/admin" : accountHref("/"));
+    window.history.replaceState(null, "", nextPage === "admin" ? "/admin" : nextPage === "settings" ? "/settings" : accountHref("/"));
     setAccount(status);
   }} />;
 
@@ -134,7 +137,7 @@ function Workspace({ account, onAccountChange }: {
   const [busy, setBusy] = useState<string | null>(loadingSaved);
   const [error, setError] = useState("");
   const [progress, setProgress] = useState<string | null>(null);
-  const [model, setModel] = useState<ModelStatus | null>(null);
+  const { model, modelError, retryModelStatus } = useModelConnection();
   const active = useRef(false);
   const onShortlistPage = window.location.pathname === "/shortlist";
   const onComparePage = window.location.pathname === "/compare";
@@ -144,6 +147,7 @@ function Workspace({ account, onAccountChange }: {
   const shortlistUrl = "/shortlist" + researchQuery;
   const compareUrl = "/compare" + researchQuery;
   const chatUrl = chatPath + researchQuery;
+  const settingsUrl = "/settings" + researchQuery;
 
   const present = useCallback((next: Research, opening = false) => {
     setResearch(next);
@@ -316,7 +320,12 @@ function Workspace({ account, onAccountChange }: {
             ) : <p className="sidebar-empty">Saved sessions will appear here.</p>}
           </div>
         </section>
-        <WorkspaceAccount status={account} disabled={!!busy} onSignOut={onAccountChange} />
+        <div className="sidebar-footer">
+          <a className="rail-shortlist rail-settings" href={settingsUrl}>
+            <WorkspaceIcon name="settings" /><span>Model settings</span>
+          </a>
+          <WorkspaceAccount status={account} disabled={!!busy} onSignOut={onAccountChange} />
+        </div>
       </aside>
 
       <main className={"workspace" + (research && !onSubPage ? " workspace-research" : "")}>
@@ -337,6 +346,13 @@ function Workspace({ account, onAccountChange }: {
             {connected || research?.mode === "model" ? "Model research" : "Automated research"}
           </span>
         </header>
+        {modelError && <div className="error model-status-error">
+          <p role="alert">{modelError}</p>
+          <button type="button" onClick={retryModelStatus}>Check again</button>
+        </div>}
+        {model && !connected && research?.mode === "model" && <p className="notice">
+          Reconnect your model in <a href={settingsUrl}>Model settings</a> to continue chatting.
+        </p>}
         {!research && <><p className={busy === loadingSaved ? "visually-hidden" : "live-status"} role="status">{busy}</p>
           {error && <p role="alert" className="error">{error}</p>}</>}
         {!research && <NewResearchForm busy={!!busy || model === null} modelConnected={connected} onDraft={(message) =>
@@ -357,7 +373,6 @@ function Workspace({ account, onAccountChange }: {
           onContinue={() => void confirmAndFind(research, research.brief)}
           onRun={() => void findProducts(research)}
         />}
-        <ModelConnectionPanel status={model} onStatus={setModel} canSaveProfiles={!!account.account} />
         </>}
       </main>
     </div>

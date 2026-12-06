@@ -9,3 +9,4 @@
 - When both skills are useful on the same surface, use one for implementation and the other for review. See [the team workflow](CONTRIBUTING.md#design-work).
 - Update the canonical knowledge note and record significant changes in [the log](knowledge/log.md). Use the [maintenance playbook](knowledge/playbooks/knowledge-maintenance.md).
 - Preserve existing changes. Follow current user instructions for commits and pushes.
+- Start each new feature on a separate `codex/` branch. Ask the user before merging the feature.

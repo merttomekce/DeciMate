@@ -2,6 +2,8 @@
 
 ## 2026-12-06
 
+- **Update**. Moved model connection controls to **Model settings** in the sidebar. Guests can manage a session and signed-in users can save private presets.
+
 - **Verification**. Exercised all research stages in one model-connected API scenario with simulated source and model responses. Connected the read-only LangGraph recommendation and trade-offs to shopping replies.
 
 - **Fix**. Route shopping questions in saved demo conversations to the connected model. Use recent messages and product evidence for advice while preserving research and requirements.

@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 const shapes = {
   brand: <><path d="M5 6h3a4 4 0 0 1 4 4v4m0-2a4 4 0 0 1 4-4h3M5 18h3a4 4 0 0 0 4-4" /><circle cx="4" cy="6" r="1" /><circle cx="4" cy="18" r="1" /><circle cx="20" cy="8" r="1" /></>,
   profile: <><circle cx="12" cy="8" r="3.1" /><path d="M5.5 20v-1.6a4.4 4.4 0 0 1 4.4-4.4h4.2a4.4 4.4 0 0 1 4.4 4.4V20" /></>,
+  settings: <><path d="M4 7h5m4 0h7M4 17h9m4 0h3" /><circle cx="11" cy="7" r="2" /><circle cx="15" cy="17" r="2" /></>,
   plus: <path d="M12 5v14M5 12h14" />,
   folder: <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />,
   bookmark: <path d="M6 20V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v14l-6-4-6 4z" />,

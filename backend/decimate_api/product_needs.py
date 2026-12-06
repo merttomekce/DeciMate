@@ -14,6 +14,7 @@ _NAMES = {
     "storage": ("depolama", "ssd"),
     "material": ("malzeme", "materyal"),
     "refresh rate": ("yenileme hızı", "yenileme hizi"),
+    "panel technology": ("panel", "panel type", "display type", "display technology", "panel tipi", "ekran teknolojisi"),
     "use": ("use case", "usage", "kullanım", "kullanım amacı"),
 }
 _NAME_LOOKUP = {alias: name for name, aliases in _NAMES.items() for alias in (name, *aliases)}
@@ -24,6 +25,7 @@ _COLORS = {
 }
 _COLOR_LOOKUP = {**{value: value for value in _COLORS.values()}, **_COLORS}
 _COLOR = re.compile(r"\b(?:" + "|".join(_COLOR_LOOKUP) + r")\b")
+_PANEL = re.compile(r"\b(?:qd[- ]oled|woled|oled|qled)\b")
 _USE_CASES = {
     "Movies": r"\b(?:films?|movies?|sinema)\b",
     "Gaming": r"\b(?:gaming|games?|oyun\w*|ps5|xbox)\b",
@@ -153,6 +155,15 @@ def parse_optional_needs(request: str) -> tuple[list[str], list[Requirement]]:
     ), None)
     if color:
         items.append(_requirement("Color", color[0], _near(text, color.start(), color.end())))
+    panels = {
+        match[0].upper().replace(" ", "-"): match for match in _PANEL.finditer(text)
+        if not re.search(r"\b(?:no|not|instead of)\s*$", text[:match.start()])
+        and not re.match(r"\s*(?:değil|istemiyorum|yerine)\b", text[match.end():])
+    }
+    if len(panels) == 1:
+        value, match = next(iter(panels.items()))
+        context = _near(text, match.start(), match.end())
+        items.append(Requirement(name="Panel technology", value=value, required=not _PREFERRED.search(context)))
     for match in _DIMENSION.finditer(text):
         name = match["before"] or match["after"]
         value = match["value"] or match["other_value"]

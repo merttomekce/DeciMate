@@ -47,6 +47,30 @@ class NeedsAnalysisTest(TestCase):
         self.assertIsNone(draft["follow_up"])
         self.assertEqual(draft["needs_turns"], [])
 
+    def test_unlimited_oled_request_keeps_panel_requirement_without_asking_for_budget(self) -> None:
+        draft, _ = self.draft("need a tv oled no price limit best experience")
+        self.assertIsNone(draft["brief"]["budget_try"])
+        self.assertIsNone(draft["follow_up"])
+        self.assertIn(
+            {"name": "Panel technology", "value": "OLED", "required": True, "comparison": "match"},
+            draft["brief"]["requirements"],
+        )
+
+    def test_offline_advice_uses_saved_candidates_without_changing_the_brief(self) -> None:
+        draft, url = self.draft("TV for movies under 30,000 TL, at least 50 inches.")
+        self.assertEqual(self.client.put(url + "/brief", json=draft["brief"]).status_code, 200)
+        self.assertIn("event: complete", self.client.post(url + "/run").text)
+        original = self.client.get(url).json()
+        reply = self.client.post(url + "/needs-reply", json={"turn_count": 0, "answer": "which best for me?"})
+        self.assertEqual(reply.status_code, 200, reply.text)
+        research = reply.json()
+        self.assertEqual(research["brief"], original["brief"])
+        self.assertEqual(research["history"], original["history"])
+        self.assertIsNone(research["selection"])
+        self.assertIsNone(research["follow_up"])
+        self.assertIn("Frame 55", research["needs_turns"][-1]["response"])
+        self.assertIn("Balanced 50", research["needs_turns"][-1]["response"])
+
     def test_unresolved_answer_does_not_repeat_the_same_question(self) -> None:
         draft, url = self.draft("En az 50 inç televizyon istiyorum.")
         self.assertEqual(draft["needs_field"], "budget")

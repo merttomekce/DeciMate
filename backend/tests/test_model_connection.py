@@ -215,6 +215,21 @@ class ModelConnectionTest(TestCase):
         self.assertIsNone(draft["brief"]["budget_try"])
         self.assertIn("the most you want to spend", draft["follow_up"])
 
+    def test_explicit_no_price_limit_overrides_model_budget_and_question(self) -> None:
+        self.model_responses["Turn the user's buying request"] = json.dumps({
+            "brief": {"category": "television", "budget_try": 30_000},
+            "follow_up": "What is your maximum budget?",
+        })
+        response = self.client.post(f"{BASE}/session", json={
+            "mode": "local", "base_url": "http://localhost:8001/v1", "model": "test-model",
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        result = self.client.post(f"{BASE}/research", json={"request": "I need a TV with no price limit."})
+        self.assertEqual(result.status_code, 201, result.text)
+        draft = result.json()
+        self.assertIsNone(draft["brief"]["budget_try"])
+        self.assertIsNone(draft["follow_up"])
+
     def test_model_grounded_requirements_and_live_search_refresh_preserve_saved_product(self) -> None:
         self.client.post(f"{BASE}/session", json={
             "mode": "local", "base_url": "http://localhost:8001/v1", "model": "test-model",

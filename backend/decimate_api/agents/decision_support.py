@@ -65,3 +65,26 @@ def build_decision_advice(
         tradeoffs=_tradeoffs(eligible),
         preference_findings=[finding for finding in findings if finding.candidate_id in eligible_ids],
     )
+
+
+def describe_saved_options(advice: DecisionAdvice | None, candidates: list[Candidate]) -> str:
+    if advice is None or advice.next_step == "add_candidates":
+        return "Find products first, then I can compare the saved options against your requirements."
+    names = {item.id: item.name for item in candidates}
+    eligible = advice.eligible_candidate_ids
+    if len(eligible) >= 2:
+        left, right = eligible[:2]
+        comparison = [
+            item.description for item in advice.tradeoffs if set(item.candidate_ids) == {left, right}
+        ]
+        return " ".join([
+            f"Start by comparing {names[left]} and {names[right]}. Both fit your confirmed requirements.",
+            *comparison,
+        ])
+    if eligible:
+        return f"Start with {names[eligible[0]]}. It meets your confirmed requirements in the saved evidence."
+    if advice.pending_candidate_ids:
+        return "The remaining options need verification. Check the missing evidence before choosing one."
+    if advice.next_step == "review_decisions":
+        return "Review the products you set aside before choosing again."
+    return "No saved option meets all your requirements. Check the exclusion reasons to see what limits the results."

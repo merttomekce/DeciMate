@@ -8,6 +8,16 @@ from .research_models import Brief, NeedsAnswer, NeedsField, NeedsReading, Needs
 _ANY_SCREEN = re.compile(r"\b(?:any screen size|any size|no minimum screen size|ekran boyutu önemli değil|boyut fark etmez|her boyut)\b")
 _NO_MIN_PRICE = re.compile(r"\b(?:no minimum price|no price floor|alt fiyat sınırı yok|minimum fiyat şartı yok)\b")
 _REPLACE_USE = re.compile(r"\b(?:instead|now for|yerine|artık|kullanım amacım)\b")
+_BUDGET_QUESTION = re.compile(r"\b(?:budget|spend|price limit|price cap|price range|bütçe\w*|harca\w*)\b")
+_ADVICE_REQUEST = re.compile(
+    r"\b(?:which\b[^.!?]{0,50}\b(?:best|better|should i|recommend)|"
+    r"what\b[^.!?]{0,40}\b(?:recommend|suggest)|any (?:suggestions|recommendations)|"
+    r"hangisi\b|ne önerirsin|önerin var mı|hangisini\s+(?:alayım|önerirsin|seçmeliyim))\b"
+)
+
+
+def asks_for_advice(message: str) -> bool:
+    return bool(_ADVICE_REQUEST.search(normalized(message)))
 
 
 def next_question(research: Research) -> tuple[NeedsField | None, str | None]:
@@ -77,6 +87,7 @@ def initialize_needs(research: Research, *, preserve_model_question: bool = Fals
     elif (
         preserve_model_question
         and research.follow_up
+        and not (intent.no_maximum and _BUDGET_QUESTION.search(normalized(research.follow_up)))
         and not research.brief.requirements
         and not research.brief.use_cases
         and research.brief.min_screen_inches is None

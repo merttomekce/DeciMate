@@ -5,10 +5,12 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 
+from .agents.decision_support import describe_saved_options
+from .agents.workflow import build_research_graph
 from .decisions import add_candidate, apply_choice, complete_research, confirm_brief, select_candidate
 from .local_accounts import LocalAccounts
 from .passage_search import search_passages
-from .needs_analysis import initialize_needs, pending_field, record_reply
+from .needs_analysis import asks_for_advice, initialize_needs, pending_field, record_advice, record_reply
 from .research_adapters import BriefInterpreter, DocumentCatalog, ResearchCatalog, extract_demo_brief
 from .research_models import (
     AttributeEvidence, Brief, Candidate, DecisionRequest, Evidence, ManualCandidateRequest, NeedsAnswer, Research, ResearchRequest,
@@ -35,6 +37,8 @@ def research_router(
     semantic_search: Callable[[str, str, list[SourcePassage], str, int], list[SourcePassage]] | None = None,
     review_model: Classifier | None = None,
 ) -> APIRouter:
+    graph = build_research_graph()
+
     def no_cache(response: Response) -> None:
         response.headers["Cache-Control"] = "no-store"
 
@@ -133,6 +137,10 @@ def research_router(
             if state.mode != "demo" and payload.answer is not None:
                 raise ValueError("Use the connected model to reply to this draft.")
             field = pending_field(state, payload)
+            if payload.answer and asks_for_advice(payload.answer):
+                report = graph.invoke({"research": state})["report"]
+                record_advice(state, payload.answer, describe_saved_options(report.advice, state.candidates))
+                return
             additions = extract_demo_brief(payload.answer or "", budget_reply=field == "budget", screen_reply=field == "screen")
             record_reply(state, payload, field, additions)
 

@@ -10,22 +10,6 @@ export const cloudProviders = [
 
 export type Provider = (typeof cloudProviders)[number][0];
 
-export const providerModelSuggestions: Record<Provider, readonly string[]> = {
-  openai: ["gpt-4o-mini", "gpt-4o", "o3-mini"],
-  anthropic: ["claude-sonnet-4-20250514", "claude-3-5-haiku-latest"],
-  gemini: ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash", "gemini-2.5-pro"],
-  mistral: ["mistral-small-latest", "mistral-medium-latest", "mistral-large-latest", "codestral-latest", "ministral-8b-latest"],
-  openrouter: ["openrouter/auto", "mistralai/mistral-small-3.1-24b-instruct", "openai/gpt-4o-mini"],
-};
-
-export const defaultCloudModels: Record<Provider, string> = {
-  openai: "gpt-4o-mini",
-  anthropic: "claude-sonnet-4-20250514",
-  gemini: "gemini-3.5-flash-lite",
-  mistral: "mistral-small-latest",
-  openrouter: "openrouter/auto",
-};
-
 export function providerLabel(provider?: string | null): string {
   return cloudProviders.find(([key]) => key === provider)?.[1] ?? provider ?? "Cloud provider";
 }
@@ -40,7 +24,7 @@ export type ModelStatus = {
 };
 
 export type ModelInput =
-  | { mode: "cloud"; provider: Provider; model?: string | null; api_key: string }
+  | { mode: "cloud"; provider: Provider; model?: string | null; api_key: string | null }
   | { mode: "local"; base_url: string; model?: string | null; api_key: string | null };
 
 export type ModelProfile =
@@ -108,11 +92,24 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 }
 
 export const getModelStatus = (signal?: AbortSignal) => request<ModelStatus>("/session", { signal });
-export const connectModel = (payload: ModelInput) => request<ModelStatus>("/session", {
+export const connectModel = (payload: ModelInput, saveSettings = false) => request<ModelStatus>(
+  saveSettings ? "/session?save_settings=true" : "/session", {
   method: "POST",
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify(payload),
 });
+export type ModelCatalog = {
+  provider: Provider | null;
+  needs_provider: boolean;
+  models: { id: string; label: string }[];
+};
+
+export const discoverModels = (
+  payload: { mode: "cloud"; api_key: string | null; provider?: Provider } |
+    { mode: "local"; base_url: string; api_key: string | null },
+  signal: AbortSignal,
+) => request<ModelCatalog>("/models", { ...post(payload), signal });
+
 export const testModelSession = () => request<ModelStatus>("/session/test", { method: "POST" });
 export const disconnectModel = () => request<ModelStatus>("/session", { method: "DELETE" });
 export const listModelProfiles = (signal?: AbortSignal) => request<ModelProfile[]>("/profiles", { signal });

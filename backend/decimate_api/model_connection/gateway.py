@@ -3,6 +3,7 @@ from typing import Any, Protocol
 
 import httpx
 
+from .catalog import CatalogRequest, ModelCatalog, list_catalog, recognizable_provider
 from .config import DEFAULT_CLOUD_MODELS, MODEL_ID_PATTERN, CloudConnection, LocalConnection, ModelConnection
 
 CLOUD_ENDPOINTS = {
@@ -162,6 +163,32 @@ class ModelGateway:
             **{"no-log": True},
         )
         return result.choices[0].message.content
+
+    async def catalog(self, request: CatalogRequest) -> ModelCatalog:
+        key = request.api_key.get_secret_value() if request.api_key else ""
+        local = isinstance(request, LocalConnection)
+        detected = None if local else recognizable_provider(key)
+        if not local and request.provider and detected and request.provider != detected:
+            raise ModelKeyRejected
+        provider = None if local else request.provider or detected
+        if not local and provider is None:
+            return ModelCatalog(needs_provider=True)
+        endpoint = request.base_url if local else CLOUD_ENDPOINTS[provider]
+        try:
+            async with httpx.AsyncClient(
+                transport=self._local_transport if local else None,
+                timeout=httpx.Timeout(8, connect=4), follow_redirects=False, trust_env=False,
+            ) as client:
+                models = await list_catalog(client, endpoint, provider, key)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in (401, 403):
+                raise ModelKeyRejected from None
+            if exc.response.status_code == 429:
+                raise ModelRateLimited from None
+            raise ModelUnavailable from None
+        except (httpx.HTTPError, ValueError):
+            raise ModelUnavailable from None
+        return ModelCatalog(provider=provider, models=models)
 
     async def resolve_local_model(self, connection: LocalConnection) -> str:
         if connection.model:

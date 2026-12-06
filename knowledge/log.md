@@ -2,6 +2,8 @@
 
 ## 2026-12-06
 
+- **Update**. Reworked Model Settings with Local and Cloud choices, live model discovery, and reusable account preset cards.
+
 - **Update**. Shopping chat shows sent messages immediately, displays a typing indicator during model replies, and restores the draft if the send fails.
 
 - **Update**. Connected shopping chat can delegate evidence checks to LangGraph and save shortlist or final selection actions.

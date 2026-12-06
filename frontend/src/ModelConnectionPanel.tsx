@@ -1,36 +1,53 @@
 import { useEffect, useId, useRef, useState } from "react";
 
 import {
-  cloudProviders, connectModel, defaultCloudModels, disconnectModel, listModelProfiles,
-  providerLabel, providerModelSuggestions, removeModelProfile, saveModelProfile, testModelSession,
-  type ModelProfile, type ModelStatus,
+  cloudProviders, connectModel, disconnectModel, discoverModels, listModelProfiles,
+  providerLabel, removeModelProfile, saveModelProfile, testModelSession,
+  type ModelCatalog, type ModelInput, type ModelProfile, type ModelStatus, type Provider,
 } from "./agentModel";
 import type { useModelConnection } from "./useModelConnection";
+
+function presetId(preset: ModelProfile) {
+  return JSON.stringify([preset.mode, preset.mode === "local" ? preset.base_url : preset.provider, preset.model]);
+}
 
 export function ModelConnectionPanel({ canSaveProfiles, connection }: {
   canSaveProfiles: boolean;
   connection: ReturnType<typeof useModelConnection>;
 }) {
   const { model: status, modelError, retryModelStatus, updateModelStatus } = connection;
+  const id = useId();
+  const setup = useRef<HTMLFormElement>(null);
   const [mode, setMode] = useState<"cloud" | "local">("local");
-  const [provider, setProvider] = useState<(typeof cloudProviders)[number][0]>("openai");
+  const [providerHint, setProviderHint] = useState<Provider>();
   const [baseUrl, setBaseUrl] = useState("");
+  const [apiKey, setApiKey] = useState("");
   const [modelId, setModelId] = useState("");
-  const [profiles, setProfiles] = useState<ModelProfile[] | null>(null);
-  const [profileIndex, setProfileIndex] = useState("");
-  const [profileMessage, setProfileMessage] = useState("");
+  const [modelQuery, setModelQuery] = useState("");
+  const [selected, setSelected] = useState<ModelProfile | null>(null);
+  const [profiles, setProfiles] = useState<ModelProfile[]>([]);
   const [loadingProfiles, setLoadingProfiles] = useState(canSaveProfiles);
+  const [catalog, setCatalog] = useState<ModelCatalog | null>(null);
+  const [catalogError, setCatalogError] = useState("");
+  const [catalogAttempt, setCatalogAttempt] = useState(0);
+  const [lookingUp, setLookingUp] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
   const [error, setError] = useState("");
-  const keyInput = useRef<HTMLInputElement>(null);
-  const suggestionsId = useId();
 
-  function loadProfile(profile: ModelProfile) {
+  function usePreset(profile: ModelProfile) {
+    setSelected(profile);
     setMode(profile.mode);
-    setModelId(profile.model ?? "");
     if (profile.mode === "local") setBaseUrl(profile.base_url);
-    else setProvider(profile.provider);
-    if (keyInput.current) keyInput.current.value = "";
+    setModelId(profile.model ?? "");
+    setApiKey("");
+    setProviderHint(undefined);
+    setModelQuery("");
+    setCatalog(null);
+    setCatalogError("");
+    setError("");
+    setMessage("");
+    setCatalogAttempt((attempt) => attempt + 1);
   }
 
   useEffect(() => {
@@ -39,28 +56,83 @@ export function ModelConnectionPanel({ canSaveProfiles, connection }: {
     void listModelProfiles(controller.signal).then((saved) => {
       if (controller.signal.aborted) return;
       setProfiles(saved);
-      if (saved[0]) {
-        loadProfile(saved[0]);
-        setProfileIndex("0");
-      }
+      if (saved[0]) usePreset(saved[0]);
     }).catch((problem: unknown) => {
-      if (!controller.signal.aborted) {
-        setError(problem instanceof Error ? problem.message : "Could not load saved model settings.");
-      }
+      if (!controller.signal.aborted) setError(problem instanceof Error ? problem.message : "Could not load saved presets.");
     }).finally(() => {
       if (!controller.signal.aborted) setLoadingProfiles(false);
     });
     return () => controller.abort();
   }, [canSaveProfiles]);
 
-  async function apply(action: () => Promise<ModelStatus>, successNotice?: string | ((next: ModelStatus) => string)) {
+  const targetUrl = baseUrl.trim();
+  const key = apiKey.trim();
+  const sessionProvider = selected?.mode === "cloud" && status?.connected && status.has_api_key
+    && selected.provider === status.provider ? selected.provider : undefined;
+  const readyToDiscover = mode === "local" ? /^https?:\/\/[^/\s]+/i.test(targetUrl) : !!(key || sessionProvider);
+
+  useEffect(() => {
+    setCatalog(null);
+    setCatalogError("");
+    setLookingUp(readyToDiscover);
+    if (!readyToDiscover) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      const request = mode === "local"
+        ? discoverModels({ mode, base_url: targetUrl, api_key: key || null }, controller.signal)
+        : discoverModels({ mode, api_key: key || null, provider: key ? providerHint : sessionProvider }, controller.signal);
+      void request.then((result) => {
+        if (controller.signal.aborted) return;
+        setCatalog(result);
+        setModelId((previous) => result.models.some((model) => model.id === previous) ||
+          (result.needs_provider || !result.models.length) ? previous : result.models.length === 1 ? result.models[0].id : "");
+      }).catch((problem: unknown) => {
+        if (!controller.signal.aborted) setCatalogError(problem instanceof Error ? problem.message : "Could not load models.");
+      }).finally(() => {
+        if (!controller.signal.aborted) setLookingUp(false);
+      });
+    }, 450);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [mode, targetUrl, key, providerHint, readyToDiscover, sessionProvider, catalogAttempt]);
+
+  async function apply(action: () => Promise<ModelStatus>, notice: string) {
     setError("");
-    setProfileMessage("");
+    setMessage("");
     setBusy(true);
     try {
       const next = await action();
       updateModelStatus(next);
-      if (successNotice) setProfileMessage(typeof successNotice === "function" ? successNotice(next) : successNotice);
+      setMessage(notice);
+      return next;
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "Model connection failed.");
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function connect(input: ModelInput) {
+    setError("");
+    setMessage("");
+    setBusy(true);
+    try {
+      const next = await connectModel(input, canSaveProfiles);
+      updateModelStatus(next);
+      setApiKey("");
+      setProviderHint(undefined);
+      setMessage(canSaveProfiles ? "Connected and saved to your account." : "Connected for this session.");
+      if (canSaveProfiles) {
+        const saved = await listModelProfiles();
+        setProfiles(saved);
+        if (saved[0]) {
+          setSelected(saved[0]);
+          if (saved[0].mode === "local") setBaseUrl(saved[0].base_url);
+        }
+      }
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : "Model connection failed.");
     } finally {
@@ -68,197 +140,181 @@ export function ModelConnectionPanel({ canSaveProfiles, connection }: {
     }
   }
 
-  function settings(): ModelProfile {
-    const trimmed = modelId.trim();
-    return mode === "local"
-      ? { mode, model: trimmed || null, base_url: baseUrl.trim() }
-      : { mode, model: trimmed || null, provider };
-  }
-
-  async function saveSettings() {
+  async function savePreset(profile: ModelProfile) {
     setError("");
-    setProfileMessage("");
+    setMessage("");
     setBusy(true);
     try {
-      const saved = await saveModelProfile(settings());
+      const saved = await saveModelProfile(profile);
       setProfiles(saved);
-      setProfileIndex("0");
-      setProfileMessage("Connection settings saved to your account (API keys remain session-only).");
+      setSelected(saved[0] ?? null);
+      setMessage("Preset saved to your account.");
     } catch (problem) {
-      setError(problem instanceof Error ? problem.message : "Could not save connection settings.");
+      setError(problem instanceof Error ? problem.message : "Could not save preset.");
     } finally {
       setBusy(false);
     }
   }
 
-  async function removeSelectedPreset() {
-    const selected = profileIndex !== "" ? profiles?.[Number(profileIndex)] : undefined;
-    if (!selected) return;
+  async function remove(profile: ModelProfile) {
     setError("");
-    setProfileMessage("");
+    setMessage("");
     setBusy(true);
     try {
-      const saved = await removeModelProfile(selected);
-      setProfiles(saved);
-      setProfileIndex("");
-      setProfileMessage("Removed saved model preset.");
+      setProfiles(await removeModelProfile(profile));
+      if (selected && presetId(profile) === presetId(selected)) setSelected(null);
+      setMessage("Preset removed.");
     } catch (problem) {
-      setError(problem instanceof Error ? problem.message : "Could not remove saved preset.");
+      setError(problem instanceof Error ? problem.message : "Could not remove preset.");
     } finally {
       setBusy(false);
     }
   }
 
-  const suggestions = mode === "cloud" ? providerModelSuggestions[provider] : [];
-  const connectedProviderText = status?.mode === "cloud" ? providerLabel(status.provider) : "Local endpoint";
+  function chooseMode(next: "local" | "cloud") {
+    if (next === mode) return;
+    setMode(next);
+    setSelected(null);
+    setApiKey("");
+    setProviderHint(undefined);
+    setModelId("");
+    setModelQuery("");
+    setCatalog(null);
+  }
+
+  const provider = catalog?.provider;
+  const models = catalog?.models ?? [];
+  const query = modelQuery.trim().toLowerCase();
+  const visibleModels = models.filter((model) => `${model.label} ${model.id}`.toLowerCase().includes(query));
+  const listed = !lookingUp && models.some((model) => model.id === modelId);
+  const draftProfile: ModelProfile | null = !listed ? null
+    : mode === "local" ? { mode, base_url: targetUrl, model: modelId }
+    : provider ? { mode, provider, model: modelId } : null;
+  const canConnect = !!draftProfile && (draftProfile.mode === "local" || !!(key || sessionProvider));
+  const connectedTarget = status?.mode === "cloud" ? providerLabel(status.provider) : "Local endpoint";
 
   return (
-    <section className="panel model-connection" aria-labelledby="model-connection-title">
+    <section className="panel model-connection" aria-labelledby={id + "-title"}>
       <div className="section-head">
-        <h2 id="model-connection-title">Model connection</h2>
-        <span className="workspace-label">
-          {status ? (status.connected ? "Connected" : "Disconnected") : (modelError ? "Status unavailable" : "Checking connection…")}
-        </span>
+        <h2 id={id + "-title"}>Model connection</h2>
+        <span className="workspace-label">{status?.connected ? "Connected" : status ? "Disconnected" : modelError ? "Status unavailable" : "Checking status…"}</span>
       </div>
-      <p className="muted">
-        Connect a model for shopping advice, brief drafting, and decision explanations. API keys stay in session memory.
-      </p>
       {modelError && <div className="error model-status-error">
         <p role="alert">{modelError}</p>
         <button type="button" onClick={retryModelStatus}>Check again</button>
       </div>}
-      {status?.connected && (
-        <div className="section-head model-session-active">
-          <div>
-            <p>
-              <strong>{status.model}</strong> · {connectedProviderText}
-              {status.has_api_key && <> · <span className="state active" aria-label="API key stored in session">Key: ••••••••</span></>}
-              {status.expires_at && <small> · Expires {new Date(status.expires_at).toLocaleTimeString()}</small>}
-            </p>
-          </div>
-          <div className="actions">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void apply(testModelSession, `Connection verified for ${connectedProviderText} (${status.model}).`)}
-            >
-              Test connection
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void apply(disconnectModel, "Disconnected and cleared session API key.")}
-            >
-              Disconnect
-            </button>
-          </div>
+      {status?.connected && <div className="model-active-row">
+        <p><strong>{status.model}</strong><span>{connectedTarget}{status.has_api_key ? " · Session key active" : ""}</span></p>
+        <div className="actions">
+          <button type="button" disabled={busy} onClick={() => void apply(testModelSession, "Connection verified.")}>Test</button>
+          <button type="button" disabled={busy} onClick={() => void apply(disconnectModel, "Disconnected.").then((next) => {
+            if (next) setCatalogAttempt((attempt) => attempt + 1);
+          })}>Disconnect</button>
         </div>
-      )}
-      <form onSubmit={(event) => {
+      </div>}
+      <form ref={setup} className="model-setup" onSubmit={(event) => {
         event.preventDefault();
-        const profile = settings();
-        const key = keyInput.current?.value.trim() ?? "";
-        if (keyInput.current) keyInput.current.value = "";
-        void apply(
-          () => connectModel(profile.mode === "local"
-            ? { ...profile, api_key: key || null }
-            : { ...profile, api_key: key }),
-          (next) => {
-            const label = next.mode === "cloud" ? `${providerLabel(next.provider)} (${next.model})` : `Local endpoint (${next.model})`;
-            return `${status?.connected ? "Updated" : "Connected"} and verified ${label}.`;
-          },
-        );
+        if (!draftProfile || !canConnect || busy) return;
+        void connect({ ...draftProfile, api_key: key || null });
       }}>
-        <fieldset disabled={busy || loadingProfiles}>
-          {!!profiles?.length && (
-            <div className="model-preset-row">
-              <label>Saved settings
-                <select value={profileIndex} onChange={(event) => {
-                  const index = event.target.value;
-                  setProfileIndex(index);
-                  setProfileMessage("");
-                  setError("");
-                  if (index) loadProfile(profiles[Number(index)]);
-                }}>
-                  <option value="">Choose saved settings</option>
-                  {profiles.map((profile, index) => <option value={index} key={index}>
-                    {profile.model ?? "Auto"} · {profile.mode === "local" ? profile.base_url : providerLabel(profile.provider)}
-                  </option>)}
-                </select>
-              </label>
-              {canSaveProfiles && profileIndex !== "" && (
-                <button type="button" onClick={() => void removeSelectedPreset()}>Remove preset</button>
-              )}
-            </div>
-          )}
-          <div className="fields">
-            <label>Connection type
-              <select value={mode} onChange={(event) => setMode(event.target.value === "cloud" ? "cloud" : "local")}>
-                <option value="local">Local endpoint</option><option value="cloud">Cloud · Bring your own key</option>
-              </select>
+        <fieldset className="model-mode-field" disabled={busy || loadingProfiles}>
+          <legend>Where does your model run?</legend>
+          <div className="model-mode-grid">
+            <label className="model-radio-card">
+              <input type="radio" name={id + "-mode"} checked={mode === "local"} onChange={() => chooseMode("local")} />
+              <span><strong>Local</strong><small>Connect to an OpenAI-compatible endpoint.</small></span>
             </label>
-            {mode === "cloud" ? (
-              <label>Provider<select value={provider} onChange={(event) => {
-                const selected = cloudProviders.find(([name]) => name === event.target.value);
-                if (selected) setProvider(selected[0]);
-              }}>{cloudProviders.map(([name, label]) =>
-                <option value={name} key={name}>{label}</option>,
-              )}</select></label>
-            ) : <label>OpenAI-compatible base URL
-              <input type="url" value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)}
-                placeholder="http://127.0.0.1:11434/v1" required />
-            </label>}
-            <label>Model ID (optional)
-              <input
-                value={modelId}
-                onChange={(event) => setModelId(event.target.value)}
-                list={suggestions.length ? suggestionsId : undefined}
-                placeholder={mode === "cloud" ? `Auto (${defaultCloudModels[provider]})` : "Auto-detect from endpoint"}
-                maxLength={180}
-                autoComplete="off"
-              />
-              {suggestions.length > 0 && (
-                <>
-                  <datalist id={suggestionsId}>
-                    {suggestions.map((item) => <option key={item} value={item} />)}
-                  </datalist>
-                  <div className="model-suggestions" role="group" aria-label="Suggested model IDs">
-                    {suggestions.map((item) => (
-                      <button
-                        key={item}
-                        type="button"
-                        className="model-chip"
-                        aria-pressed={modelId.trim() === item}
-                        onClick={() => setModelId(modelId.trim() === item ? "" : item)}
-                      >
-                        {item}
-                      </button>
-                    ))}
-                  </div>
-                </>
-              )}
-            </label>
-            <label>{mode === "cloud" ? (status?.connected && status.has_api_key ? "API key (enter new key to update)" : "API key") : "API key (optional)"}
-              <input
-                key={mode}
-                ref={keyInput}
-                type="password"
-                autoComplete="off"
-                placeholder={status?.connected && status.has_api_key ? "•••••••• (session key active)" : undefined}
-                maxLength={4096}
-                required={mode === "cloud"}
-              />
+            <label className="model-radio-card">
+              <input type="radio" name={id + "-mode"} checked={mode === "cloud"} onChange={() => chooseMode("cloud")} />
+              <span><strong>Cloud</strong><small>Bring your own provider API key.</small></span>
             </label>
           </div>
+        </fieldset>
+        <fieldset className="model-fields" disabled={busy || loadingProfiles}>
+          {mode === "local" && <label>Endpoint URL
+            <input type="url" value={baseUrl} placeholder="http://127.0.0.1:11434"
+              maxLength={512} onChange={(event) => {
+                setBaseUrl(event.target.value);
+                setSelected(null);
+                setModelId("");
+                setCatalog(null);
+              }} />
+          </label>}
+          <label>{mode === "local" ? "API key (if required by endpoint)" : "Provider API key"}
+            <input type="password" value={apiKey} autoComplete="off" maxLength={4096}
+              placeholder={mode === "cloud" && sessionProvider ? "Using active session key" : undefined}
+              onChange={(event) => {
+                setApiKey(event.target.value);
+                setProviderHint(undefined);
+                setCatalog(null);
+                setCatalogError("");
+              }} />
+          </label>
+          <p className="muted model-key-note">API keys are kept for the active session. Presets save the connection details and model.</p>
+          {mode === "cloud" && catalog?.needs_provider && <fieldset className="model-provider-field">
+            <legend>Which provider issued this key?</legend>
+            <div className="model-provider-options">
+              {cloudProviders.map(([value, label]) => <label className="model-radio-card" key={value}>
+                <input type="radio" name={id + "-provider"} onChange={() => setProviderHint(value)} checked={providerHint === value} />
+                <span>{label}</span>
+              </label>)}
+            </div>
+          </fieldset>}
+          {lookingUp && <p className="muted" role="status">Looking for available models…</p>}
+          {catalogError && <div className="model-catalog-feedback">
+            <p role="alert" className="error">{catalogError}</p>
+            <button type="button" onClick={() => setCatalogAttempt((attempt) => attempt + 1)}>Retry discovery</button>
+          </div>}
+          {catalog && !catalog.needs_provider && models.length === 0 && <p role="status">This endpoint returned no supported models.</p>}
+          {models.length > 0 && <fieldset className="model-picker">
+            <legend>{provider ? `${providerLabel(provider)} models` : "Models on this endpoint"} <span className="muted">({models.length})</span></legend>
+            {models.length > 5 && <label>Filter models
+              <input type="search" value={modelQuery} onChange={(event) => setModelQuery(event.target.value)} placeholder="Search by name" />
+            </label>}
+            <div className="model-options">
+              {visibleModels.map((model) => <label className="model-radio-card" key={model.id}>
+                <input type="radio" name={id + "-model"} checked={model.id === modelId} onChange={() => setModelId(model.id)} />
+                <span>{model.label}{model.label !== model.id && <small>{model.id}</small>}</span>
+              </label>)}
+              {!visibleModels.length && <p className="muted">No matching models.</p>}
+            </div>
+            {modelId && <p className="muted model-selection">Selected <strong>{modelId}</strong></p>}
+          </fieldset>}
+          {!catalog && !lookingUp && modelId && <p className="muted model-selection">Preset model <strong>{modelId}</strong></p>}
           <div className="actions">
-            <button className="primary">{status?.connected ? "Update and test" : "Connect and test"}</button>
-            {canSaveProfiles && <button type="button" disabled={mode === "local" && !baseUrl.trim()}
-              onClick={() => void saveSettings()}>Save settings</button>}
+            <button className="primary" disabled={!canConnect || busy}>
+              {busy ? "Working…" : canSaveProfiles ? "Connect and save" : "Connect"}
+            </button>
+            {canSaveProfiles && <button type="button" disabled={!draftProfile || busy}
+              onClick={() => { if (draftProfile) void savePreset(draftProfile); }}>Save preset</button>}
           </div>
         </fieldset>
       </form>
-      {profileMessage && <p role="status" className="notice">{profileMessage}</p>}
+      {message && <p role="status" className="notice">{message}</p>}
       {error && <p role="alert" className="error">{error}</p>}
+      {canSaveProfiles && <section className="model-presets" aria-labelledby={id + "-presets"}>
+        <h3 id={id + "-presets"}>Saved connections</h3>
+        {loadingProfiles ? <p role="status" className="muted">Loading your presets…</p>
+          : profiles.length === 0 ? <p className="muted">Connected models will appear here.</p>
+          : <ul>
+            {profiles.map((profile) => {
+              const active = !!selected && presetId(profile) === presetId(selected);
+              return <li key={presetId(profile)} className={active ? "model-preset selected" : "model-preset"}>
+                <button type="button" className="model-preset-open" disabled={busy} aria-pressed={active}
+                  onClick={() => {
+                    usePreset(profile);
+                    setup.current?.scrollIntoView({ block: "start" });
+                  }}>
+                  <small>{profile.mode === "local" ? "Local" : "Cloud"}</small>
+                  <strong>{profile.model ?? "Choose a model"}</strong>
+                  <span>{profile.mode === "local" ? profile.base_url : providerLabel(profile.provider)}</span>
+                </button>
+                <button type="button" className="model-preset-remove" disabled={busy}
+                  aria-label={`Remove ${profile.model ?? "model"} preset`} onClick={() => void remove(profile)}>Remove</button>
+              </li>;
+            })}
+          </ul>}
+      </section>}
     </section>
   );
 }

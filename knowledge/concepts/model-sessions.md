@@ -37,3 +37,5 @@ During implementation, agree on session lifetime, cookie settings for the deploy
 
 [^proposal]: DeciMate Project Proposal, slides 8–9.
 [^owasp]: OWASP Session Management Cheat Sheet.
+
+The shopping composer checks the active session before sending each message. With an active connection, the model handles the conversation even in a saved automated research session or an unconfirmed brief.

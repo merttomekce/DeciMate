@@ -2,6 +2,8 @@
 
 ## 2026-12-06
 
+- **Fix**. Recognized explicit unlimited budgets and OLED requirements. Used saved Decision Support results to answer recommendation questions in automated research.
+
 - **Fix**. Aligned compact sidebar controls and placed Model settings in the shared workspace shell.
 
 - **Update**. Moved model connection controls to **Model settings** in the sidebar. Guests can manage a session and signed-in users can save private presets.

@@ -20,8 +20,9 @@ _INTENT = re.compile(
     r"(?P<target>\b(?:around|about|approximately|civarı|civari|yaklaşık|yaklasik|tercihen|preferably)\b)"
 )
 _NO_MAXIMUM = re.compile(
-    r"\b(?:no (?:budget |upper )?limit|no maximum|any budget|budget doesn.t matter|"
-    r"üst sınır yok|bütçe sınır(?:ım)? yok|bütçe önemli değil|sınır yok|henüz karar vermedim)\b"
+    r"\b(?:no (?:(?:budget|price|upper) )?limit|no (?:price|budget) cap|no maximum|any budget|"
+    r"unlimited budget|budget (?:doesn.t|does not) matter|üst sınır yok|"
+    r"(?:bütçe|fiyat) sınır(?:ı|ım)? yok|bütçem? sınırsız|bütçe önemli değil|sınır yok|henüz karar vermedim)\b"
 )
 _SUFFIXES = re.compile(
     r"^\s*(?:(?P<floor>['’]?(?:den|dan)\s+(?:(?:az|aşağı)\s+olmasın|başlayan)|"

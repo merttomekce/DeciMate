@@ -327,3 +327,238 @@ class ModelConnectionTest(TestCase):
             self.assertIn("Secure", response.headers["set-cookie"])
             self.assertIn("HttpOnly", response.headers["set-cookie"])
             self.assertTrue(client.get(f"{BASE}/session").json()["connected"])
+
+    def test_mistral_provider_lifecycle_key_update_and_rate_limit(self) -> None:
+        fake = AsyncMock(return_value=SimpleNamespace(choices=[
+            SimpleNamespace(message=SimpleNamespace(content=f"OK {TEST_KEY}")),
+        ]))
+        with patch.dict("os.environ", {"LITELLM_LOCAL_MODEL_COST_MAP": "True"}), patch("litellm.acompletion", fake):
+            connect_resp = self.client.post(f"{BASE}/session", json={
+                "mode": "cloud", "provider": "mistral", "model": "mistral-small-latest", "api_key": TEST_KEY,
+            })
+            self.assertEqual(connect_resp.status_code, 200, connect_resp.text)
+            status = connect_resp.json()
+            self.assertTrue(status["connected"])
+            self.assertEqual(status["provider"], "mistral")
+            self.assertEqual(status["model"], "mistral-small-latest")
+            self.assertTrue(status["has_api_key"])
+            self.assertNotIn(TEST_KEY, connect_resp.text)
+            self.assertEqual(fake.await_args.kwargs["model"], "mistral/mistral-small-latest")
+            self.assertEqual(fake.await_args.kwargs["api_base"], "https://api.mistral.ai/v1")
+            self.assertEqual(fake.await_args.kwargs["api_key"], TEST_KEY)
+            self.assertTrue(fake.await_args.kwargs["no-log"])
+
+            # Re-verify active session key without re-typing key
+            retest = self.client.post(f"{BASE}/session/test")
+            self.assertEqual(retest.status_code, 200, retest.text)
+            self.assertTrue(retest.json()["has_api_key"])
+            self.assertNotIn(TEST_KEY, retest.text)
+
+            # Update provider key and model ID cleanly
+            new_key = "updated-mistral-secret-key"
+            updated = self.client.post(f"{BASE}/session", json={
+                "mode": "cloud", "provider": "mistral", "model": "mistral/mistral-large-latest", "api_key": new_key,
+            })
+            self.assertEqual(updated.status_code, 200, updated.text)
+            self.assertEqual(updated.json()["model"], "mistral/mistral-large-latest")
+            self.assertEqual(fake.await_args.kwargs["model"], "mistral/mistral-large-latest")
+            self.assertEqual(fake.await_args.kwargs["api_key"], new_key)
+            self.assertNotIn(new_key, updated.text)
+
+            # Explanation flow works with Mistral session (active key redacted)
+            new_fake = AsyncMock(return_value=SimpleNamespace(choices=[
+                SimpleNamespace(message=SimpleNamespace(content=f"Reasoning with {new_key}")),
+            ]))
+            with patch("litellm.acompletion", new_fake):
+                explained = self.client.post(f"{self.path}/explanation")
+                self.assertEqual(explained.status_code, 200, explained.text)
+                self.assertEqual(explained.json(), {"text": "Reasoning with [redacted]"})
+                self.assertNotIn(new_key, explained.text)
+
+            # Register account and verify Mistral draft + saved profile persistence + removal without storing keys
+            self.assertEqual(
+                self.client.post("/api/account/register", json={"username": "mistral_user", "password": "test-password"}).status_code,
+                201,
+            )
+            draft_gateway = AsyncMock(return_value=SimpleNamespace(choices=[
+                SimpleNamespace(message=SimpleNamespace(content=json.dumps({
+                    "brief": {"category": "laptop", "budget_try": 35_000, "preferences": ["Quiet fan"]},
+                }))),
+            ]))
+            with patch("litellm.acompletion", draft_gateway):
+                # Re-connect on newly registered account session
+                self.assertEqual(
+                    self.client.post(f"{BASE}/session", json={
+                        "mode": "cloud", "provider": "mistral", "model": "mistral-small-latest", "api_key": new_key,
+                    }).status_code,
+                    200,
+                )
+                drafted = self.client.post(f"{BASE}/research", json={"request": "Quiet laptop under 35k TL"})
+                self.assertEqual(drafted.status_code, 201, drafted.text)
+                self.assertEqual(drafted.json()["brief"]["category"], "laptop")
+
+            saved = self.client.post(f"{BASE}/profiles", json={
+                "mode": "cloud", "provider": "mistral", "model": "mistral-small-latest",
+            })
+            self.assertEqual(saved.status_code, 201, saved.text)
+            self.assertEqual(saved.json()[0]["provider"], "mistral")
+            self.assertNotIn(TEST_KEY.encode(), self.accounts.path.read_bytes())
+            self.assertNotIn(new_key.encode(), self.accounts.path.read_bytes())
+            removed = self.client.post(f"{BASE}/profiles/remove", json={
+                "mode": "cloud", "provider": "mistral", "model": "mistral-small-latest",
+            })
+            self.assertEqual(removed.status_code, 200, removed.text)
+            self.assertEqual(removed.json(), [])
+
+        # Graceful 429 rate-limit handling
+        class FakeRateLimitError(Exception):
+            status_code = 429
+
+        with patch.dict("os.environ", {"LITELLM_LOCAL_MODEL_COST_MAP": "True"}), patch(
+            "litellm.acompletion", AsyncMock(side_effect=FakeRateLimitError(f"Rate limit for {TEST_KEY}")),
+        ):
+            limited = self.client.post(f"{BASE}/session/test")
+            self.assertEqual(limited.status_code, 429)
+            self.assertIn("rate limit", limited.json()["detail"].lower())
+            self.assertNotIn(TEST_KEY, limited.text)
+
+        # Graceful 401 invalid-key rejection
+        class FakeAuthError(Exception):
+            status_code = 401
+
+        with patch.dict("os.environ", {"LITELLM_LOCAL_MODEL_COST_MAP": "True"}), patch(
+            "litellm.acompletion", AsyncMock(side_effect=FakeAuthError("bad key")),
+        ):
+            rejected = self.client.post(f"{BASE}/session", json={
+                "mode": "cloud", "provider": "mistral", "model": "mistral-small-latest", "api_key": "bad-key",
+            })
+            self.assertEqual(rejected.status_code, 502)
+            self.assertEqual(rejected.json()["detail"], "The model provider rejected the API key.")
+            self.assertNotIn("bad-key", rejected.text)
+
+        # Disconnect clears session key
+        disconnected = self.client.delete(f"{BASE}/session")
+        self.assertEqual(disconnected.status_code, 200)
+        self.assertFalse(disconnected.json()["connected"])
+        self.assertFalse(disconnected.json()["has_api_key"])
+
+    def test_optional_model_id_defaults_cloud_and_autodetects_local(self) -> None:
+        fake = AsyncMock(return_value=SimpleNamespace(choices=[
+            SimpleNamespace(message=SimpleNamespace(content="OK")),
+        ]))
+        with patch.dict("os.environ", {"LITELLM_LOCAL_MODEL_COST_MAP": "True"}), patch("litellm.acompletion", fake):
+            mistral_auto = self.client.post(f"{BASE}/session", json={
+                "mode": "cloud", "provider": "mistral", "api_key": TEST_KEY,
+            })
+            self.assertEqual(mistral_auto.status_code, 200, mistral_auto.text)
+            self.assertEqual(mistral_auto.json()["model"], "mistral-small-latest")
+            self.assertEqual(fake.await_args.kwargs["model"], "mistral/mistral-small-latest")
+
+            openrouter_auto = self.client.post(f"{BASE}/session", json={
+                "mode": "cloud", "provider": "openrouter", "model": "", "api_key": TEST_KEY,
+            })
+            self.assertEqual(openrouter_auto.status_code, 200, openrouter_auto.text)
+            self.assertEqual(openrouter_auto.json()["model"], "openrouter/auto")
+            self.assertEqual(fake.await_args.kwargs["model"], "openrouter/openrouter/auto")
+
+        # Local auto-detection via GET /v1/models (and fallback to "default" when absent)
+        app = FastAPI()
+        detected_calls: list[str] = []
+
+        def auto_local_handler(request: httpx.Request) -> httpx.Response:
+            detected_calls.append(f"{request.method} {request.url.path}")
+            if request.url.path.endswith("/models"):
+                return httpx.Response(200, json={"data": [{"id": "qwen2.5-14b-instruct"}]})
+            return httpx.Response(200, json={"choices": [{"message": {"content": "OK"}}]})
+
+        app.include_router(agent_model_router(
+            self.store, self.accounts, gateway=ModelGateway(local_transport=httpx.MockTransport(auto_local_handler)),
+        ))
+        with TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000)) as local_client:
+            connected = local_client.post(f"{BASE}/session", json={
+                "mode": "local", "base_url": "http://localhost:11434",
+            })
+            self.assertEqual(connected.status_code, 200, connected.text)
+            self.assertEqual(connected.json()["model"], "qwen2.5-14b-instruct")
+            self.assertEqual(detected_calls, ["GET /v1/models", "POST /v1/chat/completions"])
+
+        # Fallback to "default" when existing local mock returns Check the source for /models
+        local_fallback = self.client.post(f"{BASE}/session", json={
+            "mode": "local", "base_url": "http://localhost:11434", "model": None,
+        })
+        self.assertEqual(local_fallback.status_code, 200, local_fallback.text)
+        self.assertEqual(local_fallback.json()["model"], "default")
+
+        # Invalid explicit model ID is still rejected with 422
+        invalid = self.client.post(f"{BASE}/session", json={
+            "mode": "cloud", "provider": "mistral", "model": "../bad", "api_key": TEST_KEY,
+        })
+        self.assertEqual(invalid.status_code, 422)
+
+        # Saving presets without specifying Model ID succeeds for both cloud and local
+        self.assertEqual(
+            self.client.post("/api/account/register", json={"username": "nomodel_user", "password": "test-password"}).status_code,
+            201,
+        )
+        saved_cloud = self.client.post(f"{BASE}/profiles", json={"mode": "cloud", "provider": "mistral"})
+        self.assertEqual(saved_cloud.status_code, 201, saved_cloud.text)
+        self.assertEqual(saved_cloud.json()[0]["model"], "mistral-small-latest")
+        saved_local = self.client.post(f"{BASE}/profiles", json={"mode": "local", "base_url": "http://localhost:11434"})
+        self.assertEqual(saved_local.status_code, 201, saved_local.text)
+        self.assertIsNone(saved_local.json()[0]["model"])
+
+    def test_gemini_3_5_flash_lite_uses_v1beta_endpoint_and_handles_invalid_key(self) -> None:
+        import litellm
+
+        captured: list[tuple[str, str, dict]] = []
+
+        async def gemini_handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content.decode("utf-8"))
+            captured.append((request.method, str(request.url), body))
+            if request.headers.get("x-goog-api-key") == "bad-gemini-key":
+                return httpx.Response(400, json={
+                    "error": {"code": 400, "message": "API key not valid. Please pass a valid API key.", "status": "INVALID_ARGUMENT"},
+                })
+            return httpx.Response(200, json={
+                "candidates": [{"content": {"parts": [{"text": "OK"}], "role": "model"}, "finishReason": "STOP"}],
+                "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 1, "totalTokenCount": 6},
+            })
+
+        async_client = litellm.AsyncHTTPHandler(concurrent_limit=10)
+        async_client.client = httpx.AsyncClient(transport=httpx.MockTransport(gemini_handler))
+        orig_acompletion = litellm.acompletion
+
+        async def patched_acompletion(*args, **kwargs):
+            kwargs["client"] = async_client
+            return await orig_acompletion(*args, **kwargs)
+
+        with patch.dict("os.environ", {"LITELLM_LOCAL_MODEL_COST_MAP": "True"}), patch("litellm.acompletion", side_effect=patched_acompletion):
+            r_explicit = self.client.post(f"{BASE}/session", json={
+                "mode": "cloud", "provider": "gemini", "model": "gemini-3.5-flash-lite", "api_key": TEST_KEY,
+            })
+            self.assertEqual(r_explicit.status_code, 200, r_explicit.text)
+            self.assertEqual(r_explicit.json()["model"], "gemini-3.5-flash-lite")
+
+            r_prefixed = self.client.post(f"{BASE}/session", json={
+                "mode": "cloud", "provider": "gemini", "model": "models/gemini-3.5-flash-lite", "api_key": TEST_KEY,
+            })
+            self.assertEqual(r_prefixed.status_code, 200, r_prefixed.text)
+
+            r_default = self.client.post(f"{BASE}/session", json={
+                "mode": "cloud", "provider": "gemini", "api_key": TEST_KEY,
+            })
+            self.assertEqual(r_default.status_code, 200, r_default.text)
+            self.assertEqual(r_default.json()["model"], "gemini-3.5-flash-lite")
+
+            r_bad = self.client.post(f"{BASE}/session", json={
+                "mode": "cloud", "provider": "gemini", "model": "gemini-3.5-flash-lite", "api_key": "bad-gemini-key",
+            })
+            self.assertEqual(r_bad.status_code, 502)
+            self.assertEqual(r_bad.json()["detail"], "The model provider rejected the API key.")
+            self.assertNotIn("bad-gemini-key", r_bad.text)
+
+        self.assertEqual(len(captured), 4)
+        for method, url, body in captured[:3]:
+            self.assertEqual(method, "POST")
+            self.assertEqual(url, "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent")
+            self.assertEqual(body["generationConfig"]["max_output_tokens"], 256)

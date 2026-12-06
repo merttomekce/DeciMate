@@ -4,9 +4,16 @@ import { adminDateFormat, adminError, adminRequest } from "./adminApi";
 
 type Area = "account" | "research" | "model" | "admin";
 type Outcome = "ok" | "rejected" | "error";
+type LoggedHttpRequest = {
+  method: string;
+  url: string;
+  headers: Record<string, string>;
+  body?: unknown;
+};
 type Event = {
   id: number; at: string; area: Area; action: string; outcome: Outcome;
   status: number; duration_ms: number | null; actor_id: string | null; target_id: string | null;
+  http_request?: LoggedHttpRequest | null;
 };
 type Page = { events: Event[]; next_before: number | null };
 export type ActivityScope = { id: string; label: string; filter: "subject" | "target" };
@@ -14,12 +21,24 @@ export type ActivityScope = { id: string; label: string; filter: "subject" | "ta
 const areas = { account: "Accounts", research: "Research", model: "Models", admin: "Administration" };
 const outcomes = { ok: "Succeeded", rejected: "Rejected", error: "Failed" };
 
+function formatHttpRequest(req: LoggedHttpRequest): string {
+  const lines = [`${req.method} ${req.url}`];
+  for (const [k, v] of Object.entries(req.headers ?? {})) {
+    lines.push(`${k}: ${v}`);
+  }
+  if (req.body !== undefined && req.body !== null) {
+    lines.push("", typeof req.body === "string" ? req.body : JSON.stringify(req.body, null, 2));
+  }
+  return lines.join("\n");
+}
+
 function exportEvents(events: Event[]) {
   const rows = [
-    ["ID", "Time (UTC)", "Area", "Action", "Outcome", "HTTP status", "Duration (ms)", "Actor ID", "Target ID"],
+    ["ID", "Time (UTC)", "Area", "Action", "Outcome", "HTTP status", "Duration (ms)", "Actor ID", "Target ID", "HTTP request"],
     ...events.map((event) => [
       event.id, new Date(event.at).toISOString(), event.area, event.action, event.outcome, event.status,
       event.duration_ms ?? "", event.actor_id ?? "", event.target_id ?? "",
+      event.http_request ? `${event.http_request.method} ${event.http_request.url}` : "",
     ]),
   ];
   const csv = rows.map((row) => row.map((field) => '"' + String(field).replaceAll('"', '""') + '"').join(",")).join("\r\n");
@@ -98,6 +117,10 @@ export function AdminActivity({ scope, onClearScope }: { scope: ActivityScope | 
               <summary>Identifiers</summary>
               <dl><div><dt>Actor</dt><dd>{event.actor_id ?? "Unavailable"}</dd></div>
                 <div><dt>Target</dt><dd>{event.target_id ?? "Unavailable"}</dd></div></dl>
+            </details>}
+            {event.http_request && <details className="admin-event-http">
+              <summary>HTTP request · <code>{event.http_request.method} {event.http_request.url}</code></summary>
+              <pre className="admin-json-preview">{formatHttpRequest(event.http_request)}</pre>
             </details>}
           </div>
           <div className="admin-event-result">

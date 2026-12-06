@@ -4,26 +4,48 @@ export const cloudProviders = [
   ["openai", "OpenAI"],
   ["anthropic", "Anthropic"],
   ["gemini", "Gemini"],
+  ["mistral", "Mistral AI"],
   ["openrouter", "OpenRouter"],
 ] as const;
 
-type Provider = (typeof cloudProviders)[number][0];
+export type Provider = (typeof cloudProviders)[number][0];
+
+export const providerModelSuggestions: Record<Provider, readonly string[]> = {
+  openai: ["gpt-4o-mini", "gpt-4o", "o3-mini"],
+  anthropic: ["claude-sonnet-4-20250514", "claude-3-5-haiku-latest"],
+  gemini: ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash", "gemini-2.5-pro"],
+  mistral: ["mistral-small-latest", "mistral-medium-latest", "mistral-large-latest", "codestral-latest", "ministral-8b-latest"],
+  openrouter: ["openrouter/auto", "mistralai/mistral-small-3.1-24b-instruct", "openai/gpt-4o-mini"],
+};
+
+export const defaultCloudModels: Record<Provider, string> = {
+  openai: "gpt-4o-mini",
+  anthropic: "claude-sonnet-4-20250514",
+  gemini: "gemini-3.5-flash-lite",
+  mistral: "mistral-small-latest",
+  openrouter: "openrouter/auto",
+};
+
+export function providerLabel(provider?: string | null): string {
+  return cloudProviders.find(([key]) => key === provider)?.[1] ?? provider ?? "Cloud provider";
+}
 
 export type ModelStatus = {
   connected: boolean;
   mode?: "cloud" | "local" | null;
   provider?: Provider | null;
   model?: string | null;
+  has_api_key?: boolean;
   expires_at?: string | null;
 };
 
 export type ModelInput =
-  | { mode: "cloud"; provider: Provider; model: string; api_key: string }
-  | { mode: "local"; base_url: string; model: string; api_key: string | null };
+  | { mode: "cloud"; provider: Provider; model?: string | null; api_key: string }
+  | { mode: "local"; base_url: string; model?: string | null; api_key: string | null };
 
 export type ModelProfile =
-  | { mode: "cloud"; provider: Provider; model: string; base_url?: null }
-  | { mode: "local"; base_url: string; model: string; provider?: null };
+  | { mode: "cloud"; provider: Provider; model?: string | null; base_url?: null }
+  | { mode: "local"; base_url: string; model?: string | null; provider?: null };
 
 export type ModelSource = { url: string; text: string; checked: boolean };
 
@@ -90,9 +112,11 @@ export const connectModel = (payload: ModelInput) => request<ModelStatus>("/sess
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify(payload),
 });
+export const testModelSession = () => request<ModelStatus>("/session/test", { method: "POST" });
 export const disconnectModel = () => request<ModelStatus>("/session", { method: "DELETE" });
 export const listModelProfiles = (signal?: AbortSignal) => request<ModelProfile[]>("/profiles", { signal });
 export const saveModelProfile = (profile: ModelProfile) => request<ModelProfile[]>("/profiles", post(profile));
+export const removeModelProfile = (profile: ModelProfile) => request<ModelProfile[]>("/profiles/remove", post(profile));
 export const draftWithModel = (message: string, test = false) => request<Research>("/research", post({ request: message, test }));
 export const replyWithModel = (id: string, payload: NeedsReply) =>
   request<Research>("/research/" + encodeURIComponent(id) + "/needs-reply", post(payload));

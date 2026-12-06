@@ -58,7 +58,8 @@ class NetworkFetchError(ScrapingError):
 _CHALLENGE_RE = re.compile(
     r"captcha|g[üu]venlik do[ğg]rulamas|robot check|verify you are (?:a )?human|cf-chl|"
     r"are you a robot|enter the characters you see|unusual traffic|access denied|"
-    r"attention required|px-captcha|datadome",
+    r"attention required|px-captcha|datadome|api-services-support@amazon|"
+    r"automated access to amazon data|validatecaptcha",
     re.I,
 )
 

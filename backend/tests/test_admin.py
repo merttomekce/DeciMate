@@ -165,3 +165,41 @@ class AdminTest(TestCase):
         self.assertIsNone(redacted["test_conversation"])
         self.assertEqual(redacted["candidates"][0]["name"], "Product 1")
         self.assertIsNone(redacted["candidates"][0]["details"])
+
+    def test_activity_log_records_redacted_http_request_for_model_connected(self) -> None:
+        self.register(self.admin, "operator")
+        self.register(self.customer, "shopper")
+        self.assertTrue(self.accounts.set_admin("operator", admin=True))
+
+        secret_key = "super-secret-mistral-key"
+        with patch.object(ModelGateway, "complete", new_callable=AsyncMock, return_value="OK"):
+            local_resp = self.customer.post("/api/agent-model/session", json={
+                "mode": "local", "base_url": "http://127.0.0.1:8001/v1", "model": "qwen2.5",
+            })
+            self.assertEqual(local_resp.status_code, 200, local_resp.text)
+
+            cloud_resp = self.customer.post("/api/agent-model/session", json={
+                "mode": "cloud", "provider": "mistral", "api_key": secret_key,
+            })
+            self.assertEqual(cloud_resp.status_code, 200, cloud_resp.text)
+
+            retest_resp = self.customer.post("/api/agent-model/session/test")
+            self.assertEqual(retest_resp.status_code, 200, retest_resp.text)
+
+        activity = self.admin.get("/api/admin/activity", params={"area": "model"})
+        self.assertEqual(activity.status_code, 200, activity.text)
+        self.assertNotIn(secret_key, activity.text)
+        self.assertNotIn(secret_key.encode(), self.accounts.path.read_bytes())
+
+        events = activity.json()["events"]
+        tested = next(e for e in events if e["action"] == "Model connection tested")
+        self.assertEqual(tested["http_request"]["method"], "POST")
+        self.assertEqual(tested["http_request"]["url"], "https://api.mistral.ai/v1/chat/completions")
+        self.assertEqual(tested["http_request"]["headers"]["Authorization"], "Bearer [REDACTED]")
+        self.assertEqual(tested["http_request"]["body"]["model"], "mistral-small-latest")
+
+        connected_events = [e for e in events if e["action"] == "Model connected"]
+        self.assertEqual(len(connected_events), 2)
+        self.assertEqual(connected_events[0]["http_request"]["url"], "https://api.mistral.ai/v1/chat/completions")
+        self.assertEqual(connected_events[1]["http_request"]["url"], "http://127.0.0.1:8001/v1/chat/completions")
+        self.assertEqual(connected_events[1]["http_request"]["body"]["model"], "qwen2.5")

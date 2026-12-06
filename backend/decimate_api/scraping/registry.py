@@ -368,7 +368,7 @@ class ScrapingStore:
                 row.notes = str(patch["notes"]).strip()
             if patch.get("clear_cooldown"):
                 row.blocked_until = None
-                if row.availability == "restricted":
+                if row.availability in ("restricted", "temporarily_unavailable"):
                     row.availability = "untested"
                     row.availability_detail = "Cooldown cleared by administrator."
             row.updated_at = ts
@@ -446,6 +446,12 @@ class ScrapingStore:
                     src.last_error = error
                     src.consecutive_failures += 1
                     src.blocked_until = t1 + timedelta(minutes=cooldown_minutes)
+                elif status == "temporarily_unavailable":
+                    src.availability = "temporarily_unavailable"
+                    src.availability_detail = error
+                    src.last_error = error
+                    src.consecutive_failures += 1
+                    src.blocked_until = t1 + timedelta(minutes=min(cooldown_minutes, 15))
                 elif status == "robots_blocked":
                     src.availability = "robots_blocked"
                     src.availability_detail = error

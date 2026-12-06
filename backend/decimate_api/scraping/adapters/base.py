@@ -39,7 +39,7 @@ class SourceConfigRecord(BaseModel):
     config: dict[str, Any] = Field(default_factory=dict)
     notes: str = ""
     is_default: bool = False
-    availability: str = "untested"  # untested | operational | restricted | robots_blocked | credentials_required | error
+    availability: str = "untested"  # untested | operational | restricted | temporarily_unavailable | robots_blocked | credentials_required | error
     availability_detail: str | None = None
     blocked_until: datetime | None = None
     last_success_at: datetime | None = None

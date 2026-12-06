@@ -261,6 +261,16 @@ def _mock_transport_handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, text="User-agent: *\nAllow: /\n")
         return httpx.Response(403, text="<html><body>Verify you are human captcha</body></html>")
 
+    if host == "tempbusy.example.test":
+        if request.url.path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nAllow: /\n")
+        return httpx.Response(503, text="Service Temporarily Unavailable")
+
+    if host == "amazoncheck.example.test":
+        if request.url.path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nAllow: /\n")
+        return httpx.Response(200, text="<html><body>To discuss automated access to Amazon data please contact api-services-support@amazon.com</body></html>")
+
     if host in ("api.amazon.com", "api.amazon.co.uk") and request.url.path == "/auth/o2/token":
         return httpx.Response(200, json={"access_token": "test-creators-token", "expires_in": 3600})
 
@@ -646,6 +656,27 @@ class DiscoveryE2EAndAdminTests(unittest.TestCase):
             amz_test = self.admin.post(f"/api/admin/scraping/sources/{sources['amazon_tr']['id']}/test", json={"category": "television"})
         self.assertEqual(amz_test.status_code, 200)
         self.assertEqual(amz_test.json()["source"]["availability"], "credentials_required")
+
+        # Amazon HTML bot check & HTTP 503 temporary unavailability
+        amz_html = self.admin.post(
+            "/api/admin/scraping/sources",
+            json={"name": "AmazonHTMLCheck", "base_url": "https://amazoncheck.example.test", "adapter": "generic", "categories": ["television"]},
+        )
+        amz_html_test = self.admin.post(f"/api/admin/scraping/sources/{amz_html.json()['id']}/test", json={"category": "television"})
+        self.assertEqual(amz_html_test.status_code, 200)
+        self.assertEqual(amz_html_test.json()["source"]["availability"], "restricted")
+        self.assertFalse(amz_html_test.json()["report"]["ok"])
+        self.admin.patch(f"/api/admin/scraping/sources/{amz_html.json()['id']}", json={"enabled": False})
+
+        temp_busy = self.admin.post(
+            "/api/admin/scraping/sources",
+            json={"name": "TempBusyStore", "base_url": "https://tempbusy.example.test", "adapter": "generic", "categories": ["television"]},
+        )
+        temp_test = self.admin.post(f"/api/admin/scraping/sources/{temp_busy.json()['id']}/test", json={"category": "television"})
+        self.assertEqual(temp_test.status_code, 200)
+        self.assertEqual(temp_test.json()["source"]["availability"], "temporarily_unavailable")
+        self.assertFalse(temp_test.json()["report"]["ok"])
+        self.admin.patch(f"/api/admin/scraping/sources/{temp_busy.json()['id']}", json={"enabled": False})
 
         # Restricted 403 source test
         restricted = self.admin.post(

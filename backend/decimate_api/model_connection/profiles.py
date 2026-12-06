@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import ConfigDict, field_validator, model_validator
 
-from .config import Provider, _Connection, normalize_local_endpoint
+from .config import DEFAULT_CLOUD_MODELS, Provider, _Connection, normalize_local_endpoint
 
 
 class ModelProfile(_Connection):
@@ -27,6 +27,8 @@ class ModelProfile(_Connection):
             raise ValueError("Local profiles require an endpoint.")
         if self.mode == "cloud" and (self.provider is None or self.base_url is not None):
             raise ValueError("Cloud profiles require a provider.")
+        if self.mode == "cloud" and self.provider is not None and self.model is None:
+            self.model = DEFAULT_CLOUD_MODELS[self.provider]
         return self
 
 
@@ -54,6 +56,16 @@ class ModelProfiles:
                 "INSERT INTO account_model_profiles (owner, settings, updated_at) VALUES (?, ?, ?) "
                 "ON CONFLICT(owner, settings) DO UPDATE SET updated_at = excluded.updated_at",
                 (owner, profile.model_dump_json(), time_ns()),
+            )
+
+    def remove(self, owner: str, profile: ModelProfile) -> None:
+        if not self._path.exists():
+            return
+        with closing(sqlite3.connect(self._path)) as connection, connection:
+            self._create(connection)
+            connection.execute(
+                "DELETE FROM account_model_profiles WHERE owner = ? AND settings = ?",
+                (owner, profile.model_dump_json()),
             )
 
     @staticmethod

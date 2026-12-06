@@ -95,7 +95,7 @@ export function ComparisonPage({
         <section className="panel">
           <div className="section-head">
             <h2>{categoryLabel(data.category)} Comparison ({data.candidates.length})</h2>
-            <label className="compare-diff-toggle">
+            <label className="check compare-diff-toggle">
               <input type="checkbox" checked={onlyDifferences} onChange={(e) => setOnlyDifferences(e.target.checked)} />
               Highlight differences only
             </label>

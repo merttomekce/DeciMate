@@ -663,9 +663,11 @@ class DiscoveryCoordinator:
         except RobotsDisallowedError as exc:
             report = {"ok": False, "status": "robots_blocked", "robots_allowed": False, "listings_found": 0, "sample_products": [], "error": exc.message}
         except AccessRestrictedError as exc:
-            report = {"ok": False, "status": "restricted", "robots_allowed": True, "http_status": exc.status, "listings_found": 0, "sample_products": [], "error": exc.message}
+            status_val = "temporarily_unavailable" if exc.status in (429, 503) else "restricted"
+            report = {"ok": False, "status": status_val, "robots_allowed": True, "http_status": exc.status, "listings_found": 0, "sample_products": [], "error": exc.message}
         except NetworkFetchError as exc:
-            report = {"ok": False, "status": "error", "robots_allowed": True, "http_status": exc.status, "listings_found": 0, "sample_products": [], "error": exc.message}
+            status_val = "temporarily_unavailable" if exc.status in (502, 503, 504) else "error"
+            report = {"ok": False, "status": status_val, "robots_allowed": True, "http_status": exc.status, "listings_found": 0, "sample_products": [], "error": exc.message}
         except Exception as exc:  # noqa: BLE001
             report = {"ok": False, "status": "error", "listings_found": 0, "sample_products": [], "error": f"{type(exc).__name__}: {exc}"}
 

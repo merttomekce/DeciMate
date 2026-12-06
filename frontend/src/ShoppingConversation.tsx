@@ -12,6 +12,7 @@ export function ShoppingConversation({
   research,
   status,
   error,
+  modelConnected,
   shortlistUrl,
   compareUrl,
   onReply,
@@ -23,6 +24,7 @@ export function ShoppingConversation({
   research: Research;
   status: string | null;
   error: string;
+  modelConnected: boolean;
   shortlistUrl: string;
   compareUrl: string;
   onReply: (message: string | null) => Promise<boolean>;
@@ -91,7 +93,7 @@ export function ShoppingConversation({
             if (canSend && !busy && answer.trim()) void send(answer.trim());
           }}
         >
-          <label htmlFor="needs-reply">{pending ? "Your reply" : "Message DeciMate"}</label>
+          <label htmlFor="needs-reply">{pending && !modelConnected ? "Your reply" : "Message DeciMate"}</label>
           <textarea
             id="needs-reply"
             aria-describedby={pending ? "needs-question" : undefined}
@@ -99,7 +101,8 @@ export function ShoppingConversation({
             rows={2}
             maxLength={2000}
             disabled={!canSend || busy}
-            placeholder={pending ? undefined : "Tell me if your needs have changed…"}
+            placeholder={modelConnected ? "Ask which product fits best or tell me what to change…"
+              : pending ? undefined : "Tell me if your needs have changed…"}
             onChange={(event) => setAnswer(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {

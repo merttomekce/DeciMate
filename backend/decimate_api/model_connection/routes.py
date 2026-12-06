@@ -13,8 +13,8 @@ from ..agents.contracts import SpecialistAdapters, SpecialistUnavailable, Workfl
 from ..agents.workflow import build_research_graph
 from ..decisions import complete_research, enrich_known_products, record_specialist_evidence
 from ..local_accounts import AccountSession, LocalAccounts, require_local_request, workspace_owner
-from ..needs_analysis import initialize_needs, pending_field, record_reply
-from ..research_models import NeedsAnswer, Research, ResearchRequest
+from ..needs_analysis import initialize_needs, pending_field, record_advice, record_reply
+from ..research_models import Brief, NeedsAnswer, Research, ResearchRequest
 from ..preference_reviews import REVIEW_PROMPT, SemanticRetriever, preference_reviews
 from ..research_store import ResearchStore
 from ..scraping.engine import DiscoveryCoordinator
@@ -24,6 +24,7 @@ from .gateway import ModelGateway, ModelGatewayPort, ModelKeyRejected, ModelRate
 from .profiles import ModelProfile, ModelProfiles
 from .research import BRIEF_PROMPT, SOURCE_PROMPT, DraftedBrief, ExtractedResearch, ModelResearchInput, ground_candidates
 from .sessions import COOKIE_NAME, ModelSession, ModelSessions
+from .shopping_chat import REPLY_PROMPT, ShoppingReply, shopping_context
 
 
 class ModelExplanation(BaseModel):
@@ -230,31 +231,30 @@ def agent_model_router(
         session = connected_session(request, account)
         owner = workspace_owner(account)
         research, revision = await run_in_threadpool(load_research, research_id, owner)
-        if research.mode != "model" or payload.answer is None:
-            raise HTTPException(409, "This reply requires a model draft and an answer.")
+        if payload.answer is None:
+            raise HTTPException(409, "Enter a message for the shopping assistant.")
         try:
             field = pending_field(research, payload)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from None
-        context = json.dumps({
-            "original_request": research.request,
-            "current_brief": research.brief.model_dump(mode="json"),
-            "previous_proposal": research.pending_brief.model_dump(mode="json") if research.pending_brief else None,
-            "is_revision": research.confirmed,
-            "question": research.follow_up,
-            "answer": payload.answer,
-        }, ensure_ascii=False)
         text = await call_model(
             session.connection,
-            BRIEF_PROMPT + " Interpret the answer in context. Report only fields added or explicitly changed in this message. "
-            "Omit unchanged fields and do not repeat preferences or treat a price target as a ceiling.",
-            context, tokens=1500,
+            REPLY_PROMPT, shopping_context(research, payload.answer), tokens=1500,
         )
         try:
-            draft = DraftedBrief.model_validate_json(_model_json(text))
+            reply = ShoppingReply.model_validate_json(_model_json(text))
         except ValidationError:
-            raise HTTPException(502, "The model could not interpret that reply. Try again or edit your brief.") from None
-        record_reply(research, payload, field, draft.brief, preserve_model_question=True)
+            raise HTTPException(502, "The model returned an unreadable chat reply. Try sending your message again.") from None
+        if reply.intent == "advice" and reply.response is not None:
+            record_advice(research, payload.answer, reply.response)
+        else:
+            previous_version = research.brief_version
+            record_reply(research, payload, field, reply.brief or Brief())
+            if reply.response and (research.brief_version != previous_version or research.needs_field == "revision"):
+                research.needs_turns[-1].response = reply.response
+                if research.needs_field == "revision":
+                    research.needs_field = None
+                    research.follow_up = None
         if not await run_in_threadpool(store.save, research, revision, owner):
             raise HTTPException(409, "Research changed in another request. Reload and retry.")
         return research

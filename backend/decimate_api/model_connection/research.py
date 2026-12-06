@@ -8,8 +8,7 @@ from pydantic import BaseModel, Field, HttpUrl, StringConstraints, field_validat
 from ..product_needs import attribute_key, quantity
 from ..research_models import AttributeEvidence, AttributeName, Brief, Candidate, Evidence, EvidenceField, ShortText, now
 
-BRIEF_PROMPT = (
-    "Turn the user's buying request into JSON with keys brief and follow_up. "
+BRIEF_FIELDS = (
     "brief keys: category (television, laptop, monitor, headphones, smartphone, or other), "
     "min_budget_try (minimum TRY integer or null), budget_try (maximum TRY integer or null), "
     "min_screen_inches (number or null), and preferences (list of strings). "
@@ -19,6 +18,10 @@ BRIEF_PROMPT = (
     "treat unspecified and optional attributes as nonblocking and omit them if not provided. "
     "A minimum price is a lower bound only. Keep the maximum null unless the user states a maximum or a range. "
     "Respect explicit hard requirements. Leave unspecified or approximate limits null and record soft targets as preferences. "
+)
+BRIEF_PROMPT = (
+    "Turn the user's buying request into JSON with keys brief and follow_up. "
+    f"{BRIEF_FIELDS}"
     "Use follow_up for ONE category-specific missing question or null (never repeat answered facts): "
     "for headphones ask about ANC/comfort/battery/connectivity; for laptops ask about tasks/CPU/GPU/RAM/portability; "
     "for TVs/monitors ask about screen size/panel/resolution/refresh rate/HDMI 2.1/VRR; for smartphones ask about camera/display/battery/storage. "

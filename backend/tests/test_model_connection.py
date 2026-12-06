@@ -130,8 +130,8 @@ class ModelConnectionTest(TestCase):
         draft = self.client.post(f"{BASE}/research", json={"request": "I need a portable laptop."}).json()
         self.assertEqual(draft["needs_field"], "budget")
         path = f"{BASE}/research/{draft['id']}"
-        self.model_responses["Turn the user's buying request"] = json.dumps({
-            "brief": {"budget_try": 35_000},
+        self.model_responses["Act as DeciMate"] = json.dumps({
+            "intent": "update", "brief": {"budget_try": 35_000},
         })
         reply = self.client.post(path + "/needs-reply", json={"turn_count": 0, "answer": "35k"})
         self.assertEqual(reply.status_code, 200, reply.text)
@@ -151,6 +151,55 @@ class ModelConnectionTest(TestCase):
         price = run.json()["candidates"][0]["evidence"][0]
         self.assertEqual(price["verification"], "unverified")
         self.assertEqual(price["source_label"], "Product search excerpt")
+
+    def test_model_gives_advice_in_existing_demo_conversation_without_changing_research(self) -> None:
+        self.research.needs_field = "revision"
+        self.research.follow_up = "What would you like to change?"
+        self.assertTrue(self.store.save(self.research, 1))
+        self.model_responses["Act as DeciMate"] = json.dumps({
+            "intent": "advice", "response": "Compare the eligible TVs. Which matters more, screen size or price?",
+        })
+        connected = self.client.post(f"{BASE}/session", json={
+            "mode": "local", "base_url": "http://localhost:8001/v1", "model": "test-model",
+        })
+        self.assertEqual(connected.status_code, 200)
+        for index, question in enumerate(("im trying to find the best fit for me", "idk any suggestions?")):
+            reply = self.client.post(self.path + "/needs-reply", json={
+                "turn_count": index, "brief_version": self.research.brief_version, "answer": question,
+            })
+            self.assertEqual(reply.status_code, 200, reply.text)
+            saved = reply.json()
+            self.assertIn("Compare the eligible TVs", saved["needs_turns"][-1]["response"])
+            self.assertIsNone(saved["follow_up"])
+            self.assertEqual(saved["mode"], "demo")
+            self.assertEqual(saved["brief"], self.research.brief.model_dump(mode="json"))
+            self.assertEqual(saved["history"], self.research.model_dump(mode="json")["history"])
+            self.assertEqual(saved["candidates"], self.research.model_dump(mode="json")["candidates"])
+        context = json.loads(self.local_calls[-1][2]["messages"][1]["content"])
+        self.assertEqual(context["answer"], "idk any suggestions?")
+        self.assertEqual(context["recent_turns"][-1]["answer"], "im trying to find the best fit for me")
+        self.assertIn("Balanced 50", [product["name"] for product in context["products"]])
+        self.discovery.assert_not_awaited()
+
+    def test_advice_does_not_turn_a_price_question_into_a_budget_change(self) -> None:
+        research = Research(request="Laptop for work.", brief=Brief(category="laptop"), mode="model",
+                            needs_field="budget", follow_up="What is your maximum budget?")
+        self.store.create(research)
+        self.client.post(f"{BASE}/session", json={
+            "mode": "local", "base_url": "http://localhost:8001/v1", "model": "test-model",
+        })
+        self.model_responses["Act as DeciMate"] = json.dumps({
+            "intent": "advice", "response": "It depends on what work you want to do.",
+            "brief": {"budget_try": 35_000},
+        })
+        reply = self.client.post(f"{BASE}/research/{research.id}/needs-reply", json={
+            "turn_count": 0, "answer": "Would 35,000 TL be enough?",
+        })
+        self.assertEqual(reply.status_code, 200, reply.text)
+        saved = reply.json()
+        self.assertIsNone(saved["brief"]["budget_try"])
+        self.assertEqual(saved["follow_up"], research.follow_up)
+        self.assertIn("what work", saved["needs_turns"][-1]["response"])
 
     def test_explicit_minimum_overrides_model_guess_of_a_maximum(self) -> None:
         self.model_responses["Turn the user's buying request"] = json.dumps({
@@ -201,7 +250,7 @@ class ModelConnectionTest(TestCase):
         self.assertEqual(self.client.get(f"{path}/evidence/{product['attributes'][0]['id']}").json()["value"], "118 cm")
         self.assertEqual(self.client.post(path + f"/candidates/{product['id']}/decision", json={"action": "shortlist"}).status_code, 200)
 
-        self.model_responses["Turn the user's buying request"] = json.dumps({"brief": {"budget_try": 35_000}})
+        self.model_responses["Act as DeciMate"] = json.dumps({"intent": "update", "brief": {"budget_try": 35_000}})
         edited = self.client.post(model_path + "/needs-reply", json={"turn_count": 0, "answer": "Raise the budget to 35,000 TL."})
         self.assertEqual(edited.status_code, 200, edited.text)
         self.assertTrue(edited.json()["refresh_pending"])

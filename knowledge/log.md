@@ -2,6 +2,8 @@
 
 ## 2026-12-06
 
+- **Fix**. Route shopping questions in saved demo conversations to the connected model. Use recent messages and product evidence for advice while preserving research and requirements.
+
 - Feature Comparison now loads preference analysis automatically when compared products have review records.
 
 - Added Şikayetvar model-page complaint retrieval to the source registry and discovery handoff. A live check on Onvo 55VQ90F3UA retrieved three matching complaint pages in four requests. The provider describes brand-scoped access in its [API Plus documentation](https://doc.sikayetplus.com/).

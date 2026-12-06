@@ -181,6 +181,13 @@ def record_reply(
     _record_reading(research, extracted)
 
 
+def record_advice(research: Research, answer: str, response: str) -> None:
+    research.needs_turns.append(NeedsTurn(field="model", question=None, answer=answer, response=response))
+    if research.needs_field == "revision":
+        research.needs_field = None
+        research.follow_up = None
+
+
 def _apply_revision(research: Research, updated: Brief, conflict: bool, turn: NeedsTurn) -> None:
     if updated.category != research.brief.category and (research.researched or research.candidates):
         research.follow_up = None

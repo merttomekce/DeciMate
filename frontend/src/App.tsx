@@ -334,7 +334,7 @@ function Workspace({ account, onAccountChange }: {
         <header className="page-heading workspace-heading">
           {research && <h1>{categoryLabel(research.brief.category)} research</h1>}
           <span className="workspace-label">
-            {(research?.mode ?? (connected ? "model" : "demo")) === "demo" ? "Automated research" : "Model research"}
+            {connected || research?.mode === "model" ? "Model research" : "Automated research"}
           </span>
         </header>
         {!research && <><p className={busy === loadingSaved ? "visually-hidden" : "live-status"} role="status">{busy}</p>
@@ -342,13 +342,15 @@ function Workspace({ account, onAccountChange }: {
         {!research && <NewResearchForm busy={!!busy || model === null} modelConnected={connected} onDraft={(message) =>
           void perform("Reading your request…", () => connected ? draftWithModel(message) : draftResearch(message), true).then(advance)} />}
 
-        {research && <ShoppingConversation key={research.id} research={research} {...productActions}
+        {research && <ShoppingConversation key={research.id} research={research} modelConnected={connected} {...productActions}
           status={progress ?? (busy === savingProduct ? null : busy)} error={error} shortlistUrl={shortlistUrl} compareUrl={compareUrl}
           onReply={async (answer) => {
             const payload = { answer, turn_count: research.needs_turns.length, brief_version: research.brief_version };
-            const send = research.mode === "model" && answer !== null ? replyWithModel : replyToNeeds;
-            const next = await perform("I’m updating your search…", () => send(research.id, payload));
-            await advance(next);
+            const useModel = answer !== null && (connected || research.mode === "model");
+            const send = useModel ? replyWithModel : replyToNeeds;
+            const next = await perform(useModel ? "I’m working on your reply…" : "I’m updating your search…",
+              () => send(research.id, payload));
+            if (next && (!next.confirmed || next.brief_version !== research.brief_version)) await advance(next);
             return next !== null;
           }}
           onEdit={(brief, version) => confirmAndFind(research, brief, version)}

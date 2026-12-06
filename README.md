@@ -46,6 +46,8 @@ Open **Model connection** and select **Cloud** to connect OpenAI, Anthropic, Gem
 
 After connecting, select **New research** to use the model for the brief, follow-up replies, and revisions. Set `DECIMATE_TAVILY_API_KEY` in the backend process environment for connected-model discovery. Automatic search uses the category, numeric constraints and supported color and dimension terms. The model extracts observations from the returned excerpts. These observations remain unverified. When search is unavailable, the confirmed brief and any existing candidates stay saved for retry. The model API also accepts supplied excerpts for integration workflows.
 
+With a model connected, ask for suggestions or compare options in **Conversation**, including in an earlier saved demo session. The assistant uses the current brief, recent messages and stored product evidence. Advice leaves the brief and search results intact. Explicit requirements still go through the brief rules.
+
 ### Create a local account
 
 On the **Sign in** screen, select **Create an account**, choose a username and password, and confirm your password. Research and history created while signed in belong to that account. Select **Continue as guest** on the sign-in screen to open the shared guest workspace and its existing research.

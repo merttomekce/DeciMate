@@ -1,0 +1,28 @@
+{
+  "reviews": [
+    {"id":"55-A","model":"VISTA-55","passages":["Kurulumu kolaydı.","Karanlık sahnelerde ayrıntılar belirgin."]},
+    {"id":"55-B","model":"VISTA-55","passages":["Ayakları kolayca taktım."]},
+    {"id":"55-C","model":"VISTA-55","passages":["Ayakları takarken zorlandım, yardım gerekti."]},
+    {"id":"50-A","model":"VISTA-50","passages":["Menü geçişleri yavaş."]},
+    {"id":"50-B","model":"VISTA-50","passages":["Ekran küçük odama uygun."]},
+    {"id":"50-C","model":"VISTA-50","passages":["Menü geçişleri hızlı, bekleme hissetmedim."]}
+  ],
+  "questions": [
+    {"model":"VISTA-55","type":"literal","query":"Karanlık sahnelerde ayrıntılar belirgin mi?","expected":["55-A.2"]},
+    {"model":"VISTA-50","type":"literal","query":"Küçük odama uygun mu?","expected":["50-B.1"]},
+    {"model":"VISTA-55","type":"paraphrase","query":"Loş görüntülerde detay seçilebiliyor mu?","expected":["55-A.2"]},
+    {"model":"VISTA-50","type":"paraphrase","query":"Dar bir odaya sığar mı?","expected":["50-B.1"]},
+    {"model":"VISTA-55","type":"conflict","query":"Ayakları takmak konusunda kullanıcı deneyimleri nasıl?","expected":["55-B.1","55-C.1"]},
+    {"model":"VISTA-50","type":"conflict","query":"Menü geçişleri konusunda kullanıcı deneyimleri nasıl?","expected":["50-A.1","50-C.1"]},
+    {"model":"VISTA-55","type":"wrong_variant","query":"Menü geçişleri hızlı mı?","expected":[]},
+    {"model":"VISTA-50","type":"wrong_variant","query":"Karanlık sahnelerde ayrıntılar nasıl?","expected":[]},
+    {"model":"VISTA-55","type":"missing","query":"HDMI 2.1 desteği var mı?","expected":[]},
+    {"model":"VISTA-50","type":"missing","query":"Ekran kaç Hz?","expected":[]},
+    {"model":"VISTA-55","type":"preference","query":"Gece film izlerken karanlık sahnelerde detay görmek istiyorum.","expected":["55-A.2"]},
+    {"model":"VISTA-55","type":"preference","query":"Tek başıma monte edebilmem önemli.","expected":["55-A.1","55-B.1","55-C.1"]},
+    {"model":"VISTA-50","type":"preference","query":"Kumandayla menü geçişleri yaparken beklemek istemiyorum.","expected":["50-A.1","50-C.1"]},
+    {"model":"VISTA-50","type":"preference","query":"Küçük odama uygun bir ekran istiyorum.","expected":["50-B.1"]},
+    {"model":"VISTA-55","type":"preference","query":"Kablosuz kulaklığımı bağlamak istiyorum.","expected":[]},
+    {"model":"VISTA-50","type":"preference","query":"Gece film izlerken karanlık sahnelerde detay görmek istiyorum.","expected":[]}
+  ]
+}

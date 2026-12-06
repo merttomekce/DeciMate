@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, Field, HttpUrl, StringConstraints, computed_field, model_validator
+from pydantic import AwareDatetime, BaseModel, Field, HttpUrl, StringConstraints, computed_field, model_validator
 
 Category = Literal["television", "laptop", "monitor", "headphones", "smartphone", "other"]
 CandidateStatus = Literal["active", "pending", "eliminated", "shortlisted"]
@@ -113,6 +113,28 @@ class RequirementEvaluation(BaseModel):
     source_urls: list[str] = Field(default_factory=list)
     missing_information: str | None = None
     evaluated_at: datetime = Field(default_factory=now)
+
+
+class SourceDocument(BaseModel):
+    source_url: HttpUrl
+    model_code: ShortText
+    kind: Literal["review", "offer", "specification"]
+    mode: Literal["fixture", "manual", "live"]
+    checked_at: AwareDatetime
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+class SourcePassage(BaseModel):
+    id: str
+    document_id: str
+    candidate_id: str
+    model_code: str
+    source_url: HttpUrl
+    kind: Literal["review", "offer", "specification"]
+    mode: Literal["fixture", "manual", "live"]
+    checked_at: AwareDatetime
+    position: int
+    text: str
 
 
 class Candidate(BaseModel):

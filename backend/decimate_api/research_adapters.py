@@ -1,11 +1,11 @@
 import re
 from datetime import timedelta
-from typing import NamedTuple, Protocol
+from typing import NamedTuple, Protocol, runtime_checkable
 
 from .budget_intent import normalized, read_budget
 from .needs_analysis import budget_reading
 from .product_needs import parse_optional_needs
-from .research_models import AttributeEvidence, Brief, Candidate, Category, Evidence, EvidenceField, now
+from .research_models import AttributeEvidence, Brief, Candidate, Category, Evidence, EvidenceField, SourceDocument, now
 
 
 class BriefInterpreter(Protocol):
@@ -104,7 +104,33 @@ _CATALOG_ATTRIBUTES = {
 }
 
 
+_REVIEWS = {
+    "vista-55": ("VISTA-55", ("Kurulumu kolaydı.\n\nKaranlık sahnelerde ayrıntılar belirgin.", "Ayakları kolayca taktım.")),
+    "balanced-50": ("VISTA-50", ("Menü geçişleri yavaş.", "Ekran küçük odama uygun.")),
+}
+
+
+@runtime_checkable
+class DocumentCatalog(Protocol):
+    def documents(self, candidates: list[Candidate]) -> list[tuple[str, SourceDocument]]: ...
+
+
 class FixtureCatalog:
+    def documents(self, candidates: list[Candidate]) -> list[tuple[str, SourceDocument]]:
+        documents = []
+        checked_at = now()
+        for candidate in candidates:
+            if candidate.id not in _REVIEWS:
+                continue
+            model_code, reviews = _REVIEWS[candidate.id]
+            for index, text in enumerate(reviews, start=1):
+                document = SourceDocument(
+                    model_code=model_code, kind="review", mode="fixture", checked_at=checked_at,
+                    source_url=f"https://example.invalid/reviews/{candidate.id}/{index}", text=text,
+                )
+                documents.append((candidate.id, document))
+        return documents
+
     def discover(self, brief: Brief) -> list[Candidate]:
         entries = {"television": _TELEVISIONS, "laptop": _LAPTOPS}.get(brief.category, ())
         checked_at = now()
@@ -134,5 +160,9 @@ class FixtureCatalog:
                 )
                 for index, (name, value) in enumerate(specs) if value is not None
             ]
-            candidates.append(Candidate(id=item.id, name=item.name, note=item.note, evidence=evidence, attributes=attributes))
+            review_set = _REVIEWS.get(item.id)
+            candidates.append(Candidate(
+                id=item.id, name=item.name, note=item.note, evidence=evidence, attributes=attributes,
+                model_code=review_set[0] if review_set else None,
+            ))
         return candidates

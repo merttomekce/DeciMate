@@ -8,7 +8,7 @@ from ..compatibility import CompatibilityAssessment, assess_compatibility
 from ..decisions import is_user_excluded
 from ..research_models import Candidate, Constraint, Evidence, EvidenceField, Research, now
 from .contracts import (
-    EvidenceSpecialist, ExperienceSpecialist, PreferenceFinding, SpecialistRun,
+    EvidenceSpecialist, ExperienceSpecialist, MissingReviewEvidence, PreferenceFinding, SpecialistRun,
     SpecialistUnavailable, WorkflowReport,
 )
 from .decision_support import build_decision_advice
@@ -146,7 +146,7 @@ def build_research_graph(
         return [item for item in state["candidates"] if item.id in ids and item.id not in state["user_exclusions"]]
 
     def after_compatibility(state: WorkflowState) -> Literal["experiences", "decision_support"]:
-        if experiences is not None and state["research"].brief.preferences and eligible_candidates(state):
+        if experiences is not None and (state["research"].brief.preferences or state["research"].brief.use_cases) and eligible_candidates(state):
             return "experiences"
         return "decision_support"
 
@@ -164,16 +164,21 @@ def build_research_graph(
             return {"specialists": [
                 *state["specialists"], SpecialistRun(name="experiences", status="unavailable", candidate_ids=ids),
             ]}
-        preferences = {preference.casefold() for preference in brief.preferences}
+        requested = list(dict.fromkeys([*brief.preferences, *brief.use_cases]))
+        preferences = {preference.casefold() for preference in requested}
         at = now()
         findings = [
             item for item in results if item.candidate_id in ids
             and item.preference.casefold() in preferences and item.checked_at <= at
         ]
+        covered = {(item.candidate_id, item.preference.casefold()) for item in findings}
+        missing = [MissingReviewEvidence(candidate_id=cid, preference=p) for cid in ids for p in requested
+                   if (cid, p.casefold()) not in covered]
         return {
             "findings": findings,
             "specialists": [
-                *state["specialists"], SpecialistRun(name="experiences", status="completed", candidate_ids=ids),
+                *state["specialists"], SpecialistRun(name="experiences", status="completed", candidate_ids=ids,
+                                                       missing_review_evidence=missing),
             ],
         }
 

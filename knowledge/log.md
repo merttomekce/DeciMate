@@ -2,6 +2,20 @@
 
 ## 2026-12-06
 
+- Feature Comparison now loads preference analysis automatically when compared products have review records.
+
+- Added Şikayetvar model-page complaint retrieval to the source registry and discovery handoff. A live check on Onvo 55VQ90F3UA retrieved three matching complaint pages in four requests. The provider describes brand-scoped access in its [API Plus documentation](https://doc.sikayetplus.com/).
+
+- Added user experience findings to Feature Comparison and indexed document counts to the administrator research audit.
+
+- Recorded a [comparison follow-up proposal](roadmap.md#product-comparison) for preference findings and their review citations.
+
+- Connected the default experiences specialist to preference retrieval and browser model sessions. Documented the scraper handoff and measured the expanded Turkish retrieval corpus in the [retrieval playbook](playbooks/semantic-retrieval.md).
+
+- Integrated scoped passage retrieval, manual review-page intake and cited review synthesis with the scraping workspace. SQLite preserves research creation times and imports earlier source tables on first RAG initialization.
+
+## 2026-12-06
+
 - **Update**. Added `gemini-3.5-flash-lite` to Gemini suggestions and defaults, fixed Gemini `CLOUD_ENDPOINTS["gemini"]` to include `/v1beta` (preventing LiteLLM from hitting `/models/...` without `/v1beta`), normalized `models/` prefix on Gemini model IDs, handled Gemini's HTTP 400 invalid-key responses as `ModelKeyRejected`, and increased connection test `max_tokens` to 256.
 - **Update**. Recorded redacted outbound HTTP requests (`method`, target `url`, sanitized `headers`, and JSON `body`) for `Model connected` and `Model connection tested` events in the Admin Activity log (`activity.http_request` and `AdminActivity.tsx` disclosure), keeping API keys redacted as `[REDACTED]`.
 - **Update**. Made `Model ID` optional across AI connections and saved presets (`Model ID (optional)` in UI): cloud providers apply sensible per-provider defaults (`mistral-small-latest`, `gpt-4o-mini`, `claude-sonnet-4-20250514`, `gemini-2.5-flash`, `openrouter/auto`) and local endpoints query `/v1/models` automatically with a `"default"` fallback.

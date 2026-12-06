@@ -22,4 +22,8 @@ Research and model adapter spikes can start alongside M1 using fixtures and inde
 
 Start with the [M1 kickoff](playbooks/first-milestone.md) and use [workstreams](team.md) to coordinate parallel contributions.
 
+## Product comparison
+
+The comparison matrix displays sourced preference findings per product after automatic review analysis. The research audit summarizes indexed research documents by kind and candidate.
+
 [^proposal]: DeciMate Project Proposal, slides 8–9.

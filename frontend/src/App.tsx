@@ -328,7 +328,7 @@ function Workspace({ account, onAccountChange }: {
         </> : onComparePage ? <>
           {busy === loadingSaved && <p role="status">Loading feature comparison…</p>}
           {error && <p className="error" role="alert">{error}</p>}
-          <ComparisonPage research={research} sessions={sessions} chatUrl={chatUrl} shortlistUrl={shortlistUrl} busy={!!busy}
+          <ComparisonPage key={research?.id} research={research} sessions={sessions} chatUrl={chatUrl} shortlistUrl={shortlistUrl} busy={!!busy}
             onOpen={(id) => void perform("Opening conversation…", () => openResearch(id), true)} />
         </> : <>
         <header className="page-heading workspace-heading">

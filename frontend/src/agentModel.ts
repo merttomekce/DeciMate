@@ -55,6 +55,7 @@ export interface AgentAnalysis {
     name: "specifications" | "prices" | "experiences";
     status: "completed" | "unavailable";
     candidate_ids: string[];
+    missing_review_evidence?: { candidate_id: string; preference: string }[];
   }[];
   compatibility: {
     candidate_id: string;
@@ -122,8 +123,8 @@ export const replyWithModel = (id: string, payload: NeedsReply) =>
   request<Research>("/research/" + encodeURIComponent(id) + "/needs-reply", post(payload));
 export const runWithModel = (id: string, sources?: ModelSource[]) =>
   request<Research>("/research/" + encodeURIComponent(id) + "/run", sources ? post({ sources }) : { method: "POST" });
-export const analyzeResearch = (id: string, explain: boolean) =>
-  request<AgentAnalysisResult>("/research/" + encodeURIComponent(id) + "/analysis", post({ explain }));
+export const analyzeResearch = (id: string, explain: boolean, signal?: AbortSignal) =>
+  request<AgentAnalysisResult>("/research/" + encodeURIComponent(id) + "/analysis", { ...post({ explain }), signal });
 
 function post(payload: object): RequestInit {
   return { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) };

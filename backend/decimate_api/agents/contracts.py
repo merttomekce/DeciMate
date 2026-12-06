@@ -26,6 +26,7 @@ class PreferenceFinding(BaseModel):
     summary: ShortText
     source_url: HttpUrl
     checked_at: AwareDatetime
+    passage_id: str | None = None
 
 
 class ExperienceSpecialist(Protocol):
@@ -40,10 +41,16 @@ class SpecialistAdapters(TypedDict, total=False):
     experiences: ExperienceSpecialist
 
 
+class MissingReviewEvidence(BaseModel):
+    candidate_id: str
+    preference: str
+
+
 class SpecialistRun(BaseModel):
     name: SpecialistName
     status: Literal["completed", "unavailable"]
     candidate_ids: list[str]
+    missing_review_evidence: list[MissingReviewEvidence] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class Tradeoff(BaseModel):

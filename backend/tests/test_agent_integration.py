@@ -10,7 +10,7 @@ from decimate_api.agents.contracts import PreferenceFinding
 from decimate_api.decisions import complete_research
 from decimate_api.main import create_app
 from decimate_api.model_connection.gateway import ModelUnavailable
-from decimate_api.research_models import Brief, Candidate, Evidence, Research, now
+from decimate_api.research_models import Brief, Candidate, Evidence, Research, SourceDocument, now
 from decimate_api.research_store import ResearchStore
 
 
@@ -86,6 +86,44 @@ class AgentIntegrationTest(TestCase):
         saved_path = f"/api/research/{research_id}"
         self.assertEqual(client.get(saved_path).json(), result["research"])
         self.assertEqual(client.get(f"{saved_path}/evidence/offer-1").json()["quote"], "28,000 TL")
+
+    def test_scraper_reviews_reach_session_model_and_decision_report(self) -> None:
+        client = self.start()
+        rid = self.seed()
+        research, revision = self.store.get(rid)
+        pref = "Gece film izlerken karanlık sahnelerde detay görmek istiyorum."
+        research.brief = Brief(category="television", budget_try=30_000, use_cases=[pref])
+        research.candidates[0].evidence = [self.price()]
+        quote = "Karanlık sahnelerde ayrıntılar belirgin."
+        review = SourceDocument(model_code="TV-55", kind="review", mode="live", checked_at=now(),
+                                source_url="https://reviews.example/tv#review-42", text=quote)
+        self.assertTrue(self.store.save(research, revision, sources=[("tv-55", review)]))
+        path = f"/api/agent-model/research/{rid}/analysis"
+        response = client.post(path)
+        self.assertEqual(response.json()["report"]["specialists"][0]["status"], "unavailable")
+
+        session = client.post("/api/agent-model/session", json={
+            "mode": "cloud", "provider": "gemini", "api_key": "dummy-session-key",
+        })
+        self.assertEqual(session.status_code, 200, session.text)
+        self.gateway.return_value.complete.return_value = json.dumps({"selections": [{"number": 1, "quote": quote}]})
+        report = client.post(path).json()["report"]
+        finding, = report["advice"]["preference_findings"]
+        passage, = [p for p in self.store.list_passages(rid, "", "TV-55") if p.kind == "review"]
+        self.assertEqual((finding["passage_id"], finding["source_url"], finding["summary"], finding["preference"]),
+                         (passage.id, str(review.source_url), quote, pref))
+        connection, _, prompt = self.gateway.return_value.complete.await_args.args
+        self.assertEqual(connection.provider, "gemini")
+        self.assertEqual(json.loads(prompt), {"preference": pref, "reviews": {"1": quote}})
+        for selection in ({"number": 2, "quote": quote}, {"number": 1, "quote": "Invented"}):
+            self.gateway.return_value.complete.return_value = json.dumps({"selections": [selection]})
+            report = client.post(path).json()["report"]
+            self.assertEqual(report["specialists"][0]["status"], "unavailable")
+            self.assertFalse(report["advice"]["preference_findings"])
+        self.gateway.return_value.complete.return_value = '{"selections":[]}'
+        report = client.post(path).json()["report"]
+        self.assertEqual(report["specialists"][0]["missing_review_evidence"],
+                         [{"candidate_id": "tv-55", "preference": pref}])
 
     def test_temporary_failure_and_model_error_keep_deterministic_report(self) -> None:
         def prices(*_):

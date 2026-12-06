@@ -31,6 +31,20 @@ class ResearchTest(TestCase):
         self.assertIn("event: complete", response.text)
         return self.client.get(url).json()
 
+    def test_review_summary_cites_persisted_retrieval_passages(self) -> None:
+        research = self.create("TV up to 30000 TL for movies")
+        url = f"/api/research/{research['id']}"
+        self.confirm(url, research["brief"])
+        self.run_catalog(url)
+        params = {"model_code": "VISTA-55"}
+        summary = self.client.get(f"{url}/review-summary", params=params)
+        self.assertEqual(summary.status_code, 200)
+        self.assertEqual(summary.json()["review_count"], 2)
+        found = self.client.get(f"{url}/passages/search", params=params | {"q": "Kurulumu", "kind": "review"})
+        self.assertEqual(found.status_code, 200)
+        theme = next(t for t in summary.json()["themes"] if t["label"] == "Kurulum")
+        self.assertIn(found.json()[0], theme["positive"]["citations"])
+
     def test_tv_journey_preserves_evidence_and_decisions_across_restart(self) -> None:
         research = self.create("I want a TV, at least 50 inches, up to 30,000 TL for movies.")
         url = f"/api/research/{research['id']}"

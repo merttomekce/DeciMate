@@ -1,4 +1,5 @@
-from asyncio import CancelledError, create_task, sleep, timeout
+from asyncio import CancelledError, create_task, get_running_loop, run_coroutine_threadsafe, sleep, timeout
+from collections.abc import Callable
 from contextlib import asynccontextmanager, suppress
 import json
 from typing import Annotated
@@ -8,12 +9,13 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from ..agents.contracts import SpecialistAdapters, WorkflowReport
+from ..agents.contracts import SpecialistAdapters, SpecialistUnavailable, WorkflowReport
 from ..agents.workflow import build_research_graph
 from ..decisions import complete_research, enrich_known_products, record_specialist_evidence
 from ..local_accounts import AccountSession, LocalAccounts, require_local_request, workspace_owner
 from ..needs_analysis import initialize_needs, pending_field, record_reply
 from ..research_models import NeedsAnswer, Research, ResearchRequest
+from ..preference_reviews import REVIEW_PROMPT, SemanticRetriever, preference_reviews
 from ..research_store import ResearchStore
 from ..scraping.engine import DiscoveryCoordinator
 from .config import ConnectionStatus, LocalConnection, ModelConnection, connection_adapter, is_loopback
@@ -69,6 +71,7 @@ def agent_model_router(
     specialists: SpecialistAdapters | None = None,
     discover_sources: DiscoverSources | None = None,
     coordinator: DiscoveryCoordinator | None = None,
+    semantic_search: SemanticRetriever | None = None,
 ) -> APIRouter:
     client = gateway or ModelGateway()
     registry = sessions or ModelSessions()
@@ -101,9 +104,13 @@ def agent_model_router(
             raise HTTPException(404, "Research session not found.")
         return saved
 
-    def analyze(research_id: str, owner: str, *, collect_evidence: bool = False) -> AnalysisResult:
+    def analyze(research_id: str, owner: str, *, collect_evidence: bool = False,
+                select_reviews: Callable[[str], str] | None = None) -> AnalysisResult:
         research, revision = load_research(research_id, owner)
         workflow = research_graph if collect_evidence and research.mode == "model" else graph
+        if collect_evidence and research.mode == "model" and select_reviews and not (specialists or {}).get("experiences"):
+            experiences = preference_reviews(store, research_id, owner, semantic_search, select_reviews)
+            workflow = build_research_graph(**{**(specialists or {}), "experiences": experiences})
         try:
             output = workflow.invoke({"research": research})
         except ValueError:
@@ -391,7 +398,24 @@ def agent_model_router(
         if account:
             require_local_request(request)
         response.headers["Cache-Control"] = "no-store"
-        result = await run_in_threadpool(analyze, research_id, workspace_owner(account), collect_evidence=True)
+        loop = get_running_loop()
+        token = request.cookies.get(COOKIE_NAME)
+        owner_session = account.id if account else None
+
+        async def select_with_session(prompt: str) -> str:
+            session = registry.get(token, owner_session)
+            if session is None:
+                raise SpecialistUnavailable("Connect a model for review analysis.")
+            try:
+                return _model_json(await call_model(session.connection, REVIEW_PROMPT, prompt, tokens=600))
+            except HTTPException as exc:
+                raise SpecialistUnavailable("Review model unavailable.") from exc
+
+        def select_reviews(prompt: str) -> str:
+            return run_coroutine_threadsafe(select_with_session(prompt), loop).result()
+
+        result = await run_in_threadpool(analyze, research_id, workspace_owner(account),
+                                         collect_evidence=True, select_reviews=select_reviews)
         if payload and payload.explain and result.report.status == "ready":
             try:
                 result.explanation = await explain_report(connected_session(request, account), result)

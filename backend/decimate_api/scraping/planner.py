@@ -76,6 +76,8 @@ def plan_discovery(
         if src.categories and brief.category not in src.categories and "other" not in src.categories and "*" not in src.categories:
             skipped.append(SkippedSourceInfo(source_key=src.key, reason=f"category_not_supported:{brief.category}"))
             continue
+        if src.adapter == "sikayetvar":
+            continue  # Enrichment requires exact models from the discovery results.
         creds_ok, creds_msg = adapter.credentials_status(src)
         if not creds_ok:
             skipped.append(SkippedSourceInfo(source_key=src.key, reason=creds_msg or "credentials_required"))

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 
+import { analyzeResearch, type AgentAnalysis } from "./agentModel";
 import { categoryLabel, fetchComparison, type ComparisonData, type Research, type ResearchSummary } from "./research";
 
 export function ComparisonPage({
@@ -17,6 +18,8 @@ export function ComparisonPage({
   busy: boolean;
   onOpen: (id: string) => void;
 }) {
+  const [report, setReport] = useState<AgentAnalysis | null>(null);
+  const [reviewError, setReviewError] = useState("");
   const [data, setData] = useState<ComparisonData | null>(null);
   const [onlyDifferences, setOnlyDifferences] = useState(false);
   const [error, setError] = useState("");
@@ -27,27 +30,46 @@ export function ComparisonPage({
     ? research.candidates.map((c) => `${c.id}:${c.status}:${c.on_shortlist}:${c.evidence.length}:${c.attributes.length}`).join("|")
     : "";
 
+  const modelResearch = research?.mode === "model";
+  const briefVersion = research?.brief_version;
+
   useEffect(() => {
     if (!researchId) {
       setData(null);
       return;
     }
     const controller = new AbortController();
+    setReport(null);
+    setData(null);
     setLoading(true);
     setError("");
-    void fetchComparison(researchId, controller.signal)
-      .then((res) => {
-        if (!controller.signal.aborted) setData(res);
-      })
-      .catch((problem) => {
-        if (!controller.signal.aborted) setError(problem instanceof Error ? problem.message : "Could not load comparison.");
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
-      });
+    setReviewError("");
+    async function load(id: string) {
+      const { signal } = controller;
+      let comparison: ComparisonData;
+      try {
+        comparison = await fetchComparison(id, signal);
+      } catch (problem) {
+        if (!signal.aborted) setError(problem instanceof Error ? problem.message : "Could not load comparison.");
+        return;
+      } finally {
+        if (!signal.aborted) setLoading(false);
+      }
+      if (signal.aborted) return;
+      setData(comparison);
+      if (!modelResearch || !comparison.candidates.some(c => c.review_documents > 0)) return;
+      try {
+        const result = await analyzeResearch(id, false, signal);
+        if (!signal.aborted) setReport(result.report);
+      } catch (problem) {
+        if (!signal.aborted) setReviewError(problem instanceof Error ? problem.message : "Review analysis failed.");
+      }
+    }
+    void load(researchId);
     return () => controller.abort();
-  }, [researchId, candidateFingerprint]);
+  }, [researchId, candidateFingerprint, modelResearch, briefVersion]);
 
+  const experienceRun = report?.specialists.find(run => run.name === "experiences");
   const rows = (data?.rows ?? []).filter((r) => !onlyDifferences || r.has_difference);
 
   return (
@@ -100,6 +122,7 @@ export function ComparisonPage({
               Highlight differences only
             </label>
           </div>
+          {reviewError && <p role="alert" className="error">{reviewError}</p>}
           <div className="table-scroll" tabIndex={0} aria-label="Feature comparison table">
             <table>
               <thead>
@@ -127,6 +150,28 @@ export function ComparisonPage({
                 </tr>
               </thead>
               <tbody>
+                <tr>
+                  <th scope="row">User experience</th>
+                  {data.candidates.map(c => {
+                    const findings = report?.advice?.preference_findings.filter(f => f.candidate_id === c.id) ?? [];
+                    const analyzed = experienceRun?.candidate_ids.includes(c.id);
+                    return <td key={c.id}>
+                      {findings.map(f => <div key={f.id} className="comparison-finding">
+                        <strong>{f.preference}</strong><p>{f.summary}</p>
+                        <small><a href={f.source_url} target="_blank" rel="noreferrer">Open review</a> · {new Date(f.checked_at).toLocaleDateString()}</small>
+                      </div>)}
+                      {findings.length > 0 && experienceRun?.missing_review_evidence?.filter(m => m.candidate_id === c.id).map(m =>
+                        <p key={m.preference} className="muted">{m.preference} · No supporting review</p>)}
+                      {!findings.length && <span className="muted">{!c.review_documents ? "No sourced reviews for this product."
+                        : research?.mode === "demo" ? "Sample reviews. Preference analysis uses model research."
+                        : reviewError ? "Review analysis unavailable."
+                        : !report ? "Analyzing reviews…"
+                        : !analyzed ? "No preference analysis for this product."
+                        : experienceRun?.status === "unavailable" ? "Analysis unavailable. Check your model connection and reopen comparison."
+                        : "No review supports the requested preferences."}</span>}
+                    </td>;
+                  })}
+                </tr>
                 {rows.map((row) => (
                   <tr key={row.key} className={row.has_difference ? "compare-row-diff" : undefined}>
                     <th scope="row">

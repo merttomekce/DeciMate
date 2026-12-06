@@ -1,19 +1,22 @@
 import json
 from collections.abc import Callable, Iterator
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 
 from .decisions import add_candidate, apply_choice, complete_research, confirm_brief, select_candidate
 from .local_accounts import LocalAccounts
+from .passage_search import search_passages
 from .needs_analysis import initialize_needs, pending_field, record_reply
-from .research_adapters import BriefInterpreter, ResearchCatalog, extract_demo_brief
+from .research_adapters import BriefInterpreter, DocumentCatalog, ResearchCatalog, extract_demo_brief
 from .research_models import (
     AttributeEvidence, Brief, Candidate, DecisionRequest, Evidence, ManualCandidateRequest, NeedsAnswer, Research, ResearchRequest,
-    ResearchSummary, SelectionRequest,
+    ResearchSummary, SelectionRequest, SourcePassage,
 )
 from .research_store import ResearchStore
+from .review_agent import Classifier, ReviewAgentError, ReviewSummary, fixture_themes, summarize
+from .review_sources import ReviewPage, extract_reviews
 
 
 def _sse(event: str, data: dict) -> str:
@@ -29,6 +32,8 @@ def _candidate(research: Research, candidate_id: str) -> Candidate:
 
 def research_router(
     store: ResearchStore, interpreter: BriefInterpreter, catalog: ResearchCatalog, accounts: LocalAccounts,
+    semantic_search: Callable[[str, str, list[SourcePassage], str, int], list[SourcePassage]] | None = None,
+    review_model: Classifier | None = None,
 ) -> APIRouter:
     def no_cache(response: Response) -> None:
         response.headers["Cache-Control"] = "no-store"
@@ -51,6 +56,55 @@ def research_router(
         if not store.save(state, revision, owner):
             raise HTTPException(409, "Research changed in another request. Reload and retry.")
         return state
+
+    @router.get("/{research_id}/passages")
+    def passages(research_id: str, owner: Owner, model_code: str) -> list[SourcePassage]:
+        records = store.list_passages(research_id, owner, model_code)
+        if records is None:
+            raise HTTPException(404, "Research session not found.")
+        return records
+
+    @router.post("/{research_id}/candidates/{candidate_id}/review-pages")
+    def import_review_page(research_id: str, candidate_id: str, page: ReviewPage, owner: Owner) -> dict[str, int]:
+        state, revision = load(research_id, owner)
+        candidate = _candidate(state, candidate_id)
+        if not state.confirmed or not candidate.model_code:
+            raise HTTPException(409, "Confirm the brief and supply an exact candidate model code.")
+        try:
+            reviews = extract_reviews(page, candidate.model_code)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if not reviews:
+            raise HTTPException(422, "No individually citable reviews matched this model.")
+        if not store.save(state, revision, owner=owner, sources=[(candidate_id, doc) for doc in reviews]):
+            raise HTTPException(409, "Research changed in another request. Reload and retry.")
+        return {"review_count": len(reviews)}
+
+    @router.get("/{research_id}/review-summary")
+    def review_summary(research_id: str, owner: Owner, model_code: str,
+                       method: Literal["fixture", "model"] = "fixture") -> ReviewSummary:
+        records = passages(research_id, owner, model_code)
+        classifier = fixture_themes if method == "fixture" else review_model
+        if classifier is None:
+            raise HTTPException(503, "Configure a review model to enable model synthesis.")
+        try:
+            return summarize(model_code, records, classifier)
+        except ReviewAgentError as exc:
+            raise HTTPException(502, str(exc)) from exc
+
+    @router.get("/{research_id}/passages/search")
+    def search(research_id: str, owner: Owner, model_code: str, q: str = Query(min_length=1, max_length=500),
+               limit: int = Query(default=5, ge=1, le=20),
+               method: Literal["bm25", "semantic"] = "bm25",
+               kind: Literal["review", "offer", "specification"] | None = None) -> list[SourcePassage]:
+        records = passages(research_id, owner, model_code)
+        if kind:
+            records = [p for p in records if p.kind == kind]
+        if method == "semantic":
+            if semantic_search is None:
+                raise HTTPException(503, "Configure DECIMATE_EMBEDDING_DIR to enable semantic retrieval.")
+            return semantic_search(research_id, model_code, records, q, limit)
+        return search_passages(records, q, limit)
 
     @router.get("")
     def list_sessions(owner: Owner) -> list[ResearchSummary]:
@@ -112,7 +166,8 @@ def research_router(
             candidates = catalog.discover(state.brief)
             yield _sse("progress", {"message": f"Loaded {len(candidates)} synthetic candidate records."})
             complete_research(state, candidates)
-            if not store.save(state, revision, owner):
+            sources = catalog.documents(candidates) if isinstance(catalog, DocumentCatalog) else []
+            if not store.save(state, revision, owner, sources=sources):
                 yield _sse("error", {"message": "Research changed in another request. Reload and retry."})
                 return
             request.state.audit_failed = False

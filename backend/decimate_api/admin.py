@@ -61,7 +61,15 @@ class AuditProduct(BaseModel):
     details: "AuditProductDetails | None" = None
 
 
+class AuditSource(BaseModel):
+    kind: str
+    source_url: str
+    checked_at: datetime
+    text: str
+
+
 class AuditProductDetails(BaseModel):
+    indexed_sources: list[AuditSource]
     description: str
     model_code: str | None
     saved_reason: str
@@ -82,6 +90,7 @@ class AuditStep(BaseModel):
 
 
 class RunAudit(BaseModel):
+    document_counts: dict[str, dict[str, int]]
     confirmed: bool
     brief: AuditBrief
     follow_ups: list[AuditFollowUp]
@@ -217,7 +226,9 @@ def admin_router(
             raise HTTPException(404, "Research session not found.")
         research, owner = saved
         include_details = research.test and owner == administrator.account.id
+        sources = store.indexed_sources_for_audit(research_id) if include_details else {}
         return RunAudit(
+            document_counts=store.document_counts(research_id),
             confirmed=research.confirmed,
             brief=AuditBrief(
                 min_budget_try=research.brief.min_budget_try,
@@ -238,6 +249,7 @@ def admin_router(
                     verified_count=sum(fact.verification == "verified" for fact in (*item.evidence, *item.attributes)),
                     checks=assess_compatibility(research.brief, item) if research.confirmed else None,
                     details=AuditProductDetails(
+                        indexed_sources=sources.get(item.id, []),
                         description=item.note, model_code=item.model_code, saved_reason=item.reason,
                         evidence=item.evidence, attributes=item.attributes,
                     ) if include_details else None,

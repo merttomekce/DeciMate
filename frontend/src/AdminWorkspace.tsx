@@ -23,10 +23,11 @@ type Check = { constraint: Constraint; requirement?: string | null; outcome: "pa
 type ProductAudit = Pick<Candidate, "id" | "name" | "status" | "failed_constraints"> & {
   evidence_count: number; verified_count: number;
   checks: { status: "eligible" | "incompatible" | "pending"; checks: Check[] } | null;
-  details: { description: string; model_code: string | null; saved_reason: string; evidence: Evidence[]; attributes: Candidate["attributes"] } | null;
+  details: { indexed_sources: { kind: string; source_url: string; checked_at: string; text: string }[]; description: string; model_code: string | null; saved_reason: string; evidence: Evidence[]; attributes: Candidate["attributes"] } | null;
 };
 type FollowUpField = "category" | "budget" | "screen" | "model" | "revision";
 type RunAudit = {
+  document_counts: Record<string, Partial<Record<"offer" | "specification" | "review", number>>>;
   confirmed: boolean;
   brief: Pick<Brief, "min_budget_try" | "budget_try" | "min_screen_inches">;
   follow_ups: { field: FollowUpField; answered: boolean }[];
@@ -382,6 +383,14 @@ function AuditPanel({ run, revision, focusOnOpen, onClose, onActivity, onResume 
           <a href="#audit-map">Decision map</a>
           {product?.details && <a href="#audit-evidence">Product evidence</a>}
         </nav>
+        <h3>Evidence summary</h3>
+        <dl className="shopping-needs">
+          <div><dt>Product candidates</dt><dd>{audit.candidates.length}</dd></div>
+          {(["offer", "specification", "review"] as const).map(kind => <div key={kind}>
+            <dt>{{offer: "Offer records", specification: "Specification records", review: "Review records"}[kind]}</dt>
+            <dd>{Object.values(audit.document_counts).reduce((sum, counts) => sum + (counts[kind] ?? 0), 0)}</dd>
+          </div>)}
+        </dl>
         <h3 id="audit-needs">Needs analysis</h3>
         <dl className="shopping-needs">
           <div><dt>Minimum price</dt><dd>{audit.brief.min_budget_try === null ? "None" : audit.brief.min_budget_try.toLocaleString() + " TL"}</dd></div>
@@ -415,6 +424,7 @@ function AuditPanel({ run, revision, focusOnOpen, onClose, onActivity, onResume 
               {audit.candidates.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
             </select>
           </div>
+          <p>Indexed sources · {audit.document_counts[product.id]?.offer ?? 0} offers · {audit.document_counts[product.id]?.specification ?? 0} specifications · {audit.document_counts[product.id]?.review ?? 0} reviews</p>
           <p className="muted">Saved status: {stateLabel[product.status]} · {product.verified_count} of {product.evidence_count} evidence records marked verified</p>
           <h3>Current constraint checks</h3>
           {product.checks?.checks.length ? <ul className="admin-list admin-checks">{product.checks.checks.map((check) => (
@@ -432,6 +442,14 @@ function AuditPanel({ run, revision, focusOnOpen, onClose, onActivity, onResume 
           <p>{product.details.description || "No description was captured."}</p>
           {product.details.model_code && <p className="muted">Model code {product.details.model_code}</p>}
           {product.details.saved_reason && <p><strong>Recorded decision</strong> {product.details.saved_reason}</p>}
+          {product.details.indexed_sources.length > 0 && <details>
+            <summary>Indexed source records ({product.details.indexed_sources.length})</summary>
+            <ul className="admin-list">{product.details.indexed_sources.map((source, index) => <li key={index}><div>
+              <strong>{source.kind}</strong><p>{source.text}</p>
+              <a href={source.source_url} target="_blank" rel="noreferrer">Open source</a>
+              <small> · {dateFormat.format(new Date(source.checked_at))}</small>
+            </div></li>)}</ul>
+          </details>}
           <CandidateEvidence candidate={product.details} researchId={run.id} />
         </section>}
         {audit.steps.length > 0 && <details className="admin-run-timeline">

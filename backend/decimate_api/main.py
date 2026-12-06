@@ -17,6 +17,7 @@ from .model_connection.sessions import ModelSessions
 from .research_adapters import BriefInterpreter, DemoBriefInterpreter, FixtureCatalog, ResearchCatalog
 from .research_routes import research_router
 from .research_store import ResearchStore
+from .review_agent import LocalReviewModel
 from .scraping.admin_routes import scraping_admin_router
 from .scraping.engine import DiscoveryCoordinator
 from .scraping.http import ScrapingHttpClient
@@ -71,7 +72,16 @@ def create_app(
         )
     )
     api.include_router(scraping_admin_router(require_admin, scraping_store, coordinator))
-    api.include_router(research_router(store, interpreter or DemoBriefInterpreter(), catalog or FixtureCatalog(), accounts))
+    semantic_search = None
+    if model_dir := environ.get("DECIMATE_EMBEDDING_DIR"):
+        from .semantic_search import SemanticSearch
+        semantic_search = SemanticSearch(Path(model_dir)).search
+    review_model = None
+    if review_url := environ.get("DECIMATE_REVIEW_BASE_URL"):
+        review_model = LocalReviewModel(review_url, environ["DECIMATE_REVIEW_MODEL"])
+    api.include_router(research_router(
+        store, interpreter or DemoBriefInterpreter(), catalog or FixtureCatalog(), accounts, semantic_search, review_model,
+    ))
     api.include_router(discovery_user_router(store, accounts, coordinator, models=models))
     api.include_router(
         agent_model_router(
@@ -81,6 +91,7 @@ def create_app(
             specialists=specialists,
             discover_sources=discover_sources,
             coordinator=coordinator,
+            semantic_search=semantic_search,
         )
     )
 

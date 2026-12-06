@@ -14,6 +14,7 @@ from ..model_connection.gateway import ModelGatewayPort
 from ..research_models import AttributeEvidence, Candidate, DecisionEvent, Evidence, Research, now as utcnow
 from ..research_store import ResearchStore
 from .adapters import get_adapter
+from .adapters.sikayetvar import SikayetvarAdapter, model_identity
 from .classifier import classify_unmapped_specs
 from .http import (
     AccessRestrictedError,
@@ -477,6 +478,39 @@ class DiscoveryCoordinator:
             eval_t0 = utcnow()
             merged, dupes_merged, conflicts_flagged = merge_normalized_candidates(all_normalized)
 
+            review_documents = {}
+            skipped = {item.source_key for item in plan.skipped}
+            review_source = next((s for s in sources if s.adapter == "sikayetvar" and s.key not in skipped), None)
+            if review_source and merged:
+                adapter = get_adapter(review_source.adapter)
+                assert isinstance(adapter, SikayetvarAdapter)
+                identities = dict.fromkeys(identity for item in merged
+                                           if (identity := model_identity(item.brand, item.name, item.model_code)))
+                started = utcnow()
+                budget = RequestBudget(8)
+                status, error = "operational", None
+                for brand, code in list(identities)[:2]:
+                    try:
+                        async for doc in adapter.reviews(client, brand, code, budget):
+                            review_documents.setdefault((brand, code), []).append(doc)
+                    except NetworkFetchError as exc:
+                        if exc.status == 404:
+                            continue
+                        status, error = "error", exc.message
+                        break
+                    except (RobotsDisallowedError, AccessRestrictedError, BudgetExceededError) as exc:
+                        status = "robots_blocked" if isinstance(exc, RobotsDisallowedError) else "restricted"
+                        error = exc.message
+                        break
+                self.scraping_store.record_source_run(
+                    review_source.id, job_id=job_id, research_id=research_id, purpose="research",
+                    status=status, method="model_complaints", requests_made=budget.used,
+                    products_discovered=0, products_extracted=0, extraction_failures=int(error is not None),
+                    validation_summary={"review_count": sum(map(len, review_documents.values()))},
+                    detail={"models_checked": list(identities)[:2]}, error=error,
+                    started_at=started, finished_at=utcnow(), cooldown_minutes=self.cooldown_minutes,
+                )
+
             loaded_latest = self.store.get(research_id, owner)
             if loaded_latest is None:
                 raise RuntimeError("Research session missing before persistence.")
@@ -484,6 +518,7 @@ class DiscoveryCoordinator:
 
             created_cands: list[Candidate] = []
             updated_count = 0
+            sources_to_save = []
             for norm in merged:
                 existing = next((c for c in latest_state.candidates if _matches_existing_domain_candidate(c, norm)), None)
                 domain_cand = _candidate_to_domain(norm)
@@ -493,6 +528,14 @@ class DiscoveryCoordinator:
                         _record_evaluation(latest_state, existing)
                 else:
                     created_cands.append(domain_cand)
+
+                target = existing or domain_cand
+                identity = model_identity(norm.brand, norm.name, norm.model_code)
+                for doc in review_documents.get(identity, []):
+                    if target.model_code and target.model_code not in (norm.model_code, doc.model_code):
+                        continue
+                    target.model_code = target.model_code or doc.model_code
+                    sources_to_save.append((target.id, doc.model_copy(update={"model_code": target.model_code})))
 
             if created_cands:
                 src_names = ", ".join(r.source_key for r in source_results if r.products_extracted > 0) or "configured sources"
@@ -516,7 +559,7 @@ class DiscoveryCoordinator:
                 progress_msg = f"Evaluated {len(latest_state.candidates)} product(s) from configured sources."
 
             latest_state.discovery_job_id = job_id
-            if not self.store.save(latest_state, latest_rev, owner):
+            if not self.store.save(latest_state, latest_rev, owner, sources=sources_to_save):
                 raise RuntimeError("Concurrent update during discovery persistence.")
 
             self.scraping_store.record_agent_event(

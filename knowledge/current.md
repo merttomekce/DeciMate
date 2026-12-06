@@ -24,6 +24,12 @@ status: stable
 - Users can inspect `Pending` products to supply verified evidence or request re-verification, view a side-by-side `Feature Comparison` matrix (`/compare`, `GET /api/research/{id}/comparison`), and administrators can manage sources, test live source availability with isolated per-source status cards (`idle`, `testing`, `successful`, `failed`, `temporarily_unavailable`, `access_restricted`), and inspect `scrape_jobs`, `scrape_runs`, and structured `agent_events` in the existing Admin workspace (`/admin`, excluding private user chat and model API keys).
 - Model connections support OpenAI, Anthropic, Gemini, Mistral AI (`https://api.mistral.ai/v1`), OpenRouter, and OpenAI-compatible local endpoints with flexible model IDs, session-only key updates, active-session testing (`POST /api/agent-model/session/test`), masked status display (`has_api_key`), and saved preset removal (`POST /api/agent-model/profiles/remove`).
 
+The backend indexes attributable evidence for [model-scoped retrieval](playbooks/semantic-retrieval.md). Review summaries resolve findings to stored review passages and count distinct review URLs. Model research decision analysis retrieves attributable review excerpts for eligible candidates and asks the session model to select evidence for each preference.
+
+Feature Comparison automatically requests analysis when model research contains compared products with stored reviews. It shows cited preference findings and missing review evidence. Administrator research inspections show candidate and indexed document counts for each run and a breakdown for the selected product.
+
+Şikayetvar is enabled as a post-discovery complaint source. For up to two identifiable models per run, the adapter checks the public brand/model page and up to three individual complaints. Only author text containing the exact code is accepted. The shared HTTP client enforces access and crawl limits. API Plus is brand-scoped and requires partner documentation.
+
 ## Proposed direction
 
 The [architecture](concepts/architecture.md) and [roadmap](roadmap.md) describe the broader product. [Prototype v0.1](playbooks/prototype-v0-1.md) records the smaller delivery scope and verified behavior.

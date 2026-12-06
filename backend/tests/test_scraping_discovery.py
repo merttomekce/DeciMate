@@ -232,6 +232,19 @@ def _mock_transport_handler(request: httpx.Request) -> httpx.Response:
     url = str(request.url)
     host = (request.url.host or "").lower()
 
+    if host == "www.sikayetvar.com":
+        if request.url.path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nAllow: /")
+        link = "https://www.sikayetvar.com/lg/screen-complaint"
+        if request.url.path == "/lg/oled55c4":
+            articles = [{"@type": "Article", "url": link}, {"@type": "Article", "url": link + "-other"}]
+        elif url in (link, link + "-other"):
+            code = "OLED55C4" if url == link else "OLED55C42"
+            articles = [{"@type": "Article", "url": url, "text": f"{code} ekran titriyor."}]
+        else:
+            return httpx.Response(404)
+        return httpx.Response(200, text=f"<script type='application/ld+json'>{json.dumps(articles)}</script>")
+
     if host == "www.akakce.com":
         if request.url.path == "/robots.txt":
             return httpx.Response(200, text=AKAKCE_ROBOTS)
@@ -728,6 +741,10 @@ class DiscoveryE2EAndAdminTests(unittest.TestCase):
         # LG OLED55C4 (44999 TRY, 55 in, 120 Hz, OLED) -> active
         lg = next(c for n, c in by_name.items() if "OLED55C4" in n)
         self.assertEqual(lg["status"], "active")
+        passages = self.customer.get(f"/api/research/{rid}/passages", params={"model_code": lg["model_code"]}).json()
+        reviews = [p for p in passages if p["kind"] == "review"]
+        self.assertEqual([(p["source_url"], p["mode"], p["text"]) for p in reviews],
+                         [("https://www.sikayetvar.com/lg/screen-complaint", "live", "OLED55C4 ekran titriyor.")])
         self.assertFalse(any(a["key"] == "price_try" for a in lg["attributes"]))  # multi-offer didn't trigger conflict
 
         # Samsung QE55S90D (42500 TRY, 55 in, missing refresh_rate) -> pending

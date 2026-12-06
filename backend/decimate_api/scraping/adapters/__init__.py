@@ -16,6 +16,9 @@ from .base import (
 from .cimri import CimriAdapter
 from .generic import GenericAdapter
 
+from .sikayetvar import SikayetvarAdapter
+
+register_adapter(SikayetvarAdapter())
 register_adapter(AkakceAdapter())
 register_adapter(CimriAdapter())
 register_adapter(AmazonTrAdapter())

@@ -5,13 +5,18 @@ import re
 from typing import Annotated, Literal
 from urllib.parse import urlsplit, urlunsplit
 
-from pydantic import BaseModel, Field, SecretStr, StringConstraints, TypeAdapter, field_validator
+from pydantic import BaseModel, Field, SecretStr, TypeAdapter, field_validator, model_validator
 
-Provider = Literal["openai", "anthropic", "gemini", "openrouter"]
+Provider = Literal["openai", "anthropic", "gemini", "mistral", "openrouter"]
 ConnectionMode = Literal["cloud", "local"]
-ModelId = Annotated[str, StringConstraints(
-    strip_whitespace=True, min_length=1, max_length=180, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/-]*$",
-)]
+DEFAULT_CLOUD_MODELS: dict[Provider, str] = {
+    "openai": "gpt-4o-mini",
+    "anthropic": "claude-sonnet-4-20250514",
+    "gemini": "gemini-3.5-flash-lite",
+    "mistral": "mistral-small-latest",
+    "openrouter": "openrouter/auto",
+}
+MODEL_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]*$")
 ApiKey = Annotated[SecretStr, Field(min_length=1, max_length=4096)]
 
 
@@ -56,12 +61,24 @@ def normalize_local_endpoint(value: str) -> str:
 
 
 class _Connection(BaseModel):
-    model: ModelId
+    model: str | None = Field(default=None, max_length=180)
+
+    @field_validator("model", mode="before")
+    @classmethod
+    def normalize_optional_model(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("Invalid model ID.")
+        cleaned = value.strip()
+        return cleaned or None
 
     @field_validator("model")
     @classmethod
-    def valid_model_segments(cls, value: str) -> str:
-        if any(part in ("", ".", "..") for part in value.split("/")):
+    def valid_model_segments(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if len(value) > 180 or not MODEL_ID_PATTERN.fullmatch(value) or any(part in ("", ".", "..") for part in value.split("/")):
             raise ValueError("Invalid model ID.")
         return value
 
@@ -70,6 +87,12 @@ class CloudConnection(_Connection):
     mode: Literal["cloud"]
     provider: Provider
     api_key: ApiKey
+
+    @model_validator(mode="after")
+    def default_cloud_model(self) -> "CloudConnection":
+        if self.model is None:
+            self.model = DEFAULT_CLOUD_MODELS[self.provider]
+        return self
 
 
 class LocalConnection(_Connection):
@@ -92,4 +115,5 @@ class ConnectionStatus(BaseModel):
     mode: ConnectionMode | None = None
     provider: Provider | None = None
     model: str | None = None
+    has_api_key: bool = False
     expires_at: datetime | None = None

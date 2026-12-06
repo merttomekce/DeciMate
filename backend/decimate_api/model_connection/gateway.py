@@ -1,16 +1,21 @@
 import os
-from typing import Protocol
+from typing import Any, Protocol
 
 import httpx
 
-from .config import CloudConnection, LocalConnection, ModelConnection
+from .config import DEFAULT_CLOUD_MODELS, MODEL_ID_PATTERN, CloudConnection, LocalConnection, ModelConnection
 
 CLOUD_ENDPOINTS = {
     "openai": "https://api.openai.com/v1",
     "anthropic": "https://api.anthropic.com",
-    "gemini": "https://generativelanguage.googleapis.com",
+    "gemini": "https://generativelanguage.googleapis.com/v1beta",
+    "mistral": "https://api.mistral.ai/v1",
     "openrouter": "https://openrouter.ai/api/v1",
 }
+
+
+def _clean_gemini_model(raw_model: str) -> str:
+    return raw_model.removeprefix("gemini/").removeprefix("models/")
 
 
 class ModelUnavailable(Exception):
@@ -19,6 +24,83 @@ class ModelUnavailable(Exception):
 
 class ModelKeyRejected(ModelUnavailable):
     """The upstream model endpoint rejected authentication."""
+
+
+class ModelRateLimited(ModelUnavailable):
+    """The upstream model endpoint rate-limited the request."""
+
+
+def describe_outbound_request(
+    connection: ModelConnection, system: str, prompt: str, *, max_tokens: int,
+) -> dict[str, Any]:
+    """Return a secret-redacted representation of the outbound HTTP request sent to the model provider."""
+    if isinstance(connection, LocalConnection):
+        headers: dict[str, str] = {"Content-Type": "application/json"}
+        if connection.api_key is not None:
+            headers["Authorization"] = "Bearer [REDACTED]"
+        return {
+            "method": "POST",
+            "url": f"{connection.base_url}/chat/completions",
+            "headers": headers,
+            "body": {
+                "model": connection.model or "default",
+                "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+                "max_tokens": max_tokens,
+                "stream": False,
+            },
+        }
+
+    provider = connection.provider
+    raw_model = connection.model or DEFAULT_CLOUD_MODELS[provider]
+    if provider == "anthropic":
+        return {
+            "method": "POST",
+            "url": f"{CLOUD_ENDPOINTS['anthropic']}/v1/messages",
+            "headers": {
+                "Content-Type": "application/json",
+                "x-api-key": "[REDACTED]",
+                "anthropic-version": "2023-06-01",
+            },
+            "body": {
+                "model": raw_model.removeprefix("anthropic/"),
+                "system": system,
+                "messages": [{"role": "user", "content": prompt}],
+                "max_tokens": max_tokens,
+            },
+        }
+    if provider == "gemini":
+        gmodel = _clean_gemini_model(raw_model)
+        return {
+            "method": "POST",
+            "url": f"{CLOUD_ENDPOINTS['gemini']}/models/{gmodel}:generateContent",
+            "headers": {
+                "Content-Type": "application/json",
+                "x-goog-api-key": "[REDACTED]",
+            },
+            "body": {
+                "systemInstruction": {"parts": [{"text": system}]},
+                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                "generationConfig": {"maxOutputTokens": max_tokens},
+            },
+        }
+    sent_model = (
+        raw_model
+        if (provider == "openrouter" and raw_model == "openrouter/auto")
+        else raw_model.removeprefix(provider + "/")
+    )
+    return {
+        "method": "POST",
+        "url": f"{CLOUD_ENDPOINTS[provider]}/chat/completions",
+        "headers": {
+            "Content-Type": "application/json",
+            "Authorization": "Bearer [REDACTED]",
+        },
+        "body": {
+            "model": sent_model,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+            "max_tokens": max_tokens,
+        },
+    }
 
 
 class ModelGatewayPort(Protocol):
@@ -42,8 +124,13 @@ class ModelGateway:
                 content = await self._local(connection, messages, max_tokens)
         except Exception as exc:
             status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else getattr(exc, "status_code", None)
-            if status in (401, 403):
+            err_text = str(exc).lower()
+            if status in (401, 403) or (
+                status == 400 and ("api_key_invalid" in err_text or "api key not valid" in err_text)
+            ):
                 raise ModelKeyRejected from None
+            if status == 429 or type(exc).__name__ == "RateLimitError":
+                raise ModelRateLimited from None
             raise ModelUnavailable("The model request failed.") from None
         if not isinstance(content, str) or not content.strip():
             raise ModelUnavailable("The model returned no text.")
@@ -57,7 +144,13 @@ class ModelGateway:
         litellm.telemetry = False
         litellm.turn_off_message_logging = True
         provider = connection.provider
-        model = provider + "/" + connection.model.removeprefix(provider + "/")
+        raw_model = connection.model or DEFAULT_CLOUD_MODELS[provider]
+        if provider == "gemini":
+            model = "gemini/" + _clean_gemini_model(raw_model)
+        elif provider == "openrouter" and raw_model == "openrouter/auto":
+            model = "openrouter/openrouter/auto"
+        else:
+            model = provider + "/" + raw_model.removeprefix(provider + "/")
         result = await litellm.acompletion(
             model=model,
             messages=messages,
@@ -70,6 +163,34 @@ class ModelGateway:
         )
         return result.choices[0].message.content
 
+    async def resolve_local_model(self, connection: LocalConnection) -> str:
+        if connection.model:
+            return connection.model
+        headers = {}
+        if connection.api_key is not None:
+            headers["Authorization"] = f"Bearer {connection.api_key.get_secret_value()}"
+        try:
+            async with httpx.AsyncClient(
+                transport=self._local_transport, timeout=httpx.Timeout(5, connect=3),
+                follow_redirects=False, trust_env=False,
+            ) as client:
+                response = await client.get(connection.base_url + "/models", headers=headers)
+            if response.status_code == 200:
+                items = response.json().get("data")
+                if isinstance(items, list):
+                    for item in items:
+                        mid = item.get("id") if isinstance(item, dict) else None
+                        if (
+                            isinstance(mid, str)
+                            and 1 <= len(mid) <= 180
+                            and MODEL_ID_PATTERN.fullmatch(mid)
+                            and not any(part in ("", ".", "..") for part in mid.split("/"))
+                        ):
+                            return mid
+        except (httpx.HTTPError, ValueError):
+            pass
+        return "default"
+
     async def _local(self, connection: LocalConnection, messages: list[dict], max_tokens: int) -> str:
         headers = {}
         if connection.api_key is not None:
@@ -81,7 +202,7 @@ class ModelGateway:
             result = await client.post(
                 connection.base_url + "/chat/completions",
                 headers=headers,
-                json={"model": connection.model, "messages": messages, "max_tokens": max_tokens, "stream": False},
+                json={"model": connection.model or "default", "messages": messages, "max_tokens": max_tokens, "stream": False},
             )
             result.raise_for_status()
         return result.json()["choices"][0]["message"]["content"]

@@ -15,9 +15,10 @@ from ..local_accounts import AccountSession, LocalAccounts, require_local_reques
 from ..needs_analysis import initialize_needs, pending_field, record_reply
 from ..research_models import NeedsAnswer, Research, ResearchRequest
 from ..research_store import ResearchStore
+from ..scraping.engine import DiscoveryCoordinator
 from .config import ConnectionStatus, LocalConnection, ModelConnection, connection_adapter, is_loopback
 from .discovery import DiscoverSources, DiscoveryUnavailable
-from .gateway import ModelGateway, ModelGatewayPort, ModelKeyRejected, ModelUnavailable
+from .gateway import ModelGateway, ModelGatewayPort, ModelKeyRejected, ModelRateLimited, ModelUnavailable, describe_outbound_request
 from .profiles import ModelProfile, ModelProfiles
 from .research import BRIEF_PROMPT, SOURCE_PROMPT, DraftedBrief, ExtractedResearch, ModelResearchInput, ground_candidates
 from .sessions import COOKIE_NAME, ModelSession, ModelSessions
@@ -67,6 +68,7 @@ def agent_model_router(
     sessions: ModelSessions | None = None,
     specialists: SpecialistAdapters | None = None,
     discover_sources: DiscoverSources | None = None,
+    coordinator: DiscoveryCoordinator | None = None,
 ) -> APIRouter:
     client = gateway or ModelGateway()
     registry = sessions or ModelSessions()
@@ -123,6 +125,8 @@ def agent_model_router(
                 if connection.api_key is None else "The model provider rejected the API key."
             )
             raise HTTPException(502, detail) from None
+        except ModelRateLimited:
+            raise HTTPException(429, "The model provider rate limit was reached. Wait a moment and try again.") from None
         except (ModelUnavailable, TimeoutError):
             raise HTTPException(502, "The model could not respond. Check the endpoint, model ID, and key.") from None
         key = connection.api_key
@@ -181,6 +185,19 @@ def agent_model_router(
         await run_in_threadpool(profiles.save, owner, profile)
         return await run_in_threadpool(profiles.load, owner)
 
+    @router.post("/profiles/remove")
+    async def remove_profile(request: Request, response: Response, owner: ProfileOwner) -> list[ModelProfile]:
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            data = await request.body()
+            if len(data) > 2048:
+                raise HTTPException(413, "Model profile input is too large.")
+            profile = ModelProfile.model_validate_json(data)
+        except ValidationError:
+            raise HTTPException(422, "Specify a valid saved model preset to remove.") from None
+        await run_in_threadpool(profiles.remove, owner, profile)
+        return await run_in_threadpool(profiles.load, owner)
+
     @router.post("/research", status_code=201)
     async def draft_model_research(payload: ResearchRequest, request: Request, response: Response, account: Account) -> Research:
         response.headers["Cache-Control"] = "no-store"
@@ -193,7 +210,7 @@ def agent_model_router(
         except ValidationError:
             raise HTTPException(502, "The model returned an invalid brief. Try again with a clearer request.") from None
         research = Research(request=payload.request, mode="model", brief=draft.brief, follow_up=draft.follow_up, test=payload.test)
-        initialize_needs(research)
+        initialize_needs(research, preserve_model_question=True)
         await run_in_threadpool(store.create, research, workspace_owner(account))
         request.state.audit_target = research.id
         return research
@@ -230,7 +247,7 @@ def agent_model_router(
             draft = DraftedBrief.model_validate_json(_model_json(text))
         except ValidationError:
             raise HTTPException(502, "The model could not interpret that reply. Try again or edit your brief.") from None
-        record_reply(research, payload, field, draft.brief)
+        record_reply(research, payload, field, draft.brief, preserve_model_question=True)
         if not await run_in_threadpool(store.save, research, revision, owner):
             raise HTTPException(409, "Research changed in another request. Reload and retry.")
         return research
@@ -248,6 +265,13 @@ def agent_model_router(
         sources = payload.sources if payload else None
         if sources is None:
             if discover_sources is None:
+                if coordinator is not None:
+                    await coordinator.start_discovery(research_id, owner, session.connection)
+                    task = coordinator._tasks.get(research_id)
+                    if task is not None:
+                        await task
+                    reloaded = await run_in_threadpool(load_research, research_id, owner)
+                    return reloaded[0]
                 raise HTTPException(503, "Product search is not configured. Your confirmed brief is saved.")
             try:
                 sources = await discover_sources(research.brief)
@@ -297,14 +321,47 @@ def agent_model_router(
                 raise HTTPException(413, "Model connection input is too large.")
             connection = connection_adapter.validate_json(payload)
         except ValidationError:
+            try:
+                raw_obj = json.loads(payload)
+            except ValueError:
+                raw_obj = None
+            if isinstance(raw_obj, dict):
+                safe_body = {
+                    k: ("[REDACTED]" if k == "api_key" and v else v)
+                    for k, v in raw_obj.items()
+                    if k in ("mode", "provider", "model", "base_url", "api_key")
+                }
+                request.state.audit_http_request = {
+                    "method": "POST",
+                    "url": request.url.path,
+                    "headers": {"Content-Type": "application/json"},
+                    "body": safe_body,
+                }
             raise HTTPException(422, "Check the provider, model ID, key, or permitted local endpoint.") from None
-        await call_model(connection, "Reply with the word OK.", "Connection test", tokens=64)
+        if isinstance(connection, LocalConnection) and not connection.model:
+            resolver = getattr(client, "resolve_local_model", None)
+            resolved = await resolver(connection) if resolver else "default"
+            connection = connection.model_copy(update={"model": resolved})
+        request.state.audit_http_request = describe_outbound_request(
+            connection, "Reply with the word OK.", "Connection test", max_tokens=256,
+        )
+        await call_model(connection, "Reply with the word OK.", "Connection test", tokens=256)
         token, session = registry.connect(connection, request.cookies.get(COOKIE_NAME), account.id if account else None)
         response.headers["Cache-Control"] = "no-store"
         response.set_cookie(
             COOKIE_NAME, token, httponly=True, samesite="strict", secure=request.url.scheme == "https",
-            path="/api/agent-model",
+            path="/api",
         )
+        return session.status()
+
+    @router.post("/session/test")
+    async def test_session(request: Request, response: Response, account: Account) -> ConnectionStatus:
+        session = connected_session(request, account)
+        response.headers["Cache-Control"] = "no-store"
+        request.state.audit_http_request = describe_outbound_request(
+            session.connection, "Reply with the word OK.", "Connection test", max_tokens=256,
+        )
+        await call_model(session.connection, "Reply with the word OK.", "Connection test", tokens=256)
         return session.status()
 
     @router.delete("/session")
@@ -314,7 +371,7 @@ def agent_model_router(
         response.headers["Cache-Control"] = "no-store"
         response.delete_cookie(
             COOKIE_NAME, httponly=True, samesite="strict", secure=request.url.scheme == "https",
-            path="/api/agent-model",
+            path="/api",
         )
         return ConnectionStatus(connected=False)
 

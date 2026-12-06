@@ -1,0 +1,133 @@
+"""Cross-source product identity matching, variant guard, deduplication, and conflict detection."""
+
+from __future__ import annotations
+
+import re
+
+from ..budget_intent import normalized
+from .models import NormalizedCandidate
+
+_STOP = {
+    "tv", "smart", "inch", "inches", "in", "4k", "uhd", "led", "hd", "fhd", "the", "and", "with",
+    "televizyon", "akilli", "akıllı", "ekran", "cm", "gb", "tb", "ram", "ssd", "laptop", "notebook",
+    "dizustu", "dizüstü", "bilgisayar", "kulaklik", "kulaklık", "bluetooth", "wireless", "uydu", "alicili",
+}
+
+
+def _tokens(text: str) -> list[str]:
+    return [t for t in re.findall(r"[a-z0-9]+", normalized(text)) if t not in _STOP]
+
+
+def _model_tokens(*texts: str | None) -> set[str]:
+    out: set[str] = set()
+    for text in texts:
+        for tok in _tokens(text or ""):
+            if len(tok) >= 4 and re.search(r"\d", tok) and re.search(r"[a-z]", tok):
+                out.add(tok)
+    return out
+
+
+def _screen_sizes(name: str) -> set[str]:
+    return {m.group(1) for m in re.finditer(r"\b(\d{2})(?:\s*(?:in[cç]?|inch|\"|″|ekran))?\b", normalized(name)) if 24 <= int(m.group(1)) <= 115}
+
+
+def _storage_sizes(name: str) -> set[str]:
+    return {m.group(1) for m in re.finditer(r"\b(\d{2,4})\s*(?:gb|tb)\b", normalized(name))}
+
+
+def same_normalized_product(a: NormalizedCandidate, b: NormalizedCandidate) -> bool:
+    """True only when identifiers match reliably and key variants (screen size, storage) agree."""
+    sa, sb = _screen_sizes(a.name), _screen_sizes(b.name)
+    if sa and sb and sa != sb:
+        return False
+    sta, stb = _storage_sizes(a.name), _storage_sizes(b.name)
+    if sta and stb and sta != stb:
+        return False
+
+    ga = re.sub(r"\D", "", a.gtin or "")
+    gb = re.sub(r"\D", "", b.gtin or "")
+    if len(ga) >= 8 and len(gb) >= 8:
+        return ga == gb
+
+    ma = _model_tokens(a.name, a.model_code)
+    mb = _model_tokens(b.name, b.model_code)
+    if ma and mb:
+        for x in ma:
+            for y in mb:
+                if x == y or (min(len(x), len(y)) >= 5 and (x in y or y in x)):
+                    return True
+        return False
+
+    ta, tb = set(_tokens(a.name)), set(_tokens(b.name))
+    if not ta or not tb:
+        return False
+    return (len(ta & tb) / len(ta | tb)) >= 0.80
+
+
+def _spec_sig_val(val: float | str | bool | None, display: str) -> str:
+    if isinstance(val, float):
+        return f"{val:.1f}"
+    if isinstance(val, bool):
+        return "true" if val else "false"
+    return " ".join(normalized(str(val or display)).split())
+
+
+def merge_normalized_candidates(items: list[NormalizedCandidate]) -> tuple[list[NormalizedCandidate], int, int]:
+    """Merge duplicate candidates across sources and mark conflicting verified attributes."""
+    merged: list[NormalizedCandidate] = []
+    dupes = 0
+
+    for item in items:
+        target = next((existing for existing in merged if same_normalized_product(existing, item)), None)
+        if target is None:
+            merged.append(item.model_copy(deep=True))
+            continue
+
+        dupes += 1
+        if not target.brand and item.brand:
+            target.brand = item.brand
+        if not target.model_code and item.model_code:
+            target.model_code = item.model_code
+        if not target.gtin and item.gtin:
+            target.gtin = item.gtin
+        if not target.image_url and item.image_url:
+            target.image_url = item.image_url
+        if not target.product_url and item.product_url:
+            target.product_url = item.product_url
+
+        existing_specs = {(s.key, s.display_value.casefold(), s.source_url) for s in target.specs}
+        for sp in item.specs:
+            sig = (sp.key, sp.display_value.casefold(), sp.source_url)
+            if sig not in existing_specs:
+                existing_specs.add(sig)
+                target.specs.append(sp)
+
+        existing_offers = {(round(o.price_try, 2), o.seller or "", o.offer_url or o.observed_on) for o in target.offers}
+        for ov in item.offers:
+            sig = (round(ov.price_try, 2), ov.seller or "", ov.offer_url or ov.observed_on)
+            if sig not in existing_offers:
+                existing_offers.add(sig)
+                target.offers.append(ov)
+        target.offers.sort(key=lambda o: o.price_try)
+        if target.offers:
+            target.seller = target.offers[0].seller
+
+        target.source_ids = list(dict.fromkeys([*target.source_ids, *item.source_ids]))
+        target.source_urls = list(dict.fromkeys([*target.source_urls, *item.source_urls]))
+        target.unmapped.extend(item.unmapped)
+
+    conflicts_count = 0
+    for cand in merged:
+        by_key: dict[str, set[str]] = {}
+        for sp in cand.specs:
+            if sp.verification == "verified":
+                by_key.setdefault(sp.key, set()).add(_spec_sig_val(sp.normalized_value, sp.display_value))
+        cand.conflicts = sorted(k for k, vals in by_key.items() if len(vals) > 1)
+        conflicts_count += len(cand.conflicts)
+        if cand.conflicts:
+            conflict_set = set(cand.conflicts)
+            for sp in cand.specs:
+                if sp.key in conflict_set and sp.verification == "verified":
+                    sp.verification = "conflicting"
+
+    return merged, dupes, conflicts_count

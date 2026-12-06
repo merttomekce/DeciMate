@@ -1,0 +1,132 @@
+"""Pure Pydantic data structures shared across planners, adapters, normalizers, matchers, and engine."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+
+class RawSpec(BaseModel):
+    label: str
+    value: str
+    origin: Literal["structured", "description_text", "api"] = "structured"
+
+
+class RawOffer(BaseModel):
+    price: float | None = None
+    currency: str = "TRY"
+    seller: str | None = None
+    url: str | None = None
+    availability: str | None = None
+
+
+class RawProductListing(BaseModel):
+    source_key: str
+    source_name: str
+    name: str
+    url: str
+    page_url: str
+    image_url: str | None = None
+    brand: str | None = None
+    model_code: str | None = None
+    gtin: str | None = None
+    description: str | None = None
+    specs: list[RawSpec] = Field(default_factory=list)
+    offers: list[RawOffer] = Field(default_factory=list)
+    retrieved_at: datetime
+    detail_level: Literal["listing", "detail"] = "listing"
+    aggregator: bool = False
+
+
+class SourcePlanStep(BaseModel):
+    source_key: str
+    adapter: str
+    method: Literal["category_listing", "keyword_search", "api_search"]
+    category: str
+    paths: list[str] = Field(default_factory=list)
+    queries: list[str] = Field(default_factory=list)
+    filters: dict[str, Any] = Field(default_factory=dict)
+    max_pages: int = 1
+    detail_limit: int = 5
+
+
+class SkippedSourceInfo(BaseModel):
+    source_key: str
+    reason: str
+
+
+class DiscoveryPlan(BaseModel):
+    category: str
+    target_attributes: list[str]
+    queries: list[str]
+    steps: list[SourcePlanStep]
+    skipped: list[SkippedSourceInfo] = Field(default_factory=list)
+
+
+class NormalizedSpec(BaseModel):
+    key: str
+    display_label: str
+    display_value: str
+    normalized_value: float | str | bool | None = None
+    unit: str | None = None
+    raw_name: str
+    raw_value: str
+    source_id: str
+    source_label: str
+    source_url: str
+    checked_at: datetime
+    verification: Literal["verified", "inferred", "conflicting"] = "verified"
+    confidence: float = 0.85
+
+
+class NormalizedOffer(BaseModel):
+    price_try: float
+    raw_value: str
+    seller: str | None = None
+    offer_url: str | None = None
+    source_id: str
+    source_label: str
+    observed_on: str
+    checked_at: datetime
+    verification: Literal["verified", "conflicting"] = "verified"
+    confidence: float = 0.85
+
+
+class UnmappedSpec(BaseModel):
+    source_id: str
+    source_label: str
+    source_url: str
+    raw_name: str
+    raw_value: str
+    checked_at: datetime
+
+
+class NormalizedCandidate(BaseModel):
+    name: str
+    brand: str | None = None
+    model_code: str | None = None
+    gtin: str | None = None
+    image_url: str | None = None
+    product_url: str | None = None
+    seller: str | None = None
+    note: str = ""
+    source_ids: list[str] = Field(default_factory=list)
+    source_urls: list[str] = Field(default_factory=list)
+    offers: list[NormalizedOffer] = Field(default_factory=list)
+    specs: list[NormalizedSpec] = Field(default_factory=list)
+    unmapped: list[UnmappedSpec] = Field(default_factory=list)
+    conflicts: list[str] = Field(default_factory=list)
+
+
+class SourceExecutionResult(BaseModel):
+    source_key: str
+    status: str  # ok | partial | blocked | robots_blocked | credentials_missing | error
+    method: str | None = None
+    requests_made: int = 0
+    products_discovered: int = 0
+    products_extracted: int = 0
+    extraction_failures: int = 0
+    error: str | None = None
+    notes: list[str] = Field(default_factory=list)

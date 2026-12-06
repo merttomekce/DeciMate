@@ -1,0 +1,210 @@
+"""Cimri robots-compliant category adapter.
+
+Compliance notes:
+* cimri.com/robots.txt disallows /arama, ?q=, ?sort=, ?filtre=, ?minPrice, ?maxPrice, ?marka=, and /api/.
+* Only permitted category paths are requested. Anti-bot security verification challenges (HTTP 403)
+  propagate as AccessRestrictedError without retry or bypass.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+from urllib.parse import urljoin, urlparse
+
+from ...research_models import Brief
+from ..html_parse import extract_jsonld_objects, extract_next_data, extract_product_cards, parse_price_try
+from ..http import RequestBudget, ScrapingHttpClient
+from ..models import RawOffer, RawProductListing, RawSpec, SourcePlanStep
+from .base import AdapterMetadata, SourceConfigRecord, listings_from_itemlist
+
+DEFAULT_CATEGORY_PATHS: dict[str, str] = {
+    "television": "/televizyon",
+    "laptop": "/dizustu-bilgisayar",
+    "smartphone": "/cep-telefonlari",
+    "headphones": "/kulaklik",
+    "monitor": "/monitor",
+}
+
+
+def _walk_next(node: Any, *, base: str, page_url: str, source: SourceConfigRecord, retrieved_at: Any, out: list[RawProductListing], seen: set[str]) -> None:
+    if isinstance(node, dict):
+        title = node.get("title") or node.get("name") or node.get("productTitle")
+        slug = node.get("url") or node.get("slug") or node.get("path")
+        price = parse_price_try(node.get("minPrice") or node.get("price"))
+        if isinstance(title, str) and len(title.strip()) >= 4 and price and isinstance(slug, str) and slug.strip():
+            abs_u = urljoin(base + "/", slug.lstrip("/"))
+            if abs_u not in seen:
+                seen.add(abs_u)
+                img = node.get("imageUrl") or node.get("image")
+                img_u = urljoin(base, str(img)) if isinstance(img, str) and img.strip() else None
+                specs = [
+                    RawSpec(label=str(sp["name"]), value=str(sp["value"]), origin="structured")
+                    for sp in (node.get("specs") or [])
+                    if isinstance(sp, dict) and sp.get("name") and sp.get("value") is not None
+                ]
+                out.append(
+                    RawProductListing(
+                        source_key=source.key,
+                        source_name=source.name,
+                        name=title.strip(),
+                        url=abs_u,
+                        page_url=page_url,
+                        image_url=img_u,
+                        brand=str(node["brandName"]).strip() if isinstance(node.get("brandName"), str) else None,
+                        specs=specs,
+                        offers=[RawOffer(price=price, currency="TRY", url=abs_u)],
+                        retrieved_at=retrieved_at,
+                        detail_level="listing",
+                        aggregator=True,
+                    )
+                )
+        for v in node.values():
+            _walk_next(v, base=base, page_url=page_url, source=source, retrieved_at=retrieved_at, out=out, seen=seen)
+    elif isinstance(node, list):
+        for elem in node:
+            _walk_next(elem, base=base, page_url=page_url, source=source, retrieved_at=retrieved_at, out=out, seen=seen)
+
+
+def _extract_cimri(raw_html: str, *, base: str, page_url: str, source: SourceConfigRecord, retrieved_at: Any) -> list[RawProductListing]:
+    found = listings_from_itemlist(
+        extract_jsonld_objects(raw_html),
+        source_key=source.key,
+        source_name=source.name,
+        page_url=page_url,
+        retrieved_at=retrieved_at,
+        aggregator=True,
+    )
+    if found:
+        return found
+    nd = extract_next_data(raw_html)
+    if nd:
+        out: list[RawProductListing] = []
+        _walk_next(nd, base=base, page_url=page_url, source=source, retrieved_at=retrieved_at, out=out, seen=set())
+        if out:
+            return out
+    return [
+        RawProductListing(
+            source_key=source.key,
+            source_name=source.name,
+            name=c["name"],
+            url=c["url"],
+            page_url=page_url,
+            image_url=c.get("image_url"),
+            offers=[RawOffer(price=c["price"], currency="TRY", url=c["url"])] if c.get("price") else [],
+            retrieved_at=retrieved_at,
+            detail_level="listing",
+            aggregator=True,
+        )
+        for c in extract_product_cards(raw_html, page_url)
+    ]
+
+
+class CimriAdapter:
+    meta = AdapterMetadata(
+        key="cimri",
+        name="Cimri Category Reader",
+        description="Robots-compliant category reader for Cimri (reports anti-bot challenges without bypass).",
+        access_method="structured_html",
+        supports_categories=["television", "laptop", "smartphone", "headphones", "monitor"],
+        supports_keyword_search=False,
+        requires_credentials=False,
+        default_config={
+            "min_interval": 3.5,
+            "max_pages": 1,
+            "detail_limit": 4,
+            "category_paths": DEFAULT_CATEGORY_PATHS,
+        },
+    )
+
+    def allowed_hosts(self, source: SourceConfigRecord) -> set[str]:
+        host = (urlparse(source.base_url).hostname or "www.cimri.com").lower()
+        return {host, "www.cimri.com", "cimri.com"}
+
+    def credentials_status(self, source: SourceConfigRecord) -> tuple[bool, str | None]:
+        return True, None
+
+    def plan_step(
+        self,
+        source: SourceConfigRecord,
+        brief: Brief,
+        queries: list[str],
+        detail_limit: int,
+    ) -> SourcePlanStep | None:
+        cfg = source.config or {}
+        cat_paths = {**DEFAULT_CATEGORY_PATHS, **(cfg.get("category_paths") or {})}
+        path = cat_paths.get(brief.category)
+        if not path:
+            return None
+        return SourcePlanStep(
+            source_key=source.key,
+            adapter=self.meta.key,
+            method="category_listing",
+            category=brief.category,
+            paths=[path],
+            queries=queries[:2],
+            max_pages=1,
+            detail_limit=min(detail_limit, int(cfg.get("detail_limit", 4))),
+        )
+
+    async def discover(
+        self,
+        client: ScrapingHttpClient,
+        source: SourceConfigRecord,
+        step: SourcePlanStep,
+        budget: RequestBudget,
+    ) -> tuple[list[RawProductListing], list[str]]:
+        cfg = source.config or {}
+        min_interval = max(float(cfg.get("min_interval", 3.5)), 2.5)
+        base = source.base_url.rstrip("/")
+        listings: list[RawProductListing] = []
+        for path in step.paths:
+            url = urljoin(base + "/", path.lstrip("/"))
+            res = await client.get(url, allowed_hosts=self.allowed_hosts(source), min_interval=min_interval, budget=budget)
+            listings.extend(_extract_cimri(res.text, base=base, page_url=res.final_url, source=source, retrieved_at=res.retrieved_at))
+        notes = [] if listings else ["Category page returned HTTP 200 without extractable product cards."]
+        return listings, notes
+
+    async def enrich_url(
+        self,
+        client: ScrapingHttpClient,
+        source: SourceConfigRecord,
+        product_url: str,
+        budget: RequestBudget,
+    ) -> RawProductListing | None:
+        return None
+
+    async def test_connection(
+        self,
+        client: ScrapingHttpClient,
+        source: SourceConfigRecord,
+        category: str = "television",
+        query: str | None = None,
+    ) -> dict[str, Any]:
+        cfg = source.config or {}
+        cat_paths = {**DEFAULT_CATEGORY_PATHS, **(cfg.get("category_paths") or {})}
+        path = cat_paths.get(category) or next(iter(cat_paths.values()), None)
+        if not path:
+            return {"ok": False, "status": "error", "error": f"No category path for '{category}'."}
+        base = source.base_url.rstrip("/")
+        target = urljoin(base + "/", path.lstrip("/"))
+        res = await client.get(
+            target,
+            allowed_hosts=self.allowed_hosts(source),
+            min_interval=max(float(cfg.get("min_interval", 3.5)), 2.5),
+            budget=RequestBudget(2),
+            use_cache=False,
+        )
+        found = _extract_cimri(res.text, base=base, page_url=res.final_url, source=source, retrieved_at=res.retrieved_at)
+        return {
+            "ok": len(found) > 0,
+            "status": "operational" if found else "error",
+            "robots_allowed": True,
+            "url": res.final_url,
+            "http_status": res.status,
+            "listings_found": len(found),
+            "sample_products": [
+                {"name": x.name, "brand": x.brand, "price": min((o.price for o in x.offers if o.price), default=None), "url": x.url, "specs_count": len(x.specs)}
+                for x in found[:5]
+            ],
+            "error": None if found else "No product listings extracted.",
+        }

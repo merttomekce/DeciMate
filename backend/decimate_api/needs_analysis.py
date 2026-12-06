@@ -63,7 +63,7 @@ def _record_reading(research: Research, extracted: Brief) -> None:
         ))
 
 
-def initialize_needs(research: Research) -> None:
+def initialize_needs(research: Research, *, preserve_model_question: bool = False) -> None:
     extracted = research.brief
     intent = read_budget(research.request)
     research.brief = budget_reading(_optional_reading(extracted, research.request), intent)
@@ -74,6 +74,14 @@ def initialize_needs(research: Research) -> None:
     field, question = next_question(research)
     if field is not None:
         research.needs_field, research.follow_up = field, question
+    elif (
+        preserve_model_question
+        and research.follow_up
+        and not research.brief.requirements
+        and not research.brief.use_cases
+        and research.brief.min_screen_inches is None
+    ):
+        research.needs_field = "model"
     else:
         research.follow_up = None
     _record_reading(research, extracted)
@@ -130,9 +138,17 @@ def _price_conflict(brief: Brief, intent: BudgetIntent) -> bool:
     )
 
 
-def record_reply(research: Research, payload: NeedsAnswer, field: NeedsField, extracted: Brief) -> None:
+def record_reply(
+    research: Research,
+    payload: NeedsAnswer,
+    field: NeedsField,
+    extracted: Brief,
+    *,
+    preserve_model_question: bool = False,
+) -> None:
     question = research.follow_up
     message = payload.answer or ""
+    model_question = research.follow_up if preserve_model_question else None
     intent = read_budget(message, reply=field == "budget")
     original = research.pending_brief or research.brief
     updated = _merge(original, extracted, intent, message, clear_ceiling=payload.answer is None and field == "budget")
@@ -151,6 +167,17 @@ def record_reply(research: Research, payload: NeedsAnswer, field: NeedsField, ex
         research.brief_version += 1
     research.brief = updated
     research.needs_field, research.follow_up = next_question(research)
+    if (
+        research.follow_up is None
+        and preserve_model_question
+        and model_question
+        and model_question != question
+        and len(research.needs_turns) < 3
+        and not research.brief.requirements
+        and not research.brief.use_cases
+    ):
+        research.needs_field = "model"
+        research.follow_up = model_question
     _record_reading(research, extracted)
 
 

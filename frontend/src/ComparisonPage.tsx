@@ -1,0 +1,165 @@
+import { useEffect, useState } from "react";
+
+import { categoryLabel, fetchComparison, type ComparisonData, type Research, type ResearchSummary } from "./research";
+
+export function ComparisonPage({
+  research,
+  sessions,
+  chatUrl,
+  shortlistUrl,
+  busy,
+  onOpen,
+}: {
+  research: Research | null;
+  sessions: ResearchSummary[];
+  chatUrl: string;
+  shortlistUrl: string;
+  busy: boolean;
+  onOpen: (id: string) => void;
+}) {
+  const [data, setData] = useState<ComparisonData | null>(null);
+  const [onlyDifferences, setOnlyDifferences] = useState(false);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+
+  const researchId = research?.id ?? null;
+  const candidateFingerprint = research
+    ? research.candidates.map((c) => `${c.id}:${c.status}:${c.on_shortlist}:${c.evidence.length}:${c.attributes.length}`).join("|")
+    : "";
+
+  useEffect(() => {
+    if (!researchId) {
+      setData(null);
+      return;
+    }
+    const controller = new AbortController();
+    setLoading(true);
+    setError("");
+    void fetchComparison(researchId, controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted) setData(res);
+      })
+      .catch((problem) => {
+        if (!controller.signal.aborted) setError(problem instanceof Error ? problem.message : "Could not load comparison.");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [researchId, candidateFingerprint]);
+
+  const rows = (data?.rows ?? []).filter((r) => !onlyDifferences || r.has_difference);
+
+  return (
+    <section className="shortlist-page" aria-labelledby="compare-title">
+      <header className="shortlist-heading">
+        <div>
+          <h1 id="compare-title">Feature Comparison</h1>
+          <p className="muted">
+            Side-by-side category comparison of shortlisted and viable products backed by verified evidence.
+          </p>
+        </div>
+        <div className="actions">
+          <a href={shortlistUrl}>Open Shortlist</a>
+          <a href={chatUrl}>{research ? "Back to chat" : "Open research chat"}</a>
+        </div>
+      </header>
+
+      {sessions.length > 0 && (
+        <label className="shortlist-session">
+          Research conversation
+          <select value={research?.id ?? ""} onChange={(e) => onOpen(e.target.value)} disabled={busy}>
+            {!research && <option value="" disabled>Choose a conversation</option>}
+            {sessions.map((item) => (
+              <option key={item.id} value={item.id}>
+                {categoryLabel(item.category)} · {item.shortlisted} saved · {item.request.slice(0, 72)}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+
+      {!research && <p className="empty">Select a research session to compare products.</p>}
+      {loading && <p role="status">Loading comparison…</p>}
+      {error && <p className="error" role="alert">{error}</p>}
+
+      {data && data.candidates.length === 0 && (
+        <div className="panel">
+          <h2>No products to compare</h2>
+          <p className="muted">Shortlist or confirm viable products in your research chat to compare specifications side by side.</p>
+          <a href={chatUrl}>Go to conversation</a>
+        </div>
+      )}
+
+      {data && data.candidates.length > 0 && (
+        <section className="panel">
+          <div className="section-head">
+            <h2>{categoryLabel(data.category)} Comparison ({data.candidates.length})</h2>
+            <label className="check compare-diff-toggle">
+              <input type="checkbox" checked={onlyDifferences} onChange={(e) => setOnlyDifferences(e.target.checked)} />
+              Highlight differences only
+            </label>
+          </div>
+          <div className="table-scroll" tabIndex={0} aria-label="Feature comparison table">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Specification</th>
+                  {data.candidates.map((c) => (
+                    <th scope="col" key={c.id}>
+                      <div className="compare-col-head">
+                        {c.image_url && <img src={c.image_url} alt={c.name} className="compare-thumb" />}
+                        <div>
+                          {c.product_url ? (
+                            <a href={c.product_url} target="_blank" rel="noreferrer">{c.name}</a>
+                          ) : (
+                            <span>{c.name}</span>
+                          )}
+                          {(c.brand || c.model_code) && (
+                            <small className="muted" style={{ display: "block" }}>
+                              {[c.brand, c.model_code].filter(Boolean).join(" · ")}
+                            </small>
+                          )}
+                        </div>
+                      </div>
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((row) => (
+                  <tr key={row.key} className={row.has_difference ? "compare-row-diff" : undefined}>
+                    <th scope="row">
+                      {row.label}
+                      {row.has_difference && <small className="compare-diff-tag">differs</small>}
+                    </th>
+                    {data.candidates.map((c) => {
+                      const cell = row.cells[c.id];
+                      if (!cell) return <td key={c.id} className="muted">Unavailable</td>;
+                      return (
+                        <td key={c.id} className={cell.status === "unavailable" ? "muted" : undefined}>
+                          <div>
+                            {cell.display}
+                            {cell.status === "inferred" && <small className="muted"> (inferred)</small>}
+                            {cell.status === "conflicting" && <small className="error"> (conflicting)</small>}
+                          </div>
+                          {cell.source_url && (
+                            <small>
+                              <a href={cell.source_url} target="_blank" rel="noreferrer">
+                                {cell.source_label || "Source"}
+                              </a>
+                            </small>
+                          )}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+    </section>
+  );
+}

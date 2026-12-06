@@ -22,6 +22,7 @@ class ModelSession:
             mode=self.connection.mode,
             provider=self.connection.provider if isinstance(self.connection, CloudConnection) else None,
             model=self.connection.model,
+            has_api_key=self.connection.api_key is not None,
             expires_at=self.expires_at,
         )
 

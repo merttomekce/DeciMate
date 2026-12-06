@@ -55,7 +55,7 @@ export function NewResearchForm({ busy, modelConnected, onDraft }: {
             rows={3} required disabled={busy} />
           <div className="composer-footer">
             <button className="primary" disabled={busy || !request.trim()}>
-              {modelConnected ? "Find products" : "Find demo products"} <WorkspaceIcon name="arrowUp" />
+              Find products <WorkspaceIcon name="arrowUp" />
             </button>
           </div>
         </form>

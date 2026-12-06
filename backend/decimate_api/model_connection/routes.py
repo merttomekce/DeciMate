@@ -11,10 +11,10 @@ from starlette.concurrency import run_in_threadpool
 
 from ..agents.contracts import SpecialistAdapters, SpecialistUnavailable, WorkflowReport
 from ..agents.workflow import build_research_graph
-from ..decisions import complete_research, enrich_known_products, record_specialist_evidence
+from ..decisions import apply_choice, complete_research, enrich_known_products, record_specialist_evidence, select_candidate
 from ..local_accounts import AccountSession, LocalAccounts, require_local_request, workspace_owner
 from ..needs_analysis import initialize_needs, pending_field, record_advice, record_reply
-from ..research_models import Brief, NeedsAnswer, Research, ResearchRequest
+from ..research_models import Brief, DecisionRequest, NeedsAnswer, Research, ResearchRequest
 from ..preference_reviews import REVIEW_PROMPT, SemanticRetriever, preference_reviews
 from ..research_store import ResearchStore
 from ..scraping.engine import DiscoveryCoordinator
@@ -105,13 +105,16 @@ def agent_model_router(
             raise HTTPException(404, "Research session not found.")
         return saved
 
+    def specialist_workflow(research_id: str, owner: str, select_reviews: Callable[[str], str] | None):
+        if select_reviews and not (specialists or {}).get("experiences"):
+            experiences = preference_reviews(store, research_id, owner, semantic_search, select_reviews)
+            return build_research_graph(**{**(specialists or {}), "experiences": experiences})
+        return research_graph
+
     def analyze(research_id: str, owner: str, *, collect_evidence: bool = False,
                 select_reviews: Callable[[str], str] | None = None) -> AnalysisResult:
         research, revision = load_research(research_id, owner)
-        workflow = research_graph if collect_evidence and research.mode == "model" else graph
-        if collect_evidence and research.mode == "model" and select_reviews and not (specialists or {}).get("experiences"):
-            experiences = preference_reviews(store, research_id, owner, semantic_search, select_reviews)
-            workflow = build_research_graph(**{**(specialists or {}), "experiences": experiences})
+        workflow = specialist_workflow(research_id, owner, select_reviews) if collect_evidence and research.mode == "model" else graph
         try:
             output = workflow.invoke({"research": research})
         except ValueError:
@@ -249,7 +252,57 @@ def agent_model_router(
             reply = ShoppingReply.model_validate_json(_model_json(text))
         except ValidationError:
             raise HTTPException(502, "The model returned an unreadable chat reply. Try sending your message again.") from None
-        if reply.intent == "advice" and reply.response is not None:
+        if reply.intent == "investigate":
+            if not research.confirmed or not research.candidates:
+                record_advice(research, payload.answer, "Confirm your needs and find products so I can check their evidence.")
+            else:
+                loop = get_running_loop()
+
+                async def review_with_model(prompt: str) -> str:
+                    try:
+                        return _model_json(await call_model(session.connection, REVIEW_PROMPT, prompt, tokens=600))
+                    except HTTPException as exc:
+                        raise SpecialistUnavailable("Review model unavailable.") from exc
+
+                def select_reviews(prompt: str) -> str:
+                    return run_coroutine_threadsafe(review_with_model(prompt), loop).result()
+
+                workflow = specialist_workflow(research_id, owner, select_reviews)
+                try:
+                    output = await run_in_threadpool(workflow.invoke, {"research": research})
+                except ValueError:
+                    raise HTTPException(502, "A specialist returned invalid evidence.") from None
+                record_specialist_evidence(research, output["candidates"])
+                text = await call_model(
+                    session.connection,
+                    REPLY_PROMPT + " Investigation finished. Return advice with a response only.",
+                    shopping_context(research, payload.answer, output["report"].advice, investigated=True),
+                    tokens=1500,
+                )
+                try:
+                    explanation = ShoppingReply.model_validate_json(_model_json(text))
+                except ValidationError:
+                    raise HTTPException(502, "The model returned an unreadable investigation reply.") from None
+                if explanation.intent != "advice" or not explanation.response:
+                    raise HTTPException(502, "The model did not summarize the investigation.")
+                record_advice(research, payload.answer, explanation.response)
+        elif reply.intent in ("shortlist", "select"):
+            candidate = next((item for item in research.candidates if item.id == reply.candidate_id), None)
+            if not research.confirmed or candidate is None:
+                message = "Which saved product should I use? Confirm your brief before saving a choice."
+            else:
+                try:
+                    if reply.intent == "shortlist":
+                        if not candidate.on_shortlist:
+                            apply_choice(research, candidate, DecisionRequest(action="shortlist"))
+                        message = f"{candidate.name} is on your shortlist."
+                    else:
+                        select_candidate(research, candidate)
+                        message = f"{candidate.name} is saved as your final choice."
+                except ValueError as exc:
+                    message = str(exc)
+            record_advice(research, payload.answer, message)
+        elif reply.intent == "advice" and reply.response is not None:
             record_advice(research, payload.answer, reply.response)
         else:
             previous_version = research.brief_version

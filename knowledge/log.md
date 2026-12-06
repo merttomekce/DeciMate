@@ -2,6 +2,8 @@
 
 ## 2026-12-06
 
+- **Update**. Shopping chat shows sent messages immediately, displays a typing indicator during model replies, and restores the draft if the send fails.
+
 - **Update**. Connected shopping chat can delegate evidence checks to LangGraph and save shortlist or final selection actions.
 
 - **Fix**. Check the active model session on every conversation message and allow connected-model chat before brief confirmation.

@@ -84,7 +84,7 @@ export function ShoppingConversation({
       <section className="conversation-pane panel" aria-labelledby="conversation-heading">
         <header className="conversation-header">
           <h2 id="conversation-heading">Conversation</h2>
-          <a className="conversation-jump" href="#research-needs">View needs and products</a>
+          <a className="action-link conversation-jump" href="#research-needs">View needs and products</a>
         </header>
         <div className="conversation-scroll" ref={transcript} tabIndex={0} aria-label="Conversation messages"
           onScroll={(event) => {

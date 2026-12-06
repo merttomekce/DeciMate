@@ -1,3 +1,4 @@
+import { WorkspaceSelect } from "./WorkspaceSelect";
 import { useEffect, useState } from "react";
 
 import { adminDateFormat, adminError, adminRequest } from "./adminApi";
@@ -94,15 +95,15 @@ export function AdminActivity({ scope, onClearScope }: { scope: ActivityScope | 
       </div>
       <div className="admin-filters">
         <div className="admin-filter-field"><label htmlFor="activity-area">Area</label>
-        <select id="activity-area" value={area} disabled={loading} onChange={(event) => setArea(event.target.value as Area | "")}>
+        <WorkspaceSelect id="activity-area" value={area} disabled={loading} onValueChange={(value) => setArea(value as Area | "")}>
           <option value="">All areas</option>
           {Object.entries(areas).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-        </select></div>
+        </WorkspaceSelect></div>
         <div className="admin-filter-field"><label htmlFor="activity-outcome">Outcome</label>
-        <select id="activity-outcome" value={outcome} disabled={loading} onChange={(event) => setOutcome(event.target.value as Outcome | "")}>
+        <WorkspaceSelect id="activity-outcome" value={outcome} disabled={loading} onValueChange={(value) => setOutcome(value as Outcome | "")}>
           <option value="">All outcomes</option>
           {Object.entries(outcomes).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-        </select></div>
+        </WorkspaceSelect></div>
         <button type="button" disabled={loading} onClick={() => setRefresh((value) => value + 1)}>Refresh log</button>
       </div>
       {scope && <div className="shortlist-callout"><span>{scope.label}</span><button disabled={loading} onClick={onClearScope}>Clear scope</button></div>}

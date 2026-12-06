@@ -1,3 +1,4 @@
+import { WorkspaceSelect } from "./WorkspaceSelect";
 import { useEffect, useState } from "react";
 
 import { analyzeResearch, type AgentAnalysis } from "./agentModel";
@@ -82,22 +83,22 @@ export function ComparisonPage({
           </p>
         </div>
         <div className="actions">
-          <a href={shortlistUrl}>Open Shortlist</a>
-          <a href={chatUrl}>{research ? "Back to chat" : "Open research chat"}</a>
+          <a className="action-link" href={shortlistUrl}>Open Shortlist</a>
+          <a className="action-link" href={chatUrl}>{research ? "Back to chat" : "Open research chat"}</a>
         </div>
       </header>
 
       {sessions.length > 0 && (
         <label className="shortlist-session">
           Research conversation
-          <select value={research?.id ?? ""} onChange={(e) => onOpen(e.target.value)} disabled={busy}>
+          <WorkspaceSelect value={research?.id ?? ""} onValueChange={(value) => onOpen(value)} disabled={busy}>
             {!research && <option value="" disabled>Choose a conversation</option>}
             {sessions.map((item) => (
               <option key={item.id} value={item.id}>
                 {categoryLabel(item.category)} · {item.shortlisted} saved · {item.request.slice(0, 72)}
               </option>
             ))}
-          </select>
+          </WorkspaceSelect>
         </label>
       )}
 
@@ -109,7 +110,7 @@ export function ComparisonPage({
         <div className="panel">
           <h2>No products to compare</h2>
           <p className="muted">Shortlist or confirm viable products in your research chat to compare specifications side by side.</p>
-          <a href={chatUrl}>Go to conversation</a>
+          <a className="action-link" href={chatUrl}>Go to conversation</a>
         </div>
       )}
 

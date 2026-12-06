@@ -16,7 +16,7 @@ export function SettingsPage({ status, researchUrl, modelConnection }: {
           <h1 id="settings-title">Model settings</h1>
           {status.account && <p className="muted">Signed in as <strong>{status.account.username}</strong></p>}
         </div>
-        <a className="settings-back" href={fromAdmin ? "/admin?view=research" : researchUrl}>
+        <a className="action-link settings-back" href={fromAdmin ? "/admin?view=research" : researchUrl}>
           <WorkspaceIcon name="arrowLeft" />{fromAdmin ? "Back to research lab" : "Back to research"}
         </a>
       </header>

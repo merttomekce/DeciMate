@@ -1,3 +1,4 @@
+import { WorkspaceSelect } from "./WorkspaceSelect";
 import { useRef, useState } from "react";
 
 import { categories, type Brief, type Category, type Requirement } from "./research";
@@ -58,10 +59,10 @@ export function NeedsEditor({ brief, version, busy, categoryLocked, onSave, onCa
       <fieldset disabled={busy || stale}>
         <div className="needs-editor-basics">
           <label>Product
-            <select name="category" defaultValue={brief.category} disabled={categoryLocked}>
+            <WorkspaceSelect name="category" defaultValue={brief.category} disabled={categoryLocked}>
               {categories.filter(([value]) => value !== "other" || brief.category === "other").map(([value, label]) =>
                 <option key={value} value={value}>{label}</option>)}
-            </select>
+            </WorkspaceSelect>
           </label>
           <label>Minimum price (TL)<input name="floor" type="number" min={1} max={100000000} defaultValue={brief.min_budget_try ?? ""} /></label>
           <label>Maximum price (TL)<input name="ceiling" type="number" min={1} max={100000000} defaultValue={brief.budget_try ?? ""} /></label>
@@ -83,15 +84,15 @@ export function NeedsEditor({ brief, version, busy, categoryLocked, onSave, onCa
               update(item.id, { name: event.target.value })} /></label>
             <label>Value<input maxLength={240} required value={item.value} placeholder="Black, 120 cm, 16 GB…" onChange={(event) =>
               update(item.id, { value: event.target.value })} /></label>
-            <label>Condition<select value={item.comparison} onChange={(event) =>
-              update(item.id, { comparison: event.target.value as Requirement["comparison"] })}>
+            <label>Condition<WorkspaceSelect value={item.comparison} onValueChange={(value) =>
+              update(item.id, { comparison: value as Requirement["comparison"] })}>
               <option value="match">Matches</option><option value="at_most">At most</option><option value="at_least">At least</option>
-            </select></label>
-            <label>Priority<select value={item.required ? "required" : "preferred"} onChange={(event) =>
-              update(item.id, { required: event.target.value === "required" })}>
+            </WorkspaceSelect></label>
+            <label>Priority<WorkspaceSelect value={item.required ? "required" : "preferred"} onValueChange={(value) =>
+              update(item.id, { required: value === "required" })}>
               <option value="preferred">Preferred</option><option value="required">Required</option>
-            </select></label>
-            <button className="text-button" type="button" aria-label={"Remove need " + (item.name || (index + 1))}
+            </WorkspaceSelect></label>
+            <button className="subtle-action" type="button" aria-label={"Remove need " + (item.name || (index + 1))}
               onClick={() => setItems((current) => current.filter((entry) => entry.id !== item.id))}>Remove</button>
           </fieldset>
         ))}

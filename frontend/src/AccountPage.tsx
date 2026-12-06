@@ -74,7 +74,7 @@ export function AccountPage({ creating, onAuthenticated }: {
           </p>
         </section>
         <div className="auth-guest">
-          <a href={accountHref("/guest")}>Continue as guest</a>
+          <a className="action-link" href={accountHref("/guest")}>Continue as guest</a>
           <small>Guest research is shared on this device.</small>
         </div>
       </div>
@@ -118,7 +118,7 @@ export function WorkspaceAccount({ status, disabled, onSignOut }: {
       </summary>
       <div className="account-menu">
         <strong>{status.account.username}</strong>
-        {status.account.admin && <a href="/admin">Admin workspace</a>}
+        {status.account.admin && <a className="action-link" href="/admin">Admin workspace</a>}
         <button type="button" disabled={busy || disabled} onClick={() => void logout()}>
           {busy ? "Signing out…" : "Sign out"}
         </button>
@@ -170,7 +170,7 @@ export function AdminSetupPage({ onActivated }: { onActivated: (status: AccountS
               </fieldset>
             </form>
           </> : <p>Open the one-time setup link generated on this computer.</p>}
-          <a href="/login?next=admin">Sign in to an existing account</a>
+          <a className="action-link" href="/login?next=admin">Sign in to an existing account</a>
         </section>
       </div>
     </main>

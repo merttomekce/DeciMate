@@ -104,8 +104,8 @@ export function App() {
         <h1>Admin access required</h1>
         <p>Sign in with an administrator account to open this workspace.</p>
         <div className="actions">
-          <a href={account.account ? "/" : "/guest"}>Back to DeciMate</a>
-          {!account.account && <a href="/login?next=admin">Sign in</a>}
+          <a className="action-link" href={account.account ? "/" : "/guest"}>Back to DeciMate</a>
+          {!account.account && <a className="action-link" href="/login?next=admin">Sign in</a>}
         </div>
       </section>
     </main>
@@ -363,7 +363,7 @@ function Workspace({ account, onAccountChange }: {
           <button type="button" onClick={retryModelStatus}>Check again</button>
         </div>}
         {model && !connected && research && <p className="notice">
-          {research.mode === "model" ? "Reconnect your model" : "Connect a model"} in <a href={settingsUrl}>Model settings</a> for agent chat.
+          {research.mode === "model" ? "Reconnect your model" : "Connect a model"} in <a className="action-link" href={settingsUrl}>Model settings</a> for agent chat.
         </p>}
         {!research && <><p className={busy === loadingSaved ? "visually-hidden" : "live-status"} role="status">{busy}</p>
           {error && <p role="alert" className="error">{error}</p>}</>}

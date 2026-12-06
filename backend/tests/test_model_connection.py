@@ -35,6 +35,7 @@ class ModelConnectionTest(TestCase):
         self.accounts.start()
         self.local_calls = []
         self.local_status = 200
+        self.catalog_models: list[str] = []
         self.model_responses: dict[str, str] = {}
         self.discovery = AsyncMock(return_value=[])
         self.store = ResearchStore(self.database)
@@ -55,9 +56,11 @@ class ModelConnectionTest(TestCase):
         self.client = self.enterContext(TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000)))
 
     def local_model(self, request: httpx.Request) -> httpx.Response:
-        self.local_calls.append((str(request.url), request.headers.get("authorization"), json.loads(request.content)))
+        self.local_calls.append((str(request.url), request.headers.get("authorization"), json.loads(request.content) if request.content else None))
         if self.local_status != 200:
             return httpx.Response(self.local_status, json={"error": TEST_KEY})
+        if request.method == "GET" and request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": model} for model in self.catalog_models]})
         system = self.local_calls[-1][2]["messages"][0]["content"]
         content = next((value for prefix, value in self.model_responses.items() if system.startswith(prefix)), "Check the source.")
         return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
@@ -275,6 +278,49 @@ class ModelConnectionTest(TestCase):
         self.assertFalse(refreshed.json()["refresh_pending"])
         self.assertEqual(len(refreshed.json()["candidates"]), 1)
         self.assertTrue(refreshed.json()["candidates"][0]["on_shortlist"])
+
+    def test_authenticated_catalog_and_connect_save_restore_the_preset_without_its_key(self) -> None:
+        self.catalog_models = ["local-one", "local-two", TEST_KEY]
+        self.client.post("/api/account/register", json={"username": "catalog-user", "password": "test-password"})
+        profile = {"mode": "local", "base_url": "http://localhost:8001", "model": "local-two"}
+        catalog = self.client.post(f"{BASE}/models", json={**profile, "api_key": TEST_KEY})
+        self.assertEqual(catalog.status_code, 200, catalog.text)
+        self.assertEqual([item["id"] for item in catalog.json()["models"]], ["local-one", "local-two"])
+        self.assertNotIn(TEST_KEY, catalog.text)
+        self.assertEqual(self.local_calls[-1][1], f"Bearer {TEST_KEY}")
+        self.assertEqual(self.client.post(f"{BASE}/session?save_settings=true", json={**profile, "api_key": TEST_KEY}).status_code, 200)
+        reloaded = self.client.get(f"{BASE}/profiles").json()
+        self.assertEqual([(item["model"], item["base_url"]) for item in reloaded], [("local-two", "http://127.0.0.1:8001/v1")])
+        self.assertEqual(self.client.post(f"{BASE}/models", json=profile).status_code, 200)
+        self.assertEqual(self.local_calls[-1][1], f"Bearer {TEST_KEY}")
+        self.assertNotIn(TEST_KEY.encode(), self.accounts.path.read_bytes())
+
+    def test_cloud_presets_only_reuse_keys_for_the_active_provider(self) -> None:
+        with patch.object(ModelGateway, "_cloud", new_callable=AsyncMock, return_value="OK"), patch(
+            "decimate_api.model_connection.gateway.list_catalog", new_callable=AsyncMock, return_value=[],
+        ) as lookup:
+            cloud = {"mode": "cloud", "provider": "mistral", "model": "catalog-model"}
+            self.assertEqual(self.client.post(f"{BASE}/session", json={**cloud, "api_key": TEST_KEY}).status_code, 200)
+            other = {**cloud, "provider": "openai"}
+            self.assertEqual(self.client.post(f"{BASE}/models", json=other).status_code, 401)
+            self.assertEqual(self.client.post(f"{BASE}/session", json=other).status_code, 422)
+            lookup.assert_not_awaited()
+            self.assertEqual(self.client.post(f"{BASE}/models", json=cloud).status_code, 200)
+            self.assertEqual(lookup.await_args.args[2:], ("mistral", TEST_KEY))
+            self.assertEqual(self.client.post(f"{BASE}/session", json=cloud).status_code, 200)
+
+    def test_cloud_catalog_routes_only_to_the_detected_or_chosen_provider(self) -> None:
+        with patch("decimate_api.model_connection.gateway.list_catalog", new_callable=AsyncMock) as lookup:
+            lookup.return_value = [{"id": "gemini-test", "label": "Gemini Test"}]
+            unknown = self.client.post(f"{BASE}/models", json={"mode": "cloud", "api_key": TEST_KEY})
+            self.assertTrue(unknown.json()["needs_provider"])
+            lookup.assert_not_awaited()
+            gemini = self.client.post(f"{BASE}/models", json={"mode": "cloud", "api_key": "AIza-test"})
+            self.assertEqual(gemini.json()["provider"], "gemini")
+            self.assertEqual(lookup.await_args.args[2], "gemini")
+            chosen = self.client.post(f"{BASE}/models", json={"mode": "cloud", "provider": "mistral", "api_key": TEST_KEY})
+            self.assertEqual(chosen.json()["provider"], "mistral")
+            self.assertEqual(lookup.await_args.args[2], "mistral")
 
     def test_local_profiles_survive_process_restart_without_provider_keys(self) -> None:
         url = f"{BASE}/profiles"

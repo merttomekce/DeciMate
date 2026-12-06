@@ -18,7 +18,8 @@ from ..research_models import Brief, DecisionRequest, NeedsAnswer, Research, Res
 from ..preference_reviews import REVIEW_PROMPT, SemanticRetriever, preference_reviews
 from ..research_store import ResearchStore
 from ..scraping.engine import DiscoveryCoordinator
-from .config import ConnectionStatus, LocalConnection, ModelConnection, connection_adapter, is_loopback
+from .catalog import CloudCatalogRequest, ModelCatalog, catalog_adapter
+from .config import CloudConnection, ConnectionStatus, LocalConnection, ModelConnection, connection_adapter, is_loopback
 from .discovery import DiscoverSources, DiscoveryUnavailable
 from .gateway import ModelGateway, ModelGatewayPort, ModelKeyRejected, ModelRateLimited, ModelUnavailable, describe_outbound_request
 from .profiles import ModelProfile, ModelProfiles
@@ -369,6 +370,54 @@ def agent_model_router(
             raise HTTPException(409, "Research changed in another request. Reload and retry.")
         return research
 
+    def active_connection(request: Request, account: AccountSession | None) -> ModelConnection | None:
+        session = registry.get(request.cookies.get(COOKIE_NAME), account.id if account else None)
+        return session.connection if session else None
+
+    def reuse_local_key(payload: LocalConnection, request: Request, account: AccountSession | None) -> LocalConnection:
+        if payload.api_key is not None:
+            return payload
+        existing = active_connection(request, account)
+        if isinstance(existing, LocalConnection) and existing.base_url == payload.base_url:
+            return payload.model_copy(update={"api_key": existing.api_key})
+        return payload
+
+    @router.post("/models")
+    async def model_catalog(request: Request, response: Response, account: Account) -> ModelCatalog:
+        _require_safe_request(request)
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            data = await request.body()
+            if len(data) > 8192:
+                raise HTTPException(413, "Model catalog input is too large.")
+            payload = catalog_adapter.validate_json(data)
+        except ValidationError:
+            raise HTTPException(422, "Check the API key or permitted local endpoint.") from None
+        if isinstance(payload, LocalConnection):
+            payload = reuse_local_key(payload, request, account)
+        elif isinstance(payload, CloudCatalogRequest) and payload.api_key is None:
+            existing = active_connection(request, account)
+            if not isinstance(existing, CloudConnection) or payload.provider != existing.provider:
+                raise HTTPException(401, "Enter an API key for this cloud provider.")
+            payload = payload.model_copy(update={"api_key": existing.api_key})
+        catalog = getattr(client, "catalog", None)
+        if catalog is None:
+            raise HTTPException(503, "Model discovery is unavailable.")
+        try:
+            async with timeout(25):
+                return await catalog(payload)
+        except ModelKeyRejected:
+            message = (
+                "This endpoint needs an API key."
+                if isinstance(payload, LocalConnection) and not payload.api_key
+                else "The endpoint rejected the API key."
+            )
+            raise HTTPException(401, message) from None
+        except ModelRateLimited:
+            raise HTTPException(429, "Too many requests. Try loading models again shortly.") from None
+        except (ModelUnavailable, TimeoutError):
+            raise HTTPException(502, "Could not load models from this endpoint. Check the connection and try again.") from None
+
     @router.get("/session")
     async def model_status(request: Request, response: Response, account: Account) -> ConnectionStatus:
         _require_safe_request(request)
@@ -377,14 +426,19 @@ def agent_model_router(
         return session.status() if session else ConnectionStatus(connected=False)
 
     @router.post("/session")
-    async def connect(request: Request, response: Response, account: Account) -> ConnectionStatus:
+    async def connect(request: Request, response: Response, account: Account, save_settings: bool = False) -> ConnectionStatus:
         _require_safe_request(request)
         try:
             payload = await request.body()
             if len(payload) > 16_384:
                 raise HTTPException(413, "Model connection input is too large.")
-            connection = connection_adapter.validate_json(payload)
-        except ValidationError:
+            raw = json.loads(payload)
+            if isinstance(raw, dict) and raw.get("mode") == "cloud" and raw.get("api_key") is None:
+                existing = active_connection(request, account)
+                if isinstance(existing, CloudConnection) and raw.get("provider") == existing.provider:
+                    raw["api_key"] = existing.api_key
+            connection = connection_adapter.validate_python(raw)
+        except (ValidationError, ValueError):
             try:
                 raw_obj = json.loads(payload)
             except ValueError:
@@ -402,6 +456,8 @@ def agent_model_router(
                     "body": safe_body,
                 }
             raise HTTPException(422, "Check the provider, model ID, key, or permitted local endpoint.") from None
+        if isinstance(connection, LocalConnection):
+            connection = reuse_local_key(connection, request, account)
         if isinstance(connection, LocalConnection) and not connection.model:
             resolver = getattr(client, "resolve_local_model", None)
             resolved = await resolver(connection) if resolver else "default"
@@ -410,6 +466,13 @@ def agent_model_router(
             connection, "Reply with the word OK.", "Connection test", max_tokens=256,
         )
         await call_model(connection, "Reply with the word OK.", "Connection test", tokens=256)
+        if save_settings and account is not None:
+            profile = ModelProfile(
+                mode=connection.mode, model=connection.model,
+                provider=connection.provider if isinstance(connection, CloudConnection) else None,
+                base_url=connection.base_url if isinstance(connection, LocalConnection) else None,
+            )
+            await run_in_threadpool(profiles.save, account.account.id, profile)
         token, session = registry.connect(connection, request.cookies.get(COOKIE_NAME), account.id if account else None)
         response.headers["Cache-Control"] = "no-store"
         response.set_cookie(

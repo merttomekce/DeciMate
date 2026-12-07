@@ -5,7 +5,16 @@ from typing import NamedTuple, Protocol, runtime_checkable
 from .budget_intent import normalized, read_budget
 from .needs_analysis import budget_reading
 from .product_needs import parse_optional_needs
-from .research_models import AttributeEvidence, Brief, Candidate, Category, Evidence, EvidenceField, SourceDocument, now
+from .research_models import (
+    AttributeEvidence,
+    Brief,
+    Candidate,
+    Evidence,
+    EvidenceField,
+    SourceDocument,
+    normalize_category_name,
+    now,
+)
 
 
 class BriefInterpreter(Protocol):
@@ -16,13 +25,140 @@ class ResearchCatalog(Protocol):
     def discover(self, brief: Brief) -> list[Candidate]: ...
 
 
-_CATEGORY: dict[Category, str] = {
-    "television": r"\b(?:tvs?|televisions?|televizyon)\b",
-    "laptop": r"\b(?:laptops?|notebooks?|dizüstü)\b",
-    "monitor": r"\b(?:monitors?|monitör)\b",
-    "headphones": r"\b(?:headphones?|earbuds?|kulaklık)\b",
-    "smartphone": r"\b(?:smartphones?|phones?|telefon)\b",
+_CORE_CATEGORY_PATTERNS: tuple[tuple[str, str], ...] = (
+    ("television", r"\b(?:tvs?|televisions?|televizyon\w*)\b"),
+    ("laptop", r"\b(?:laptops?|notebooks?|dizüstü(?:\s+bilgisayar\w*)?)\b"),
+    ("monitor", r"\b(?:monitors?|monitör\w*)\b"),
+    ("headphones", r"\b(?:headphones?|earbuds?|earphones?|kulaklık\w*)\b"),
+    ("smartphone", r"\b(?:smartphones?|phones?|cep\s+telefon\w*|akıllı\s+telefon\w*|telefon\w*)\b"),
+)
+_ACCESSORY_SUFFIX = re.compile(
+    r"\b(?:tv|television|televizyon|laptop|notebook|monitor|monitör|phone|telefon)\s+"
+    r"(?:stands?|mounts?|arms?|bags?|backpacks?|cases?|covers?|chargers?|cables?|holsters?|"
+    r"stand[ıi]?|ask[ıi]s[ıi]?|[çc]antas[ıi]?|k[ıi]l[ıi]f[ıi]?|kolu|şarj\w*|kablosu)\b"
+)
+_EN_BUYING = re.compile(
+    r"\b(?:i'?m\s+looking\s+for|looking\s+for|searching\s+for|shopping\s+for|"
+    r"i\s+(?:am\s+)?(?:want|need|would\s+like)|i'?d\s+like|want(?:ing)?|need(?:ing)?|"
+    r"buy(?:ing)?|recommend(?:\s+me)?|find\s+me|show\s+me|get\s+me)\s+(?:(?:an|a|the|some|any)\s+)?([^.,;!?\n]+)"
+)
+_TR_BUYING = re.compile(
+    r"(?:^|[.,;!?\n])\s*([^.,;!?\n]+?)\s+"
+    r"(?:arıyorum|ariyorum|istiyorum|alacağım|alacagim|bakıyorum|bakiyorum|"
+    r"lazım|lazim|gerekiyor|önerir\s*misin(?:iz)?|onerir\s*misin(?:iz)?|önerisi|onerisi|tavsiyesi|almak\s+istiyorum)\b"
+)
+_TR_USE_FOR = re.compile(r"\b(?:için|icin|bütçeyle|butceyle|bütçe\s+ile|butce\s+ile)\s+(.+)$")
+_TAIL_SPLIT = re.compile(
+    r"\s*(?:\b(?:for|with|under|below|above|over|around|about|at\s+most|at\s+least|max(?:imum)?|min(?:imum)?|no\s+price|"
+    r"that\s+(?:is|has|can|supports?)|which\s+(?:is|has|can)|who|without|"
+    r"için|icin|altı|alti|altında|altinda|üstü|ustu|üzeri|uzeri|civar[ıi]nda|civari|bütçe\w*|butce\w*|fiyat\w*)\b|[.,;!?])"
+)
+_BUDGET_PREFIX = re.compile(
+    r"^(?:around|about|approx(?:imately)?|under|below|up\s+to|max(?:imum)?|min(?:imum)?|at\s+(?:most|least)|"
+    r"\d+(?:[.,\s]\d+)*\s*(?:k|bin|tl|try|lira)?\s*(?:₺|tl|try|lira|bütçe\w*|butce\w*)?(?:\s*(?:ile|ve|civar[ıi]\w*|alt[ıi]\w*))?|"
+    r"₺\s*\d+(?:[.,\s]\d+)*)\s+",
+)
+_COLOR_MODIFIER = re.compile(
+    r"^(?:black|white|gray|grey|silver|blue|green|red|pink|beige|purple|brown|yellow|"
+    r"siyah|beyaz|gri|gümüş|gumus|mavi|yeşil|yesil|kırmızı|kirmizi|pembe|bej|mor|kahverengi|sarı|sari)\s+"
+)
+_LEADING_FILLER = re.compile(
+    r"^(?:a|an|the|bir|yeni|new|good|best|cheap|affordable|en\s+iyi|güzel|guzel|kaliteli|uygun(?:\s+fiyatlı)?)\s+"
+)
+_NON_PRODUCT_STANDALONES = {
+    "wireless", "kablosuz", "wired", "kablolu", "bluetooth", "yes", "no", "evet", "hayır", "hayir",
+    "skip", "skipped", "geç", "gec", "no maximum", "any size", "any screen size", "fikrimi değiştirdim",
+    "changed my mind", "black", "white", "gray", "grey", "silver", "siyah", "beyaz", "gri", "red",
+    "blue", "brown", "tkl", "hot-swappable", "hotswap", "anc", "oled", "qled", "usb-c", "gaming", "movies",
 }
+
+
+def _clean_product_phrase(raw: str) -> str:
+    text = normalized(raw).strip().rstrip(".!?")
+    text = re.sub(r"^[^a-z0-9çğıöşü]+|[^a-z0-9çğıöşü]+$", "", text)
+    if not text:
+        return ""
+    text = _TAIL_SPLIT.split(text, maxsplit=1)[0].strip()
+    for _ in range(4):
+        prev = text
+        text = _BUDGET_PREFIX.sub("", text).strip()
+        text = _LEADING_FILLER.sub("", text).strip()
+        if text == prev:
+            break
+    # Strip trailing standalone price/quantity fragments
+    text = re.sub(r"\s+\d+(?:[.,]\d+)?\s*(?:tl|try|lira|k|bin|₺|cm|mm|inç|inch|inches|gb|tb|hz)\b.*$", "", text).strip()
+    words = text.split()
+    if len(words) > 1 and words[0] in ("siyah", "beyaz", "gri", "black", "white", "gray", "grey", "silver"):
+        remainder = " ".join(words[1:])
+        if any(re.search(pat, remainder) for _, pat in _CORE_CATEGORY_PATTERNS) or len(words) >= 2:
+            # Strip leading color only if followed by a known noun or multi-word product noun
+            if any(re.search(pat, remainder) for _, pat in _CORE_CATEGORY_PATTERNS):
+                text = remainder
+    text = " ".join(text.split())
+    if not text or len(text) < 2 or "?" in raw:
+        return ""
+    if text in _NON_PRODUCT_STANDALONES:
+        return ""
+    if re.fullmatch(r"[\d.,\s]+(?:k|bin|tl|try|lira|₺)?", text):
+        return ""
+    if len(text.split()) > 6:
+        return ""
+    return normalize_category_name(text)
+
+
+def detect_product_category(request: str, *, category_reply: bool = False) -> str:
+    """Dynamically detect an arbitrary Turkish or English product category from a request."""
+    text = normalized(request)
+    if not text.strip():
+        return "other"
+
+    head_clause = re.split(r"[;\n]", text, maxsplit=1)[0]
+
+    # 1. Explicit accessory compound (e.g., "tv stand", "laptop bag") before single-noun canonical matching
+    acc = _ACCESSORY_SUFFIX.search(head_clause)
+    if acc:
+        cleaned = _clean_product_phrase(acc.group(0))
+        if cleaned != "other":
+            return cleaned
+
+    # 2. Explicit buying phrase in English or Turkish
+    for pattern in (_EN_BUYING, _TR_BUYING):
+        match = pattern.search(head_clause)
+        if match:
+            raw_phrase = match.group(1)
+            candidate = _clean_product_phrase(raw_phrase)
+            if not _ACCESSORY_SUFFIX.search(normalized(raw_phrase)):
+                for core, core_pat in _CORE_CATEGORY_PATTERNS:
+                    if re.search(core_pat, candidate) or re.search(core_pat, normalized(raw_phrase)):
+                        return core
+            if candidate != "other":
+                return candidate
+
+    # 3. Canonical electronics categories mentioned anywhere in request (when not an accessory)
+    for core, core_pat in _CORE_CATEGORY_PATTERNS:
+        if re.search(core_pat, head_clause):
+            return core
+
+    # 4. Turkish contextual tail after 'için' / 'bütçeyle'
+    tr_tail = _TR_USE_FOR.search(head_clause)
+    if tr_tail:
+        candidate = _clean_product_phrase(tr_tail.group(1))
+        if candidate != "other":
+            return candidate
+
+    # 5. Short direct product phrases ("Mechanical keyboard", "Coffee machine", "Office chair", "Kahve makinesi")
+    if category_reply or (
+        len(head_clause.split()) <= 8
+        and ":" not in head_clause
+        and not re.search(r"\b(?:budget|bütçe|fiyat|price|raise|remove|instead|yerine|change|değiştir)\b", head_clause)
+    ):
+        candidate = _clean_product_phrase(head_clause)
+        if candidate != "other":
+            return candidate
+
+    return "other"
+
+
 _PREFERENCES = {
     "Movies": ("movies", "film"),
     "Gaming": ("gaming", "oyun", "ps5"),
@@ -37,10 +173,20 @@ _SCREEN = re.compile(
 _PHYSICAL_SIZE = re.compile(r'\b(?:genişlik\w*|yükseklik\w*|derinlik\w*|width|height|depth)\s*[:=]?\s*$')
 
 
-def extract_demo_brief(request: str, *, budget_reply: bool = False, screen_reply: bool = False) -> Brief:
+def extract_demo_brief(
+    request: str,
+    *,
+    budget_reply: bool = False,
+    screen_reply: bool = False,
+    category_reply: bool = False,
+) -> Brief:
     text = normalized(request)
     standalone = text.strip().rstrip(".!?")
-    category = next((name for name, pattern in _CATEGORY.items() if re.search(pattern, text)), "other")
+    category = (
+        "other"
+        if (budget_reply or screen_reply)
+        else detect_product_category(request, category_reply=category_reply)
+    )
     screen = next((match for match in _SCREEN.finditer(text) if not _PHYSICAL_SIZE.search(text[:match.start()])), None)
     if not screen and screen_reply:
         screen = re.fullmatch(r"(\d{1,3}(?:[.,]\d+)?)", standalone)

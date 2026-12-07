@@ -16,11 +16,15 @@ from ..http import RequestBudget, ScrapingHttpClient
 from ..models import RawOffer, RawProductListing, RawSpec, SourcePlanStep
 
 
+ScrapingStrategy = Literal["general", "site_specific", "official_api"]
+
+
 class AdapterMetadata(BaseModel):
     key: str
     name: str
     description: str
     access_method: Literal["structured_html", "official_api"]
+    default_strategy: ScrapingStrategy = "general"
     supports_categories: list[str] = Field(default_factory=list)
     supports_keyword_search: bool = False
     requires_credentials: bool = False
@@ -36,6 +40,7 @@ class SourceConfigRecord(BaseModel):
     enabled: bool = True
     categories: list[str] = Field(default_factory=list)
     access_method: str = "structured_html"
+    scraping_strategy: ScrapingStrategy = "general"
     config: dict[str, Any] = Field(default_factory=dict)
     notes: str = ""
     is_default: bool = False

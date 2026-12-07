@@ -6,7 +6,7 @@ Reuses existing admin authentication (``require_admin`` dependency from ``admin.
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -21,8 +21,9 @@ class SourceCreateIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     base_url: str = Field(min_length=8, max_length=300)
     adapter: str = "generic"
+    scraping_strategy: Literal["general", "site_specific", "official_api"] | None = None
     enabled: bool = False
-    categories: list[str] = Field(default_factory=lambda: ["television", "laptop", "smartphone", "headphones", "monitor"])
+    categories: list[str] = Field(default_factory=lambda: ["*"])
     config: dict[str, Any] = Field(default_factory=dict)
     notes: str = ""
 
@@ -31,6 +32,7 @@ class SourceUpdateIn(BaseModel):
     name: str | None = None
     base_url: str | None = None
     adapter: str | None = None
+    scraping_strategy: Literal["general", "site_specific", "official_api"] | None = None
     enabled: bool | None = None
     categories: list[str] | None = None
     config: dict[str, Any] | None = None
@@ -72,6 +74,7 @@ def scraping_admin_router(
                 name=body.name,
                 base_url=body.base_url,
                 adapter=body.adapter,
+                scraping_strategy=body.scraping_strategy,
                 enabled=body.enabled,
                 categories=body.categories,
                 config=body.config,

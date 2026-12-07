@@ -2,9 +2,94 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from pydantic import AwareDatetime, BaseModel, Field, HttpUrl, StringConstraints, computed_field, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    Field,
+    HttpUrl,
+    StringConstraints,
+    computed_field,
+    field_validator,
+    model_validator,
+)
 
-Category = Literal["television", "laptop", "monitor", "headphones", "smartphone", "other"]
+Category = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+
+_CANONICAL_CATEGORY_ALIASES: dict[str, str] = {
+    "tv": "television",
+    "tvs": "television",
+    "television": "television",
+    "televisions": "television",
+    "televizyon": "television",
+    "smart tv": "television",
+    "akilli tv": "television",
+    "akıllı tv": "television",
+    "laptop": "laptop",
+    "laptops": "laptop",
+    "notebook": "laptop",
+    "notebooks": "laptop",
+    "dizustu": "laptop",
+    "dizüstü": "laptop",
+    "dizustu bilgisayar": "laptop",
+    "dizüstü bilgisayar": "laptop",
+    "monitor": "monitor",
+    "monitors": "monitor",
+    "monitör": "monitor",
+    "headphones": "headphones",
+    "headphone": "headphones",
+    "earbuds": "headphones",
+    "earbud": "headphones",
+    "earphones": "headphones",
+    "kulaklik": "headphones",
+    "kulaklık": "headphones",
+    "smartphone": "smartphone",
+    "smartphones": "smartphone",
+    "phone": "smartphone",
+    "phones": "smartphone",
+    "cep telefonu": "smartphone",
+    "akilli telefon": "smartphone",
+    "akıllı telefon": "smartphone",
+    "telefon": "smartphone",
+}
+
+_EMPTY_CATEGORY_PLACEHOLDERS = {
+    "",
+    "other",
+    "diğer",
+    "diger",
+    "unknown",
+    "none",
+    "null",
+    "n/a",
+    "na",
+    "product",
+    "products",
+    "item",
+    "device",
+    "ürün",
+    "urun",
+    "cihaz",
+    "something",
+    "anything",
+    "bir şey",
+    "bir sey",
+}
+
+
+def normalize_category_name(raw: object) -> str:
+    """Normalize arbitrary English/Turkish category labels while collapsing placeholder terms to 'other'."""
+    if not isinstance(raw, str):
+        return "other"
+    cleaned = " ".join(raw.strip().split())
+    if not cleaned:
+        return "other"
+    folded = cleaned.casefold()
+    if folded in _EMPTY_CATEGORY_PLACEHOLDERS:
+        return "other"
+    canonical = _CANONICAL_CATEGORY_ALIASES.get(folded)
+    if canonical is not None:
+        return canonical
+    return folded[:80]
 CandidateStatus = Literal["active", "pending", "eliminated", "shortlisted"]
 Constraint = Literal["budget", "screen", "requirements"]
 EvidenceField = Literal["price_try", "screen_inches"]
@@ -62,6 +147,11 @@ class Brief(BaseModel):
     preferences: list[ShortText] = Field(default_factory=list, max_length=12)
     use_cases: list[ShortText] = Field(default_factory=list, max_length=12)
     requirements: list[Requirement] = Field(default_factory=list, max_length=20)
+
+    @field_validator("category", mode="before")
+    @classmethod
+    def _normalize_category(cls, value: object) -> str:
+        return normalize_category_name(value)
 
 
 class NeedsReading(BaseModel):
@@ -224,6 +314,11 @@ class ResearchSummary(BaseModel):
     request: str
     category: Category
     shortlisted: int = 0
+
+    @field_validator("category", mode="before")
+    @classmethod
+    def _normalize_summary_category(cls, value: object) -> str:
+        return normalize_category_name(value)
 
 
 class DecisionRequest(BaseModel):

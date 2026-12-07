@@ -6,14 +6,30 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel
 
+import re
+
 from .budget_intent import normalized
-from .product_needs import attribute_key, attribute_match, need_text
+from .product_needs import attribute_key, attribute_match, need_text, quantity
 from .research_models import (
     AttributeEvidence, Brief, Candidate, Constraint, Evidence, EvidenceField, Requirement, RequirementEvaluation, now,
 )
 from .scraping.attributes import canonical_attribute_key, normalize_attribute_value, parse_bool_text
 
 PRICE_MAX_AGE = timedelta(days=1)
+
+_VALUE_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "wireless": ("wireless", "kablosuz", "bluetooth", "2.4 ghz", "2.4ghz"),
+    "kablosuz": ("kablosuz", "wireless", "bluetooth", "2.4 ghz", "2.4ghz"),
+    "wired": ("wired", "kablolu"),
+    "kablolu": ("kablolu", "wired"),
+    "red": ("red", "kırmızı", "kirmizi"),
+    "blue": ("blue", "mavi"),
+    "brown": ("brown", "kahverengi"),
+}
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", normalized(text)).strip("_")
 
 
 class ConstraintCheck(BaseModel):
@@ -50,9 +66,12 @@ def _valid_source(item: Evidence) -> bool:
 def _attribute_observations(need: Requirement, candidate: Candidate) -> list[AttributeEvidence]:
     want_basic = attribute_key(need.name)
     want_canon = canonical_attribute_key(need.name)
+    want_slug = _slug(want_basic)
     return [
         fact for fact in candidate.attributes
         if attribute_key(fact.name) == want_basic
+        or _slug(fact.name) == want_slug
+        or (fact.key and fact.key == want_slug)
         or (want_canon is not None and (fact.key == want_canon or canonical_attribute_key(fact.name) == want_canon))
     ]
 
@@ -81,13 +100,21 @@ def _match_fact_value(need: Requirement, observed_value: str) -> bool | None:
                 obs_bool = True
             if exp_bool is not None and obs_bool is not None:
                 return exp_bool == obs_bool
-    if direct is False and need.comparison == "match" and canon in (
-        "processor", "gpu", "panel_type", "resolution", "operating_system", "hdr", "connectivity", "display", "camera", "comfort",
-    ):
+    if need.comparison == "match" and quantity(need.value) is None and quantity(observed_value) is None:
+        exp_bool = parse_bool_text(need.value)
+        obs_bool = parse_bool_text(observed_value)
+        if exp_bool is not None and obs_bool is not None:
+            return exp_bool == obs_bool
         want = " ".join(normalized(need.value).split())
         have = " ".join(normalized(observed_value).split())
-        if want and have and want in have:
-            return True
+        if want and have:
+            variants = _VALUE_SYNONYMS.get(want, (want,))
+            if any(re.search(rf"\b{re.escape(v)}\b", have) for v in variants):
+                return True
+            if want in have and canon in (
+                "processor", "gpu", "panel_type", "resolution", "operating_system", "hdr", "connectivity", "display", "camera", "comfort",
+            ):
+                return True
     return direct
 
 

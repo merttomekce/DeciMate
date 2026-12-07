@@ -1,5 +1,10 @@
 # Update log
 
+## 2026-12-07
+
+- **Update**. Removed the closed 5-category `Literal` product restriction across backend and frontend (`research_models.py`, `research_adapters.py`, `product_needs.py`, `model_connection/research.py`, `NeedsEditor.tsx`, `research.ts`, `App.tsx`) to support arbitrary Turkish and English product categories dynamically. Fixed multi-turn context retention (`needs_analysis.py`) so previously established categories, budgets, and features are preserved across turns, and eliminated duplicate AI + offline assistant responses in model-connected chats (`model_connection/routes.py`, `ShoppingConversation.tsx`).
+- **Update**. Redesigned automated scraping (`scraping/filters.py`, `scraping/planner.py`, `scraping/adapters/generic.py`, `scraping/adapters/site_specific.py`, `scraping/registry.py`, `scraping/engine.py`, `AdminWebScraping.tsx`) into explicit `general` (clean product search without filter interaction) vs `site_specific` (clean product search + dynamic HTML/JSON filter discovery and application without fabricating unsupported filters or falling back silently on failure) strategies, and integrated arbitrary category specifications into `compatibility.py` and `/comparison`.
+
 ## 2026-12-06
 
 - **Update**. Styled workspace option menus, page actions, and key evidence disclosures consistently across the app.

@@ -13,7 +13,7 @@ from ..agents.contracts import SpecialistAdapters, SpecialistUnavailable, Workfl
 from ..agents.workflow import build_research_graph
 from ..decisions import apply_choice, complete_research, enrich_known_products, record_specialist_evidence, select_candidate
 from ..local_accounts import AccountSession, LocalAccounts, require_local_request, workspace_owner
-from ..needs_analysis import initialize_needs, pending_field, record_advice, record_reply
+from ..needs_analysis import initialize_needs, next_question, pending_field, record_advice, record_reply
 from ..research_models import Brief, DecisionRequest, NeedsAnswer, Research, ResearchRequest
 from ..preference_reviews import REVIEW_PROMPT, SemanticRetriever, preference_reviews
 from ..research_store import ResearchStore
@@ -307,12 +307,27 @@ def agent_model_router(
             record_advice(research, payload.answer, reply.response)
         else:
             previous_version = research.brief_version
-            record_reply(research, payload, field, reply.brief or Brief())
-            if reply.response and (research.brief_version != previous_version or research.needs_field == "revision"):
-                research.needs_turns[-1].response = reply.response
-                if research.needs_field == "revision":
-                    research.needs_field = None
-                    research.follow_up = None
+            was_confirmed = research.confirmed
+            record_reply(research, payload, field, reply.brief or Brief(), model_mode=True)
+            ai_msg = reply.response or reply.follow_up
+            if was_confirmed:
+                if not research.budget_clarification and ai_msg and (
+                    research.brief_version != previous_version or research.needs_field == "revision"
+                ):
+                    if not (research.needs_turns[-1].response or "").startswith("Start a new research chat"):
+                        research.needs_turns[-1].response = ai_msg
+                        research.needs_field = None
+                        research.follow_up = None
+            elif research.budget_clarification:
+                research.needs_turns[-1].response = None
+            elif ai_msg:
+                research.needs_turns[-1].response = ai_msg
+                research.needs_field = None
+                research.follow_up = None
+            else:
+                nf, nq = next_question(research)
+                if nf is not None:
+                    research.needs_field, research.follow_up = nf, nq
         if not await run_in_threadpool(store.save, research, revision, owner):
             raise HTTPException(409, "Research changed in another request. Reload and retry.")
         return research

@@ -14,35 +14,28 @@ _CAT_TERMS: dict[str, tuple[str, str]] = {
     "television": ("televizyon", "smart TV"),
     "laptop": ("laptop dizüstü bilgisayar", "laptop"),
     "smartphone": ("akıllı telefon", "smartphone"),
-    "headphones": ("bluetooth kulaklık", "wireless headphones"),
+    "headphones": ("kulaklık", "headphones"),
     "monitor": ("monitör", "monitor"),
+    "mechanical keyboard": ("mechanical keyboard", "mekanik klavye"),
+    "wireless mouse": ("wireless mouse", "kablosuz mouse"),
+    "coffee machine": ("coffee machine", "kahve makinesi"),
+    "office chair": ("office chair", "ofis koltuğu"),
     "other": ("ürün", "product"),
 }
 
 
-def build_category_queries(brief: Brief, max_queries: int = 3) -> list[str]:
-    tr_cat, en_cat = _CAT_TERMS.get(brief.category, (brief.category, brief.category))
-    use_str = " ".join(brief.use_cases[:2]).strip()
-    extra_terms: list[str] = []
-    for req in brief.requirements:
-        canon = canonical_attribute_key(req.name)
-        if canon in ("ram", "storage", "processor", "gpu", "panel_type", "resolution", "refresh_rate", "noise_cancellation"):
-            extra_terms.append(req.value)
-    spec_hint = " ".join(extra_terms[:2]).strip()
+def build_product_search_queries(brief: Brief, max_queries: int = 2) -> list[str]:
+    """Generate clean website search queries containing ONLY product name/category — never specs or budget filters."""
+    cat = (brief.category or "product").strip()
+    if cat in _CAT_TERMS:
+        first, second = _CAT_TERMS[cat]
+        return list(dict.fromkeys(q for q in (first, second) if q))[:max_queries]
+    return [cat]
 
-    queries: list[str] = []
-    first = " ".join(part for part in (
-        f"{brief.min_screen_inches:g} inç" if brief.min_screen_inches else "",
-        spec_hint,
-        tr_cat,
-        use_str,
-    ) if part).strip()
-    if first:
-        queries.append(first)
-    if brief.budget_try is not None:
-        queries.append(f"{brief.budget_try} TL altı {tr_cat}".strip())
-    queries.append(f"best {en_cat} {use_str}".strip())
-    return list(dict.fromkeys(q for q in queries if q))[:max_queries]
+
+def build_category_queries(brief: Brief, max_queries: int = 3) -> list[str]:
+    """Return clean product-level queries without embedding specs or budget constraints."""
+    return build_product_search_queries(brief, max_queries=max_queries)
 
 
 def plan_discovery(
@@ -58,7 +51,7 @@ def plan_discovery(
         for req in brief.requirements
     ]
     target_attributes = list(dict.fromkeys([*req_keys, *category_attributes(brief.category)]))
-    queries = build_category_queries(brief)
+    queries = build_product_search_queries(brief)
 
     steps: list[SourcePlanStep] = []
     skipped: list[SkippedSourceInfo] = []
@@ -66,7 +59,13 @@ def plan_discovery(
         if not src.enabled:
             skipped.append(SkippedSourceInfo(source_key=src.key, reason="disabled"))
             continue
-        adapter = get_adapter(src.adapter)
+        effective_adapter_key = src.adapter
+        if src.access_method != "official_api" and src.adapter != "sikayetvar":
+            if src.scraping_strategy == "site_specific":
+                effective_adapter_key = "site_specific"
+            elif src.adapter == "site_specific" and src.scraping_strategy == "general":
+                effective_adapter_key = "generic"
+        adapter = get_adapter(effective_adapter_key)
         if adapter is None:
             skipped.append(SkippedSourceInfo(source_key=src.key, reason=f"unknown_adapter:{src.adapter}"))
             continue
@@ -86,6 +85,12 @@ def plan_discovery(
         if step is None:
             skipped.append(SkippedSourceInfo(source_key=src.key, reason=f"no_method_for_category:{brief.category}"))
             continue
+        strategy = (
+            "official_api"
+            if src.access_method == "official_api"
+            else ("site_specific" if src.scraping_strategy == "site_specific" else "general")
+        )
+        step = step.model_copy(update={"scraping_strategy": strategy, "adapter": adapter.meta.key})
         steps.append(step)
 
     return DiscoveryPlan(

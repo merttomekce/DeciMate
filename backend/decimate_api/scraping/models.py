@@ -44,6 +44,7 @@ class SourcePlanStep(BaseModel):
     source_key: str
     adapter: str
     method: Literal["category_listing", "keyword_search", "api_search"]
+    scraping_strategy: Literal["general", "site_specific", "official_api"] = "general"
     category: str
     paths: list[str] = Field(default_factory=list)
     queries: list[str] = Field(default_factory=list)
@@ -101,6 +102,7 @@ class UnmappedSpec(BaseModel):
     raw_name: str
     raw_value: str
     checked_at: datetime
+    origin: Literal["structured", "description_text", "api"] = "structured"
 
 
 class NormalizedCandidate(BaseModel):
@@ -124,9 +126,12 @@ class SourceExecutionResult(BaseModel):
     source_key: str
     status: str  # ok | partial | blocked | robots_blocked | credentials_missing | error
     method: str | None = None
+    scraping_strategy: str | None = None
     requests_made: int = 0
     products_discovered: int = 0
     products_extracted: int = 0
     extraction_failures: int = 0
     error: str | None = None
     notes: list[str] = Field(default_factory=list)
+    applied_filters: list[dict[str, Any]] = Field(default_factory=list)
+    unsupported_filters: list[str] = Field(default_factory=list)

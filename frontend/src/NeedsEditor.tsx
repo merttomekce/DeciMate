@@ -1,5 +1,5 @@
 import { WorkspaceSelect } from "./WorkspaceSelect";
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 
 import { categories, type Brief, type Category, type Requirement } from "./research";
 
@@ -13,6 +13,7 @@ export function NeedsEditor({ brief, version, busy, categoryLocked, onSave, onCa
   onSave: (brief: Brief, version: number) => Promise<boolean>;
   onCancel: () => void;
 }) {
+  const categoryListId = useId();
   const originalVersion = useRef(version);
   const nextId = useRef(brief.requirements.length);
   const [items, setItems] = useState<DraftItem[]>(() => brief.requirements.map((item, id) => ({ ...item, id })));
@@ -59,10 +60,21 @@ export function NeedsEditor({ brief, version, busy, categoryLocked, onSave, onCa
       <fieldset disabled={busy || stale}>
         <div className="needs-editor-basics">
           <label>Product
-            <WorkspaceSelect name="category" defaultValue={brief.category} disabled={categoryLocked}>
-              {categories.filter(([value]) => value !== "other" || brief.category === "other").map(([value, label]) =>
-                <option key={value} value={value}>{label}</option>)}
-            </WorkspaceSelect>
+            <input
+              name="category"
+              type="text"
+              maxLength={80}
+              required
+              list={categoryListId}
+              defaultValue={brief.category === "other" ? "" : brief.category}
+              disabled={categoryLocked}
+              placeholder="e.g., mechanical keyboard, laptop, coffee machine"
+            />
+            <datalist id={categoryListId}>
+              {categories.filter(([value]) => value !== "other").map(([value, label]) => (
+                <option key={value} value={value}>{label}</option>
+              ))}
+            </datalist>
           </label>
           <label>Minimum price (TL)<input name="floor" type="number" min={1} max={100000000} defaultValue={brief.min_budget_try ?? ""} /></label>
           <label>Maximum price (TL)<input name="ceiling" type="number" min={1} max={100000000} defaultValue={brief.budget_try ?? ""} /></label>

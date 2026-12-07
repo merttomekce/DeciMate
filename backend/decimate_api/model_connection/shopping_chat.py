@@ -21,7 +21,9 @@ REPLY_PROMPT = (
     "If specialist results are already supplied, answer using advice and explain any remaining evidence gaps. "
     "Products confirmed as fixtures are examples. Never claim to have checked reviews, prices, or stores beyond the records. "
     "For advice omit brief. Use intent 'update' only when the user states a requirement or answers the active question with a value. "
-    "For an update put only newly stated or explicitly changed details in brief. Preserve soft preferences such as battery life and never turn a negated use such as no gaming into a use case. "
+    "For an update put only newly stated or explicitly changed details in brief. When current_brief.category is already known, preserve it — NEVER set brief.category to 'other' and NEVER ask what product the user wants again unless current_brief.category is 'other'. "
+    "If more clarification is still helpful during an update, put that ONE follow-up directly in response (or follow_up), never both with a second question. "
+    "Preserve soft preferences such as battery life and never turn a negated use such as no gaming into a use case. "
     f"{BRIEF_FIELDS}"
     "Keep response concise, readable plain text without markdown or internal IDs in response. Return JSON only."
 )
@@ -33,6 +35,7 @@ class ShoppingReply(BaseModel):
     intent: Literal["advice", "update", "shortlist", "select", "investigate"]
     candidate_id: str | None = None
     response: ChatText | None = None
+    follow_up: ChatText | None = None
     brief: Brief | None = None
 
     @model_validator(mode="after")

@@ -13,6 +13,7 @@ type SourceConfigRecord = {
   enabled: boolean;
   categories: string[];
   access_method: string;
+  scraping_strategy?: string;
   config: Record<string, unknown>;
   notes: string;
   is_default: boolean;
@@ -33,6 +34,7 @@ type AdapterMetadata = {
   name: string;
   description: string;
   access_method: string;
+  default_strategy?: string;
   supports_categories: boolean;
   supports_keyword_search: boolean;
   requires_credentials: boolean;
@@ -151,6 +153,16 @@ function accessMethodLabel(method: string): string {
       html_public: "Public HTML",
       structured_html: "Structured HTML",
     }[method] ?? method
+  );
+}
+
+function strategyLabel(strategy?: string): string {
+  return (
+    {
+      general: "General Web Scraping",
+      site_specific: "Site-Specific (Dynamic Filters)",
+      official_api: "Official API",
+    }[strategy ?? "general"] ?? (strategy || "General Web Scraping")
   );
 }
 
@@ -352,7 +364,8 @@ export function AdminWebScraping() {
   const [newName, setNewName] = useState("");
   const [newBaseUrl, setNewBaseUrl] = useState("");
   const [newAdapter, setNewAdapter] = useState("generic");
-  const [newCategories, setNewCategories] = useState("television,laptop,smartphone,headphones");
+  const [newStrategy, setNewStrategy] = useState("general");
+  const [newCategories, setNewCategories] = useState("*");
   const [newNotes, setNewNotes] = useState("");
   const [newEnabled, setNewEnabled] = useState(true);
 
@@ -360,6 +373,7 @@ export function AdminWebScraping() {
   const [editName, setEditName] = useState("");
   const [editBaseUrl, setEditBaseUrl] = useState("");
   const [editAdapter, setEditAdapter] = useState("generic");
+  const [editStrategy, setEditStrategy] = useState("general");
   const [editCategories, setEditCategories] = useState("");
   const [editNotes, setEditNotes] = useState("");
 
@@ -426,6 +440,7 @@ export function AdminWebScraping() {
           name: newName.trim(),
           base_url: newBaseUrl.trim(),
           adapter: newAdapter,
+          scraping_strategy: newStrategy,
           categories: parseCategories(newCategories),
           notes: newNotes.trim(),
           enabled: newEnabled,
@@ -448,6 +463,7 @@ export function AdminWebScraping() {
     setEditName(src.name);
     setEditBaseUrl(src.base_url);
     setEditAdapter(src.adapter);
+    setEditStrategy(src.scraping_strategy ?? (src.access_method === "official_api" ? "official_api" : "general"));
     setEditCategories(src.categories.join(", "));
     setEditNotes(src.notes);
   }
@@ -465,6 +481,7 @@ export function AdminWebScraping() {
           name: editName.trim(),
           base_url: editBaseUrl.trim(),
           adapter: editAdapter,
+          scraping_strategy: editStrategy,
           categories: parseCategories(editCategories),
           notes: editNotes.trim(),
         }),
@@ -578,13 +595,23 @@ export function AdminWebScraping() {
           <div className="scraping-toolbar">
             <label>
               Test category
-              <WorkspaceSelect value={testCategory} onValueChange={(value) => setTestCategory(value)} aria-label="Test category">
-                {categoryOptions.map(([key, label]) => (
+              <input
+                type="text"
+                value={testCategory}
+                list="scraping-test-categories"
+                onChange={(e) => setTestCategory(e.target.value)}
+                aria-label="Test category"
+                placeholder="e.g., mechanical keyboard"
+              />
+              <datalist id="scraping-test-categories">
+                {categoryOptions.filter(([key]) => key !== "other").map(([key, label]) => (
                   <option key={key} value={key}>
                     {label}
                   </option>
                 ))}
-              </WorkspaceSelect>
+                <option value="mechanical keyboard">Mechanical keyboard</option>
+                <option value="coffee machine">Coffee machine</option>
+              </datalist>
             </label>
             <button type="button" onClick={() => void loadAll()} disabled={loading}>
               {loading ? "Refreshing…" : "Refresh"}
@@ -607,7 +634,8 @@ export function AdminWebScraping() {
                   <div className="scraping-card-title">
                     <h3>{src.name}</h3>
                     <p className="scraping-subtitle">
-                      Key: <code>{src.key}</code> · Adapter: <code>{src.adapter}</code> · {accessMethodLabel(src.access_method)}
+                      Key: <code>{src.key}</code> · Adapter: <code>{src.adapter}</code> · Strategy:{" "}
+                      <strong>{strategyLabel(src.scraping_strategy)}</strong> · {accessMethodLabel(src.access_method)}
                     </p>
                     {sourceLink ? (
                       <a className="scraping-url" href={sourceLink} target="_blank" rel="noreferrer">
@@ -727,12 +755,31 @@ export function AdminWebScraping() {
                       </label>
                       <label>
                         Adapter
-                        <WorkspaceSelect value={editAdapter} onValueChange={(value) => setEditAdapter(value)}>
+                        <WorkspaceSelect
+                          value={editAdapter}
+                          onValueChange={(value) => {
+                            setEditAdapter(value);
+                            const matched = adapters.find((a) => a.key === value);
+                            if (matched?.default_strategy) setEditStrategy(matched.default_strategy);
+                          }}
+                        >
                           {adapters.map((a) => (
                             <option key={a.key} value={a.key}>
                               {a.name} ({a.key})
                             </option>
                           ))}
+                        </WorkspaceSelect>
+                      </label>
+                      <label>
+                        Scraping strategy
+                        <WorkspaceSelect
+                          value={editStrategy}
+                          onValueChange={(value) => setEditStrategy(value)}
+                          disabled={src.access_method === "official_api"}
+                        >
+                          <option value="general">General Web Scraping (clean product search)</option>
+                          <option value="site_specific">Site-Specific (dynamic filter discovery)</option>
+                          {src.access_method === "official_api" && <option value="official_api">Official API</option>}
                         </WorkspaceSelect>
                       </label>
                       <label>
@@ -817,12 +864,27 @@ export function AdminWebScraping() {
             </label>
             <label>
               Adapter
-              <WorkspaceSelect value={newAdapter} onValueChange={(value) => setNewAdapter(value)}>
+              <WorkspaceSelect
+                value={newAdapter}
+                onValueChange={(value) => {
+                  setNewAdapter(value);
+                  const matched = adapters.find((a) => a.key === value);
+                  if (matched?.default_strategy) setNewStrategy(matched.default_strategy);
+                }}
+              >
                 {adapters.map((a) => (
                   <option key={a.key} value={a.key}>
                     {a.name} ({a.key})
                   </option>
                 ))}
+              </WorkspaceSelect>
+            </label>
+            <label>
+              Scraping strategy
+              <WorkspaceSelect value={newStrategy} onValueChange={(value) => setNewStrategy(value)}>
+                <option value="general">General Web Scraping (clean product search)</option>
+                <option value="site_specific">Site-Specific (dynamic filter discovery)</option>
+                <option value="official_api">Official API</option>
               </WorkspaceSelect>
             </label>
             <label>

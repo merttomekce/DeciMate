@@ -22,14 +22,14 @@ const savingProduct = "Saving product…";
 const phoneLayout = "(max-width: 740px)";
 const AdminWorkspace = lazy(() => import("./AdminWorkspace"));
 
-const categoryIcons = {
+const categoryIcons: Record<string, Parameters<typeof WorkspaceIcon>[0]["name"]> = {
   television: "television",
   laptop: "laptop",
   monitor: "television",
   headphones: "headphones",
   smartphone: "smartphone",
   other: "folder",
-} as const satisfies Record<ResearchSummary["category"], Parameters<typeof WorkspaceIcon>[0]["name"]>;
+};
 function setLocation(id: string | null) {
   const url = new URL(window.location.href);
   if (id) url.searchParams.set("research", id);
@@ -315,7 +315,7 @@ function Workspace({ account, onAccountChange }: {
                           void perform("Opening saved research…", () => openResearch(item.id), true);
                         } else if (window.matchMedia(phoneLayout).matches) setSavedExpanded(false);
                       }}>
-                      <span className="session-icon"><WorkspaceIcon name={categoryIcons[item.category]} /></span>
+                      <span className="session-icon"><WorkspaceIcon name={categoryIcons[item.category] ?? "folder"} /></span>
                       <span className="session-copy">
                         <span className="session-name">{item.request}</span>
                         <small>{categoryLabel(item.category)}</small>

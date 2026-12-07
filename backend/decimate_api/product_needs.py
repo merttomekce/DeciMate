@@ -15,6 +15,11 @@ _NAMES = {
     "material": ("malzeme", "materyal"),
     "refresh rate": ("yenileme hızı", "yenileme hizi"),
     "panel technology": ("panel", "panel type", "display type", "display technology", "panel tipi", "ekran teknolojisi"),
+    "connectivity": ("connection", "connection type", "bağlantı", "bağlantı tipi", "baglanti", "baglanti tipi", "interface"),
+    "switch type": ("switch", "switches", "anahtar", "switch tipi"),
+    "hot-swappable": ("hot swappable", "hotswap"),
+    "connector": ("usb-c", "usb port"),
+    "noise cancellation": ("anc", "active noise cancellation", "gürültü engelleme", "gurultu engelleme"),
     "use": ("use case", "usage", "kullanım", "kullanım amacı"),
 }
 _NAME_LOOKUP = {alias: name for name, aliases in _NAMES.items() for alias in (name, *aliases)}
@@ -66,6 +71,21 @@ _MAXIMUM = re.compile(r"\b(?:at most|no wider than|up to|max(?:imum)?|maksimum|e
 _MINIMUM = re.compile(r"\b(?:at least|min(?:imum)?|en az)\b")
 _BUDGET_UNIT = re.compile(r"\b(?:tl|lira|try)\b|₺")
 _REMOVED = re.compile(r"\b(?:ignore|remove|no longer care about|doesn.t matter|kaldır|önemli değil|fark etmez|istemiyorum)\b")
+
+_CONNECTIVITY_RULES: tuple[tuple[str, str], ...] = (
+    (r"\b(?:wireless|kablosuz)\b", "Wireless"),
+    (r"\b(?:wired|kablolu)\b", "Wired"),
+    (r"\bbluetooth\b", "Bluetooth"),
+    (r"\b(?:2\.4\s*ghz|dongle)\b", "2.4 GHz"),
+)
+_SWITCH_PATTERN = re.compile(
+    r"\b(?:(red|blue|brown|black|silver|silent|linear|tactile|clicky|kırmızı|mavi|kahverengi)\s+switches?|switches?\s*[:=]?\s*(red|blue|brown|silent|linear|tactile|clicky))\b",
+)
+_HOTSWAP_PATTERN = re.compile(r"\b(?:hot[- ]?swappable|hotswap|hot swap)\b")
+_ANC_PATTERN = re.compile(r"\b(?:anc|active noise cancell\w*|noise cancell\w*|gürültü engelle\w*|gurultu engelle\w*)\b")
+_USBC_PATTERN = re.compile(r"\b(?:usb[- ]?c|type[- ]?c)\b")
+_NEGATED_BEFORE = re.compile(r"\b(?:no|not|without|instead of|hariç|istemiyorum|olmasın)\s*$")
+_NEGATED_AFTER = re.compile(r"^\s*(?:olmasın|olmasin|değil|degil|istemiyorum|yerine)\b")
 
 
 def attribute_key(name: str) -> str:
@@ -169,6 +189,34 @@ def parse_optional_needs(request: str) -> tuple[list[str], list[Requirement]]:
         value = match["value"] or match["other_value"]
         context = _near(text, match.start(), match.end())
         items.append(_requirement(name, value, context))
+    conn_vals: list[str] = []
+    conn_context = ""
+    for pat, label in _CONNECTIVITY_RULES:
+        for match in re.finditer(pat, text):
+            before = text[:match.start()]
+            after = text[match.end():]
+            near = _near(text, match.start(), match.end())
+            if _REMOVED.search(near) or _NEGATED_BEFORE.search(before) or _NEGATED_AFTER.match(after):
+                continue
+            if label not in conn_vals:
+                conn_vals.append(label)
+                conn_context = f"{conn_context} {near}".strip()
+    if conn_vals:
+        items.append(_requirement("Connectivity", " / ".join(conn_vals), conn_context))
+    sw_match = _SWITCH_PATTERN.search(text)
+    if sw_match:
+        sw_val = (sw_match.group(1) or sw_match.group(2) or "").strip().capitalize()
+        if sw_val and not _NEGATED_BEFORE.search(text[:sw_match.start()]):
+            items.append(_requirement("Switch type", sw_val, _near(text, sw_match.start(), sw_match.end())))
+    hs_match = _HOTSWAP_PATTERN.search(text)
+    if hs_match and not _NEGATED_BEFORE.search(text[:hs_match.start()]) and not _REMOVED.search(_near(text, hs_match.start(), hs_match.end())):
+        items.append(_requirement("Hot-swappable", "Yes", _near(text, hs_match.start(), hs_match.end())))
+    anc_match = _ANC_PATTERN.search(text)
+    if anc_match and not _NEGATED_BEFORE.search(text[:anc_match.start()]) and not _REMOVED.search(_near(text, anc_match.start(), anc_match.end())):
+        items.append(_requirement("Noise cancellation", "Yes", _near(text, anc_match.start(), anc_match.end())))
+    usb_match = _USBC_PATTERN.search(text)
+    if usb_match and not _NEGATED_BEFORE.search(text[:usb_match.start()]) and not _REMOVED.search(_near(text, usb_match.start(), usb_match.end())):
+        items.append(_requirement("Connector", "USB-C", _near(text, usb_match.start(), usb_match.end())))
     for match in _PAIR.finditer(request):
         key = attribute_key(match["name"])
         value = match["value"].strip().rstrip(".!?")
@@ -195,3 +243,25 @@ def omitted_requirements(message: str, brief: Brief) -> set[str]:
         if match and _REMOVED.search(_near(text, match.start(), match.end())):
             keys.add(key)
     return keys
+
+
+def extract_reply_features(question: str | None, answer: str) -> tuple[list[Requirement], list[str]]:
+    """Capture standalone feature answers when replying to a follow-up question."""
+    cleaned = " ".join(answer.strip().rstrip(".!").split())
+    if not cleaned or "?" in cleaned:
+        return [], []
+    folded = normalized(cleaned)
+    if _BUDGET_UNIT.search(folded) or re.fullmatch(r"(?:around|about|approx\w*|yaklaşık|civarında|civari|max(?:imum)?|min(?:imum)?)?\s*\d[\d.,\s]*k?", folded):
+        return [], []
+    q_folded = normalized(question or "")
+    items: list[Requirement] = []
+    prefs: list[str] = []
+    if q_folded and any(tok in q_folded for tok in ("switch", "anahtar")):
+        sw = re.search(r"\b(red|blue|brown|black|silver|silent|linear|tactile|clicky|kırmızı|mavi|kahverengi)\b", folded)
+        if sw:
+            items.append(_requirement("Switch type", sw.group(1).capitalize(), folded))
+    # Preserve concise standalone preferences like "TKL", "Ergonomic", "Espresso", "IPS"
+    if not items and not _REMOVED.search(folded) and 2 <= len(cleaned) <= 48 and len(cleaned.split()) <= 5:
+        if folded not in _COLOR_LOOKUP and not re.search(r"\b(?:yes|no|evet|hayır|hayir|skip|geç|gec|fark etmez|anything)\b", folded):
+            prefs.append(cleaned[:1].upper() + cleaned[1:])
+    return items, prefs

@@ -107,8 +107,9 @@ async def classify_unmapped_specs(
             if dec.classification in ("irrelevant", "seller_info"):
                 ignored_count += 1
                 continue
+            allowed_set = set(allowed)
             key = canonical_attribute_key(dec.canonical_key or "") or (
-                dec.canonical_key if dec.canonical_key in CANONICAL_ATTRIBUTES else None
+                dec.canonical_key if dec.canonical_key in allowed_set or dec.canonical_key in CANONICAL_ATTRIBUTES else None
             )
             if key and key != "price_try":
                 display_val, scalar, unit = normalize_attribute_value(key, u.raw_value)
@@ -116,10 +117,15 @@ async def classify_unmapped_specs(
                     sig = (key, display_val.casefold(), u.source_url)
                     if sig not in existing_sigs:
                         existing_sigs.add(sig)
+                        disp_label = (
+                            attribute_display_label(key)
+                            if key in CANONICAL_ATTRIBUTES
+                            else (u.raw_name.strip()[:60] or attribute_display_label(key))
+                        )
                         cand.specs.append(
                             NormalizedSpec(
                                 key=key,
-                                display_label=attribute_display_label(key),
+                                display_label=disp_label,
                                 display_value=display_val,
                                 normalized_value=scalar,
                                 unit=unit,

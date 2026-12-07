@@ -9,22 +9,24 @@ from ..product_needs import attribute_key, quantity
 from ..research_models import AttributeEvidence, AttributeName, Brief, Candidate, Evidence, EvidenceField, ShortText, now
 
 BRIEF_FIELDS = (
-    "brief keys: category (television, laptop, monitor, headphones, smartphone, or other), "
+    "brief keys: category (concise lowercase product category name in the user's language or English, such as "
+    "television, laptop, monitor, headphones, smartphone, mechanical keyboard, wireless mouse, coffee machine, "
+    "camera, office chair, or any other product mentioned — use 'other' ONLY when no product has been named yet), "
     "min_budget_try (minimum TRY integer or null), budget_try (maximum TRY integer or null), "
     "min_screen_inches (number or null), and preferences (list of strings). "
     "Use use_cases (list of strings) for intended activities. Use requirements (up to 20 objects "
-    "with name, value, required, comparison) for color, size, dimensions, memory, materials, or any other stated attribute. "
+    "with name, value, required, comparison) for color, size, dimensions, memory, materials, connectivity, switch type, or any other stated attribute. "
     "Keep measurement units in value. Use comparison match, at_most, or at_least. Set required true only for explicit must-haves; "
     "treat unspecified and optional attributes as nonblocking and omit them if not provided. "
     "A minimum price is a lower bound only. Keep the maximum null unless the user states a maximum or a range. "
     "Respect explicit hard requirements. Leave unspecified or approximate limits null and record soft targets as preferences. "
 )
 BRIEF_PROMPT = (
-    "Turn the user's buying request into JSON with keys brief and follow_up. "
+    "Turn the user's buying request into JSON with keys brief and follow_up. Reply in the language of the user's request. "
     f"{BRIEF_FIELDS}"
-    "Use follow_up for ONE category-specific missing question or null (never repeat answered facts): "
-    "for headphones ask about ANC/comfort/battery/connectivity; for laptops ask about tasks/CPU/GPU/RAM/portability; "
-    "for TVs/monitors ask about screen size/panel/resolution/refresh rate/HDMI 2.1/VRR; for smartphones ask about camera/display/battery/storage. "
+    "Support ANY product category dynamically — never return 'other' when the user named a product. "
+    "Use follow_up for ONE category-specific missing question or null (never re-ask the product category if already named, and never repeat answered facts): "
+    "e.g. ask about budget and key trade-offs (connectivity/switches for keyboards, pressure/type for coffee machines, etc.). "
     "If sufficient info already exists to start search, set follow_up to null. Return JSON only."
 )
 SOURCE_PROMPT = (

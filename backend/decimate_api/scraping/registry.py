@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlparse
 
-from sqlalchemy import JSON, Boolean, DateTime, Engine, Integer, String, Text, select
+from sqlalchemy import JSON, Boolean, DateTime, Engine, Integer, String, Text, inspect, select, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from ..research_models import new_id, now as utcnow
@@ -33,6 +33,7 @@ class SourceRow(ScrapingBase):
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     categories: Mapped[list] = mapped_column(JSON, default=list)
     access_method: Mapped[str] = mapped_column(String(32), default="structured_html")
+    scraping_strategy: Mapped[str] = mapped_column(String(24), default="general")
     config: Mapped[dict] = mapped_column(JSON, default=dict)
     notes: Mapped[str] = mapped_column(Text, default="")
     is_default: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -123,8 +124,9 @@ DEFAULT_SOURCES: list[dict[str, Any]] = [
         "adapter": "akakce",
         "enabled": True,
         "is_default": True,
-        "categories": ["television", "laptop", "smartphone", "headphones", "monitor"],
+        "categories": ["*"],
         "access_method": "structured_html",
+        "scraping_strategy": "general",
         "config": {
             "min_interval": 3.0,
             "max_pages": 1,
@@ -139,7 +141,7 @@ DEFAULT_SOURCES: list[dict[str, Any]] = [
         },
         "notes": (
             "robots.txt allows category pages (/televizyon.html etc.) and /arama/?q=, while disallowing filter params "
-            "(?s=, ?c=, ?f=, ?p1=, ?p2=, ?sayfa=). Polite rate-limited requests with original retailer/product links."
+            "(?s=, ?c=, ?f=, ?p1=, ?p2=, ?sayfa=). Uses General Web Scraping with clean product keyword search."
         ),
     },
     {
@@ -151,6 +153,7 @@ DEFAULT_SOURCES: list[dict[str, Any]] = [
         "is_default": True,
         "categories": ["television", "laptop", "smartphone", "headphones", "monitor"],
         "access_method": "structured_html",
+        "scraping_strategy": "general",
         "config": {
             "min_interval": 3.5,
             "max_pages": 1,
@@ -175,8 +178,9 @@ DEFAULT_SOURCES: list[dict[str, Any]] = [
         "adapter": "amazon_tr",
         "enabled": True,
         "is_default": True,
-        "categories": ["television", "laptop", "smartphone", "headphones", "monitor", "other"],
+        "categories": ["*"],
         "access_method": "official_api",
+        "scraping_strategy": "official_api",
         "config": {"marketplace": "www.amazon.com.tr", "max_queries": 2},
         "notes": (
             "Official Amazon Creators API v1 (OAuth 2.0 + catalog/v1/searchItems). "
@@ -184,9 +188,16 @@ DEFAULT_SOURCES: list[dict[str, Any]] = [
         ),
     },
     {
-        "key": "sikayetvar", "name": "Şikayetvar", "base_url": "https://www.sikayetvar.com",
-        "adapter": "sikayetvar", "enabled": True, "is_default": True, "categories": [],
-        "access_method": "structured_html", "config": {},
+        "key": "sikayetvar",
+        "name": "Şikayetvar",
+        "base_url": "https://www.sikayetvar.com",
+        "adapter": "sikayetvar",
+        "enabled": True,
+        "is_default": True,
+        "categories": [],
+        "access_method": "structured_html",
+        "scraping_strategy": "general",
+        "config": {},
         "notes": "Reads model-specific complaint pages after product discovery. Public HTML; no API key required.",
     },
 ]
@@ -228,6 +239,7 @@ def _to_record(row: SourceRow) -> SourceConfigRecord:
         enabled=row.enabled,
         categories=list(row.categories or []),
         access_method=row.access_method,
+        scraping_strategy=getattr(row, "scraping_strategy", None) or ("official_api" if row.access_method == "official_api" else "general"),
         config=dict(row.config or {}),
         notes=row.notes or "",
         is_default=row.is_default,
@@ -251,6 +263,10 @@ class ScrapingStore:
     def start(self) -> None:
         with self.engine.begin() as connection:
             ScrapingBase.metadata.create_all(connection)
+            cols = {c["name"] for c in inspect(connection).get_columns("sources")}
+            if "scraping_strategy" not in cols:
+                connection.execute(text("ALTER TABLE sources ADD COLUMN scraping_strategy VARCHAR(24) DEFAULT 'general'"))
+                connection.execute(text("UPDATE sources SET scraping_strategy = 'official_api' WHERE access_method = 'official_api'"))
         with Session(self.engine) as db:
             self.ensure_default_sources(db)
             db.commit()
@@ -258,8 +274,17 @@ class ScrapingStore:
     def ensure_default_sources(self, db: Session) -> list[SourceConfigRecord]:
         ts = utcnow()
         existing = {s.key: s for s in db.scalars(select(SourceRow))}
+        legacy_default_cats = {
+            ("television", "laptop", "smartphone", "headphones", "monitor"),
+            ("television", "laptop", "smartphone", "headphones", "monitor", "other"),
+        }
         for spec in DEFAULT_SOURCES:
             if spec["key"] in existing:
+                row = existing[spec["key"]]
+                if spec["categories"] == ["*"] and tuple(row.categories or ()) in legacy_default_cats:
+                    row.categories = ["*"]
+                if not getattr(row, "scraping_strategy", None):
+                    row.scraping_strategy = spec.get("scraping_strategy", "general")
                 continue
             db.add(
                 SourceRow(
@@ -271,6 +296,7 @@ class ScrapingStore:
                     enabled=spec["enabled"],
                     categories=list(spec["categories"]),
                     access_method=spec["access_method"],
+                    scraping_strategy=spec.get("scraping_strategy", "general"),
                     config=dict(spec["config"]),
                     notes=spec["notes"],
                     is_default=spec["is_default"],
@@ -308,6 +334,7 @@ class ScrapingStore:
         categories: list[str],
         config: dict[str, Any],
         notes: str,
+        scraping_strategy: str | None = None,
     ) -> SourceConfigRecord:
         clean_key = key.strip().lower()
         if not _KEY_RE.match(clean_key):
@@ -319,6 +346,11 @@ class ScrapingStore:
         adp = get_adapter(adapter.strip())
         if adp is None:
             raise ValueError(f"Unknown adapter '{adapter}'.")
+        strategy = (scraping_strategy or adp.meta.default_strategy or "general").strip()
+        if strategy not in ("general", "site_specific", "official_api"):
+            raise ValueError("scraping_strategy must be 'general', 'site_specific', or 'official_api'.")
+        if adp.meta.access_method == "official_api":
+            strategy = "official_api"
         ts = utcnow()
         with Session(self.engine) as db:
             if db.scalar(select(SourceRow).where(SourceRow.key == clean_key)) is not None:
@@ -330,8 +362,9 @@ class ScrapingStore:
                 base_url=clean_url,
                 adapter=adp.meta.key,
                 enabled=bool(enabled),
-                categories=[c.strip().lower() for c in categories if c.strip()] or ["other"],
+                categories=[c.strip().lower() for c in categories if c.strip()] or ["*"],
                 access_method=adp.meta.access_method,
+                scraping_strategy=strategy,
                 config=dict(config or {}),
                 notes=notes.strip(),
                 is_default=False,
@@ -362,10 +395,17 @@ class ScrapingStore:
                     raise ValueError(f"Unknown adapter '{patch['adapter']}'.")
                 row.adapter = adp.meta.key
                 row.access_method = adp.meta.access_method
+                if "scraping_strategy" not in patch or patch["scraping_strategy"] is None:
+                    row.scraping_strategy = adp.meta.default_strategy
+            if "scraping_strategy" in patch and patch["scraping_strategy"] is not None:
+                strategy = str(patch["scraping_strategy"]).strip()
+                if strategy not in ("general", "site_specific", "official_api"):
+                    raise ValueError("scraping_strategy must be 'general', 'site_specific', or 'official_api'.")
+                row.scraping_strategy = "official_api" if row.access_method == "official_api" else strategy
             if "enabled" in patch and patch["enabled"] is not None:
                 row.enabled = bool(patch["enabled"])
             if "categories" in patch and patch["categories"] is not None:
-                row.categories = [str(c).strip().lower() for c in patch["categories"] if str(c).strip()] or ["other"]
+                row.categories = [str(c).strip().lower() for c in patch["categories"] if str(c).strip()] or ["*"]
             if "config" in patch and patch["config"] is not None:
                 if not isinstance(patch["config"], dict):
                     raise ValueError("config must be a JSON object.")

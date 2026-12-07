@@ -6,6 +6,7 @@ from typing import Any
 from urllib.parse import quote_plus, urljoin, urlparse
 
 from ...research_models import Brief
+from ..filters import build_search_url_from_discovery, discover_search_form
 from ..html_parse import extract_jsonld_objects, extract_product_cards
 from ..http import AccessRestrictedError, BudgetExceededError, NetworkFetchError, RequestBudget, RobotsDisallowedError, ScrapingHttpClient
 from ..models import RawOffer, RawProductListing, RawSpec, SourcePlanStep
@@ -23,10 +24,11 @@ from .base import (
 class GenericAdapter:
     meta = AdapterMetadata(
         key="generic",
-        name="Generic Structured Web Adapter",
-        description="Configurable robots-compliant adapter reading schema.org JSON-LD and HTML spec tables for admin-added sites.",
+        name="General Web Scraping Adapter",
+        description="Robots-compliant general adapter: discovers site search or category URLs, searches clean product terms without filter interaction.",
         access_method="structured_html",
-        supports_categories=["television", "laptop", "smartphone", "headphones", "monitor", "other"],
+        default_strategy="general",
+        supports_categories=["*"],
         supports_keyword_search=True,
         requires_credentials=False,
         default_config={
@@ -55,37 +57,29 @@ class GenericAdapter:
         cfg = source.config or {}
         cat_paths = cfg.get("category_paths") or {}
         d_limit = max(1, min(int(cfg.get("detail_limit", detail_limit)), 6))
-        filters = {"budget_try": brief.budget_try, "min_screen_inches": brief.min_screen_inches}
+        # General scraping uses clean product search only and never applies website filters
+        clean_queries = queries[:2] or [brief.category]
         if isinstance(cat_paths, dict) and cat_paths.get(brief.category):
             return SourcePlanStep(
                 source_key=source.key,
                 adapter=self.meta.key,
                 method="category_listing",
+                scraping_strategy="general",
                 category=brief.category,
                 paths=[str(cat_paths[brief.category])],
-                queries=queries[:2],
-                filters=filters,
-                detail_limit=d_limit,
-            )
-        tmpl = str(cfg.get("search_url_template") or "").strip()
-        if tmpl and "{query}" in tmpl:
-            return SourcePlanStep(
-                source_key=source.key,
-                adapter=self.meta.key,
-                method="keyword_search",
-                category=brief.category,
-                queries=queries[:2] or [brief.category],
-                filters=filters,
+                queries=clean_queries,
+                filters={},
                 detail_limit=d_limit,
             )
         return SourcePlanStep(
             source_key=source.key,
             adapter=self.meta.key,
-            method="category_listing",
+            method="keyword_search",
+            scraping_strategy="general",
             category=brief.category,
             paths=["/"],
-            queries=queries[:2],
-            filters=filters,
+            queries=clean_queries,
+            filters={},
             detail_limit=d_limit,
         )
 
@@ -101,18 +95,34 @@ class GenericAdapter:
         aggregator = bool(cfg.get("aggregator", False))
         hosts = self.allowed_hosts(source)
         base = source.base_url.rstrip("/")
-        notes: list[str] = []
+        notes: list[str] = ["strategy:general"]
+        first_query = (step.queries[0] if step.queries else step.category).strip() or "product"
 
+        prefetched_results: list[Any] = []
         if step.method == "keyword_search":
-            tmpl = str(cfg.get("search_url_template") or "")
-            urls = [urljoin(base + "/", tmpl.replace("{query}", quote_plus(q)).lstrip("/")) for q in step.queries[:2]]
+            tmpl = str(cfg.get("search_url_template") or "").strip()
+            if tmpl and "{query}" in tmpl:
+                urls = [urljoin(base + "/", tmpl.replace("{query}", quote_plus(q)).lstrip("/")) for q in step.queries[:2]]
+            else:
+                home_res = await client.get(base + "/", allowed_hosts=hosts, min_interval=min_interval, budget=budget)
+                if discover_search_form(home_res.text, home_res.final_url) is not None:
+                    discovered_url = build_search_url_from_discovery(base, home_res.text, first_query, None)
+                    notes.append(f"search_query:{first_query}")
+                    urls = [discovered_url]
+                else:
+                    # Site has no search form (static listing page like custom catalog fixture): reuse homepage HTML
+                    prefetched_results.append(home_res)
+                    urls = []
         else:
             urls = [p if p.startswith("http") else urljoin(base + "/", p.lstrip("/")) for p in step.paths]
 
         listings: list[RawProductListing] = []
         seen: set[str] = set()
+        pages = [*prefetched_results]
         for url in urls:
-            res = await client.get(url, allowed_hosts=hosts, min_interval=min_interval, budget=budget)
+            pages.append(await client.get(url, allowed_hosts=hosts, min_interval=min_interval, budget=budget))
+
+        for res in pages:
             objs = extract_jsonld_objects(res.text)
             found = listings_from_itemlist(
                 objs,
@@ -237,12 +247,13 @@ class GenericAdapter:
         category: str = "television",
         query: str | None = None,
     ) -> dict[str, Any]:
-        brief = Brief(category=category if category in ("television", "laptop", "smartphone", "headphones", "monitor") else "other")
-        step = self.plan_step(source, brief, [query or category], detail_limit=0)
+        clean_cat = (category or "product").strip() or "product"
+        brief = Brief(category=clean_cat)
+        step = self.plan_step(source, brief, [query or clean_cat], detail_limit=0)
         if step is None:
             return {"ok": False, "status": "error", "error": "Missing category_paths or search_url_template."}
         step = step.model_copy(update={"detail_limit": 0})
-        listings, notes = await self.discover(client, source, step, RequestBudget(2))
+        listings, notes = await self.discover(client, source, step, RequestBudget(3))
         return {
             "ok": len(listings) > 0,
             "status": "operational" if listings else "error",

@@ -53,6 +53,7 @@ def normalize_listing(raw: RawProductListing, source_id: str) -> NormalizedCandi
                 raw_name=sp.label,
                 raw_value=sp.value,
                 checked_at=raw.retrieved_at,
+                origin=sp.origin,
             )
         )
 

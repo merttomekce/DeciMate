@@ -5,13 +5,16 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from hashlib import sha256
+import re
 from typing import Any
 from urllib.parse import urlparse
 
+from ..budget_intent import normalized
 from ..decisions import _record_evaluation, complete_research
 from ..model_connection.config import ModelConnection
 from ..model_connection.gateway import ModelGatewayPort
-from ..research_models import AttributeEvidence, Candidate, DecisionEvent, Evidence, Research, now as utcnow
+from ..product_needs import attribute_key
+from ..research_models import AttributeEvidence, Brief, Candidate, DecisionEvent, Evidence, Research, now as utcnow
 from ..research_store import ResearchStore
 from .adapters import get_adapter
 from .adapters.sikayetvar import SikayetvarAdapter, model_identity
@@ -38,7 +41,20 @@ def _evidence_id(candidate_id: str, field: str, source_url: str, suffix: str = "
     return f"{candidate_id}-{field}-{digest}"
 
 
-def _candidate_to_domain(item: NormalizedCandidate) -> Candidate:
+_TEXT_FEATURE_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "wireless": ("wireless", "kablosuz", "bluetooth", "2.4 ghz", "2.4ghz"),
+    "kablosuz": ("kablosuz", "wireless", "bluetooth", "2.4 ghz", "2.4ghz"),
+    "wired": ("wired", "kablolu"),
+    "kablolu": ("kablolu", "wired"),
+    "bluetooth": ("bluetooth",),
+}
+
+
+def _slug_key(label: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", normalized(label)).strip("_")[:60] or "attribute"
+
+
+def _candidate_to_domain(item: NormalizedCandidate, brief: Brief | None = None) -> Candidate:
     cid = "disc-" + sha256(f"{item.gtin or ''}|{item.model_code or ''}|{item.name.casefold()}".encode()).hexdigest()[:16]
     evidence: list[Evidence] = []
     attributes: list[AttributeEvidence] = []
@@ -122,6 +138,72 @@ def _candidate_to_domain(item: NormalizedCandidate) -> Candidate:
                 confidence=sp.confidence,
             )
         )
+
+    existing_attr_sigs = {(a.key or _slug_key(a.name), a.value.casefold(), a.source_url) for a in attributes}
+    for u in item.unmapped:
+        raw_lbl = " ".join(u.raw_name.split()).strip()[:60]
+        raw_val = " ".join(u.raw_value.split()).strip()[:240]
+        if not raw_lbl or not raw_val:
+            continue
+        ukey = _slug_key(raw_lbl)
+        sig = (ukey, raw_val.casefold(), u.source_url)
+        if sig in existing_attr_sigs:
+            continue
+        existing_attr_sigs.add(sig)
+        attributes.append(
+            AttributeEvidence(
+                id=_evidence_id(cid, ukey, u.source_url, raw_val),
+                name=raw_lbl,
+                value=raw_val,
+                verification="inferred" if u.origin == "description_text" else "verified",
+                source_label=u.source_label,
+                source_url=u.source_url,
+                quote=f"{raw_lbl}: {raw_val}"[:240],
+                key=ukey,
+                raw_name=raw_lbl,
+                raw_value=raw_val,
+                source_id=u.source_id,
+                checked_at=u.checked_at,
+                confidence=0.78 if u.origin != "description_text" else 0.65,
+            )
+        )
+
+    if brief is not None and brief.requirements:
+        combined_text = f"{item.name} {item.note}".strip()
+        folded_text = normalized(combined_text)
+        source_url = item.product_url or (item.source_urls[0] if item.source_urls else None)
+        source_label = item.seller or (item.source_ids[0] if item.source_ids else "Scraped listing")
+        for req in brief.requirements:
+            req_slug = _slug_key(req.name)
+            req_basic = attribute_key(req.name)
+            if any((a.key == req_slug) or (attribute_key(a.name) == req_basic) for a in attributes):
+                continue
+            val_fold = " ".join(normalized(req.value).split())
+            if val_fold in ("yes", "true", "var", "evet"):
+                candidates_terms = [normalized(req.name)]
+            else:
+                candidates_terms = list(_TEXT_FEATURE_SYNONYMS.get(val_fold, (val_fold,)))
+            matched_term = next(
+                (t for t in candidates_terms if len(t) >= 3 and re.search(rf"\b{re.escape(t)}\b", folded_text)),
+                None,
+            )
+            if matched_term:
+                disp = req.value if val_fold not in ("yes", "true", "var", "evet") else "Yes"
+                attributes.append(
+                    AttributeEvidence(
+                        id=_evidence_id(cid, req_slug, source_url or "", matched_term),
+                        name=req.name[:60],
+                        value=disp[:240],
+                        verification="inferred",
+                        source_label=source_label,
+                        source_url=source_url,
+                        quote=combined_text[:240],
+                        key=req_slug,
+                        raw_name=req.name[:60],
+                        raw_value=matched_term[:240],
+                        confidence=0.65,
+                    )
+                )
 
     return Candidate(
         id=cid,
@@ -349,7 +431,7 @@ class DiscoveryCoordinator:
 
             for step in plan.steps:
                 src = sources_by_key[step.source_key]
-                adapter = get_adapter(src.adapter)
+                adapter = get_adapter(step.adapter)
                 if adapter is None:
                     continue
                 seq += 1
@@ -393,6 +475,8 @@ class DiscoveryCoordinator:
                 s_end = utcnow()
                 ext_failures = 0 if listings else (1 if status == "error" else 0)
                 spec_count = sum(len(l.specs) for l in listings)
+                applied_notes = [n[len("applied_filter:"):] for n in notes if n.startswith("applied_filter:")]
+                unsupported_notes = [n[len("unsupported_filter:"):] for n in notes if n.startswith("unsupported_filter:")]
 
                 self.scraping_store.record_source_run(
                     src.id,
@@ -405,8 +489,21 @@ class DiscoveryCoordinator:
                     products_discovered=len(listings),
                     products_extracted=len(listings),
                     extraction_failures=ext_failures,
-                    validation_summary={"specs_extracted": spec_count, "notes": notes},
-                    detail={"queries": step.queries, "paths": step.paths, "notes": notes},
+                    validation_summary={
+                        "specs_extracted": spec_count,
+                        "scraping_strategy": step.scraping_strategy,
+                        "applied_filters": applied_notes,
+                        "unsupported_filters": unsupported_notes,
+                        "notes": notes,
+                    },
+                    detail={
+                        "scraping_strategy": step.scraping_strategy,
+                        "queries": step.queries,
+                        "paths": step.paths,
+                        "applied_filters": applied_notes,
+                        "unsupported_filters": unsupported_notes,
+                        "notes": notes,
+                    },
                     error=error_msg,
                     cooldown_minutes=self.cooldown_minutes,
                     started_at=s_start,
@@ -420,8 +517,20 @@ class DiscoveryCoordinator:
                     agent_name=f"Adapter:{adapter.meta.name}",
                     parent_step="research_planner",
                     status="completed" if listings else "failed",
-                    input_data={"source_key": src.key, "method": step.method, "queries": step.queries, "paths": step.paths},
-                    output_data={"products_extracted": len(listings), "specs_extracted": spec_count, "notes": notes},
+                    input_data={
+                        "source_key": src.key,
+                        "scraping_strategy": step.scraping_strategy,
+                        "method": step.method,
+                        "queries": step.queries,
+                        "paths": step.paths,
+                    },
+                    output_data={
+                        "products_extracted": len(listings),
+                        "specs_extracted": spec_count,
+                        "applied_filters": applied_notes,
+                        "unsupported_filters": unsupported_notes,
+                        "notes": notes,
+                    },
                     tools_called=[f"http.get:{src.key}" if step.method != "api_search" else f"api.search:{src.key}"],
                     sources_retrieved=[{"source_key": src.key, "url": src.base_url, "count": len(listings)}],
                     validation={"valid_products": len(listings), "failures": ext_failures},
@@ -434,12 +543,15 @@ class DiscoveryCoordinator:
                         source_key=src.key,
                         status=status,
                         method=step.method,
+                        scraping_strategy=step.scraping_strategy,
                         requests_made=reqs_used,
                         products_discovered=len(listings),
                         products_extracted=len(listings),
                         extraction_failures=ext_failures,
                         error=error_msg,
                         notes=notes,
+                        applied_filters=[{"filter": item} for item in applied_notes],
+                        unsupported_filters=unsupported_notes,
                     )
                 )
                 for item in listings:
@@ -521,7 +633,7 @@ class DiscoveryCoordinator:
             sources_to_save = []
             for norm in merged:
                 existing = next((c for c in latest_state.candidates if _matches_existing_domain_candidate(c, norm)), None)
-                domain_cand = _candidate_to_domain(norm)
+                domain_cand = _candidate_to_domain(norm, latest_state.brief)
                 if existing is not None:
                     if _merge_into_existing(existing, domain_cand) > 0:
                         updated_count += 1
@@ -692,7 +804,13 @@ class DiscoveryCoordinator:
         src = self.scraping_store.get_source(source_id)
         if src is None:
             raise KeyError("Website source not found.")
-        adapter = get_adapter(src.adapter)
+        effective_key = src.adapter
+        if src.access_method != "official_api" and src.adapter != "sikayetvar":
+            if src.scraping_strategy == "site_specific":
+                effective_key = "site_specific"
+            elif src.adapter == "site_specific" and src.scraping_strategy == "general":
+                effective_key = "generic"
+        adapter = get_adapter(effective_key)
         if adapter is None:
             return {"ok": False, "status": "error", "error": f"Unknown adapter '{src.adapter}'."}
 

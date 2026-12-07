@@ -2,12 +2,22 @@ import re
 
 from .budget_intent import BudgetIntent, normalized, read_budget
 from .decisions import confirm_brief
-from .product_needs import distinct_uses, omitted_requirements, parse_optional_needs, requirement_map
+from .product_needs import (
+    distinct_uses,
+    extract_reply_features,
+    omitted_requirements,
+    parse_optional_needs,
+    requirement_map,
+)
 from .research_models import Brief, NeedsAnswer, NeedsField, NeedsReading, NeedsTurn, Research
 
 _ANY_SCREEN = re.compile(r"\b(?:any screen size|any size|no minimum screen size|ekran boyutu önemli değil|boyut fark etmez|her boyut)\b")
 _NO_MIN_PRICE = re.compile(r"\b(?:no minimum price|no price floor|alt fiyat sınırı yok|minimum fiyat şartı yok)\b")
 _REPLACE_USE = re.compile(r"\b(?:instead|now for|yerine|artık|kullanım amacım)\b")
+_CHANGE_CATEGORY = re.compile(
+    r"\b(?:instead|switch\s+to|change\s+(?:product|category)|rather\s+want|actually\s+(?:i\s+)?(?:want|need)|"
+    r"vazge[çc]tim|yerine|farkl[ıi]\s+bir\s+[üu]r[üu]n)\b"
+)
 _BUDGET_QUESTION = re.compile(r"\b(?:budget|spend|price limit|price cap|price range|bütçe\w*|harca\w*)\b")
 _ADVICE_REQUEST = re.compile(
     r"\b(?:which\b[^.!?]{0,50}\b(?:best|better|should i|recommend)|"
@@ -24,14 +34,21 @@ def next_question(research: Research) -> tuple[NeedsField | None, str | None]:
     brief = research.brief
     answers = {turn.field: turn for turn in research.needs_turns}
     budget_turn = answers.get("budget")
-    budget_intent = read_budget(budget_turn.answer or "", reply=True) if budget_turn else read_budget(research.request)
+    turn_intents = [
+        read_budget(turn.answer or "", reply=(turn.field == "budget" or len((turn.answer or "").split()) <= 5))
+        for turn in research.needs_turns
+        if turn.answer
+    ]
+    req_intent = read_budget(research.request)
+    all_intents = [req_intent, *turn_intents]
     has_budget_guidance = (
-        budget_intent.no_maximum or bool(budget_turn and budget_turn.answer is None)
-        or (brief.min_budget_try is None and budget_intent.target is not None)
+        any(bi.no_maximum for bi in all_intents)
+        or any(turn.field == "budget" and turn.answer is None for turn in research.needs_turns)
+        or (brief.min_budget_try is None and any(bi.target is not None for bi in all_intents))
     )
     if brief.category == "other":
         return "category", (
-            "Which product should I look for? A TV or a laptop, for example."
+            "Which product should I look for? A TV, a laptop, or a mechanical keyboard, for example."
             if "category" in answers else "What kind of product are you looking for?"
         )
     if research.budget_clarification or (brief.budget_try is None and not has_budget_guidance):
@@ -49,7 +66,7 @@ def next_question(research: Research) -> tuple[NeedsField | None, str | None]:
 def budget_reading(extracted: Brief, intent: BudgetIntent) -> Brief:
     floor, ceiling = extracted.min_budget_try, extracted.budget_try
     preferences = extracted.preferences
-    if intent.floor is not None or intent.ceiling is not None or intent.target is not None or intent.no_maximum or intent.ambiguous:
+    if intent.floor is not None or intent.ceiling is not None or intent.no_maximum or intent.ambiguous:
         floor, ceiling = intent.floor, intent.ceiling
     if intent.target is not None:
         label = f"Prefer a price around {intent.target:,} TL"
@@ -75,6 +92,12 @@ def _record_reading(research: Research, extracted: Brief) -> None:
 
 def initialize_needs(research: Research, *, preserve_model_question: bool = False) -> None:
     extracted = research.brief
+    if extracted.category == "other" and preserve_model_question:
+        from .research_adapters import detect_product_category
+
+        detected = detect_product_category(research.request)
+        if detected != "other":
+            extracted = extracted.model_copy(update={"category": detected})
     intent = read_budget(research.request)
     research.brief = budget_reading(_optional_reading(extracted, research.request), intent)
     floor, ceiling = research.brief.min_budget_try, research.brief.budget_try
@@ -82,17 +105,21 @@ def initialize_needs(research: Research, *, preserve_model_question: bool = Fals
     if research.budget_clarification:
         research.brief = research.brief.model_copy(update={"budget_try": None})
     field, question = next_question(research)
-    if field is not None:
+    if preserve_model_question and research.follow_up:
+        if research.budget_clarification or research.brief.category == "other":
+            research.needs_field, research.follow_up = field, question
+        elif intent.no_maximum and _BUDGET_QUESTION.search(normalized(research.follow_up)):
+            research.needs_field, research.follow_up = None, None
+        elif field is None and (
+            research.brief.requirements
+            or research.brief.use_cases
+            or research.brief.min_screen_inches is not None
+        ):
+            research.needs_field, research.follow_up = None, None
+        else:
+            research.needs_field = field or "model"
+    elif field is not None:
         research.needs_field, research.follow_up = field, question
-    elif (
-        preserve_model_question
-        and research.follow_up
-        and not (intent.no_maximum and _BUDGET_QUESTION.search(normalized(research.follow_up)))
-        and not research.brief.requirements
-        and not research.brief.use_cases
-        and research.brief.min_screen_inches is None
-    ):
-        research.needs_field = "model"
     else:
         research.follow_up = None
     _record_reading(research, extracted)
@@ -112,7 +139,16 @@ def pending_field(research: Research, payload: NeedsAnswer, *, model_chat: bool 
     return research.needs_field or next_question(research)[0] or "model"
 
 
-def _merge(original: Brief, extracted: Brief, intent: BudgetIntent, message: str, *, clear_ceiling: bool) -> Brief:
+def _merge(
+    original: Brief,
+    extracted: Brief,
+    intent: BudgetIntent,
+    message: str,
+    *,
+    clear_ceiling: bool,
+    allow_category_change: bool = False,
+    prior_question: str | None = None,
+) -> Brief:
     additions = budget_reading(_optional_reading(extracted, message), intent)
     floor = additions.min_budget_try if additions.min_budget_try is not None else original.min_budget_try
     ceiling = additions.budget_try if additions.budget_try is not None else original.budget_try
@@ -131,11 +167,32 @@ def _merge(original: Brief, extracted: Brief, intent: BudgetIntent, message: str
         *original.use_cases, *additions.use_cases,
     ]
     preferences = [*original.preferences, *additions.preferences]
+    if (
+        prior_question
+        and message.strip()
+        and not additions.requirements
+        and not additions.use_cases
+        and intent.ceiling is None
+        and intent.floor is None
+        and intent.target is None
+        and not intent.no_maximum
+    ):
+        reply_reqs, reply_prefs = extract_reply_features(prior_question, message)
+        if reply_reqs:
+            needs = requirement_map([*needs.values(), *reply_reqs])
+        if reply_prefs:
+            preferences = [*preferences, *reply_prefs]
     if replace_use:
         replaced = set(original.use_cases) - set(uses)
         preferences = [item for item in preferences if item not in replaced]
+    if original.category == "other":
+        next_category = additions.category if additions.category != "other" else "other"
+    elif additions.category != "other" and (allow_category_change or bool(_CHANGE_CATEGORY.search(normalized(message)))):
+        next_category = additions.category
+    else:
+        next_category = original.category
     return Brief(
-        category=additions.category if additions.category != "other" else original.category,
+        category=next_category,
         min_budget_try=floor, budget_try=ceiling, min_screen_inches=screen,
         preferences=list(dict.fromkeys(preferences))[:12],
         use_cases=distinct_uses(uses),
@@ -156,13 +213,22 @@ def record_reply(
     extracted: Brief,
     *,
     preserve_model_question: bool = False,
+    model_mode: bool = False,
 ) -> None:
     question = research.follow_up
     message = payload.answer or ""
     model_question = research.follow_up if preserve_model_question else None
-    intent = read_budget(message, reply=field == "budget")
+    intent = read_budget(message, reply=(field == "budget" or len(message.split()) <= 5))
     original = research.pending_brief or research.brief
-    updated = _merge(original, extracted, intent, message, clear_ceiling=payload.answer is None and field == "budget")
+    updated = _merge(
+        original,
+        extracted,
+        intent,
+        message,
+        clear_ceiling=payload.answer is None and field == "budget",
+        allow_category_change=(field == "category"),
+        prior_question=question,
+    )
     conflict = _price_conflict(updated, intent)
     turn = NeedsTurn(field=field, question=question, answer=payload.answer)
     research.needs_turns.append(turn)
@@ -177,18 +243,26 @@ def record_reply(
     if updated != research.brief:
         research.brief_version += 1
     research.brief = updated
-    research.needs_field, research.follow_up = next_question(research)
-    if (
-        research.follow_up is None
-        and preserve_model_question
-        and model_question
-        and model_question != question
-        and len(research.needs_turns) < 3
-        and not research.brief.requirements
-        and not research.brief.use_cases
-    ):
-        research.needs_field = "model"
-        research.follow_up = model_question
+    if model_mode:
+        if research.budget_clarification:
+            research.needs_field, research.follow_up = next_question(research)
+        elif research.brief.category == "other":
+            research.needs_field, research.follow_up = "category", None
+        else:
+            research.needs_field, research.follow_up = None, None
+    else:
+        research.needs_field, research.follow_up = next_question(research)
+        if (
+            research.follow_up is None
+            and preserve_model_question
+            and model_question
+            and model_question != question
+            and len(research.needs_turns) < 3
+            and not research.brief.requirements
+            and not research.brief.use_cases
+        ):
+            research.needs_field = "model"
+            research.follow_up = model_question
     _record_reading(research, extracted)
 
 

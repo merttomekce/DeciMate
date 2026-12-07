@@ -239,7 +239,7 @@ def attribute_display_label(key: str) -> str:
 
 
 def category_attributes(category: Category) -> tuple[str, ...]:
-    return CATEGORY_ATTRIBUTES.get(category, CATEGORY_ATTRIBUTES["other"])
+    return CATEGORY_ATTRIBUTES.get(category, ())
 
 
 def parse_bool_text(raw_value: str) -> bool | None:

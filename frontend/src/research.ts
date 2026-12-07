@@ -7,7 +7,7 @@ export const categories = [
   ["other", "Other"],
 ] as const;
 
-export type Category = (typeof categories)[number][0];
+export type Category = string;
 export type CandidateStatus = "active" | "pending" | "eliminated" | "shortlisted";
 export type Constraint = "budget" | "screen" | "requirements";
 export type Requirement = { name: string; value: string; required: boolean; comparison: "match" | "at_most" | "at_least" };
@@ -183,7 +183,11 @@ export function evidenceValue(item?: Evidence): string {
 }
 
 export function categoryLabel(category: Category): string {
-  return categories.find(([key]) => key === category)?.[1] ?? "Other";
+  const known = categories.find(([key]) => key === category)?.[1];
+  if (known) return known;
+  const cleaned = category.trim();
+  if (!cleaned) return "Other";
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
 }
 
 const base = "/api/research";

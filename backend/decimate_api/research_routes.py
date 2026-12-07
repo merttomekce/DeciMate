@@ -141,7 +141,12 @@ def research_router(
                 report = graph.invoke({"research": state})["report"]
                 record_advice(state, payload.answer, describe_saved_options(report.advice, state.candidates))
                 return
-            additions = extract_demo_brief(payload.answer or "", budget_reply=field == "budget", screen_reply=field == "screen")
+            additions = extract_demo_brief(
+                payload.answer or "",
+                budget_reply=field == "budget",
+                screen_reply=field == "screen",
+                category_reply=field == "category",
+            )
             record_reply(state, payload, field, additions)
 
         return mutate(research_id, owner, change)

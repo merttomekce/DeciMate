@@ -40,7 +40,14 @@ export function ShoppingConversation({
   const transcript = useRef<HTMLDivElement>(null);
   const editButton = useRef<HTMLButtonElement>(null);
   const { busy } = actions;
-  const pending = Boolean(research.follow_up && !research.needs_exhausted);
+  const lastTurnResponse = research.needs_turns.length > 0
+    ? research.needs_turns[research.needs_turns.length - 1]?.response?.trim()
+    : undefined;
+  const pending = Boolean(
+    research.follow_up &&
+    !research.needs_exhausted &&
+    research.follow_up.trim() !== lastTurnResponse,
+  );
   const canSend = !research.needs_exhausted && (modelConnected || pending || research.confirmed);
   const ready = !pending && !research.needs_exhausted && research.brief.category !== "other";
   const canRetrySearch = research.confirmed && (!research.researched || research.refresh_pending);

@@ -8,7 +8,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from .compatibility import PRICE_MAX_AGE
-from .decisions import _clear_ineligible_selection, _record_evaluation
+from .decisions import _clear_ineligible_selection, _record_evaluation, complete_research
 from .research_models import AttributeEvidence, AttributeName, Candidate, Evidence, Research, ShortText, now
 
 listings = Table(
@@ -74,7 +74,9 @@ def matching_offers(engine: Engine, research: Research, owner: str, question: st
     brief = research.brief
     if not research.confirmed or research.test or brief.category == "other":
         return []
-    query = select(*fields).where(listings.c.category == brief.category, listings.c.owner != owner)
+    query = select(listings.c.id, listings.c.details).where(
+        listings.c.category == brief.category, listings.c.owner != owner,
+    )
     if brief.budget_try:
         query = query.where(listings.c.price <= brief.budget_try)
     if brief.min_budget_try:
@@ -96,6 +98,15 @@ def matching_offers(engine: Engine, research: Research, owner: str, question: st
     known = {c.listing_id for c in research.candidates}
     return [_candidate(row.id, Offer.model_validate(row.details))
             for row in sorted(rows, key=order)[:6] if row.id not in known]
+
+
+def refresh_offers(engine: Engine, research: Research, owner: str, question: str = "") -> None:
+    local = matching_offers(engine, research, owner, question)
+    if local:
+        # A catalog refresh must not mark the web search as complete.
+        previous = research.researched, research.refresh_pending
+        complete_research(research, local, source_label="DeciMate second-hand listings")
+        research.researched, research.refresh_pending = previous
 
 
 def refresh_availability(session: Session, research: Research) -> None:

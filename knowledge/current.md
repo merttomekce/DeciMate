@@ -8,7 +8,7 @@ status: stable
 
 ## Established
 
-- [Second-hand offers](concepts/evidence.md#second-hand-offers) appear alongside web results. Signed-in members can create, review, publish and withdraw listings under Resale. The shared [design foundation](../DESIGN.md) records the black and bronze palette.
+- [Second-hand offers](concepts/evidence.md#second-hand-offers) appear alongside web results. The top navigation opens **Second Hand** as a separate area. Signed-in members can create, review, publish and withdraw listings. Shopping chat recognizes changes to the source filter independently of the buying brief. The shared [design foundation](../DESIGN.md) records the black and bronze palette.
 
 - Workspace selection menus share a themed option list. Workflow links use a common button style across account, shopping, shortlist, comparison, model settings, and administration screens.
 

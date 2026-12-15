@@ -105,6 +105,8 @@ export interface Research {
   title?: string;
   test: boolean;
   mode: "demo" | "model";
+  result_source?: "all" | "used" | "other";
+  budget_conversion?: string | null;
   brief: Brief;
   needs_field: NeedsField | null;
   needs_exhausted: boolean;
@@ -223,6 +225,8 @@ export const replyToNeeds = (id: string, payload: NeedsReply) =>
   request<Research>("/" + encodeURIComponent(id) + "/needs-reply", json("POST", payload));
 export const saveBrief = (id: string, brief: Brief, version?: number) =>
   request<Research>("/" + id + "/brief" + (version === undefined ? "" : "?version=" + version), json("PUT", brief));
+export const chooseResultSource = (id: string, source: string) =>
+  request<Research>("/" + id + "/result-source/" + encodeURIComponent(source), { method: "PUT" });
 export type ProductAction = "eliminate" | "shortlist" | "undo";
 export const saveDecision = (id: string, candidateId: string, action: ProductAction, reason?: string) =>
   request<Research>("/" + id + "/candidates/" + encodeURIComponent(candidateId) + "/decision", json("POST", { action, reason }));

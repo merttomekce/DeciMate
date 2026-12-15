@@ -7,8 +7,10 @@ from fastapi.responses import StreamingResponse
 
 from .agents.decision_support import describe_saved_options
 from .agents.workflow import build_research_graph
+from .chat_controls import apply_control, source_choice
 from .decisions import add_candidate, apply_choice, complete_research, confirm_brief, select_candidate
 from .local_accounts import LocalAccounts
+from .listings import refresh_offers
 from .passage_search import search_passages
 from .needs_analysis import asks_for_advice, initialize_needs, pending_field, record_advice, record_reply
 from .research_adapters import BriefInterpreter, DocumentCatalog, ResearchCatalog, extract_demo_brief
@@ -122,6 +124,7 @@ def research_router(
                 raise HTTPException(403, "Administrator access is required for test runs.")
         draft, follow_up = interpreter.draft(payload.request)
         state = Research(request=payload.request, brief=draft, follow_up=follow_up, test=payload.test)
+        state.result_source = source_choice(payload.request) or "all"
         initialize_needs(state)
         store.create(state, owner)
         request.state.audit_target = state.id
@@ -137,12 +140,25 @@ def research_router(
             if state.mode != "demo" and payload.answer is not None:
                 raise ValueError("Use the connected model to reply to this draft.")
             field = pending_field(state, payload)
+            if payload.answer and apply_control(store.engine, state, owner, payload.answer):
+                return
             if payload.answer and asks_for_advice(payload.answer):
                 report = graph.invoke({"research": state})["report"]
                 record_advice(state, payload.answer, describe_saved_options(report.advice, state.candidates))
                 return
             additions = extract_demo_brief(payload.answer or "", budget_reply=field == "budget", screen_reply=field == "screen")
             record_reply(state, payload, field, additions)
+
+        return mutate(research_id, owner, change)
+
+    @router.put("/{research_id}/result-source/{source}")
+    def choose_source(research_id: str, source: Literal["all", "used", "other"], owner: Owner) -> Research:
+        def change(state: Research) -> None:
+            if not state.confirmed:
+                raise ValueError("Confirm your requirements before viewing offers.")
+            state.result_source = source
+            if source != "other":
+                refresh_offers(store.engine, state, owner)
 
         return mutate(research_id, owner, change)
 

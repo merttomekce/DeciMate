@@ -51,7 +51,7 @@ export function NewResearchForm({ busy, modelConnected, onDraft }: {
         }}>
           <label className="composer-label" htmlFor="new-request">What are you looking to buy?</label>
           <textarea id="new-request" ref={requestField} value={request} onChange={(event) => setRequest(event.target.value)}
-            maxLength={2000} placeholder="I need a laptop for university with a budget of 30,000 TL."
+            maxLength={2000} placeholder="I need a laptop for university for under €800."
             rows={3} required disabled={busy} />
           <div className="composer-footer">
             <button className="primary" disabled={busy || !request.trim()}>

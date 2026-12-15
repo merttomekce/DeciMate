@@ -12,7 +12,7 @@ import { ShortlistPage } from "./ShortlistPage";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 import { useModelConnection } from "./useModelConnection";
 import {
-  categoryLabel, discoverProducts, draftResearch, listResearch, openResearch, provideCandidateEvidence,
+  categoryLabel, chooseResultSource, discoverProducts, draftResearch, listResearch, openResearch, provideCandidateEvidence,
   recheckCandidate, replyToNeeds, saveBrief, saveDecision, saveSelection, type Brief, type ProductAction,
   type ProvideEvidencePayload, type Research, type ResearchSummary,
 } from "./research";
@@ -174,6 +174,10 @@ function Workspace({ account, onAccountChange }: {
     active.current = true;
     const controller = new AbortController();
     async function restore() {
+      if (onMarket) {
+        setBusy(null);
+        return;
+      }
       try {
         const savedSessions = await listResearch(controller.signal);
         setSessions(savedSessions);
@@ -194,7 +198,7 @@ function Workspace({ account, onAccountChange }: {
       active.current = false;
       controller.abort();
     };
-  }, [onProductPage, standalone, present]);
+  }, [onMarket, onProductPage, standalone, present]);
 
   async function perform(label: string, action: () => Promise<Research>, opening = false) {
     setBusy(label);
@@ -264,6 +268,21 @@ function Workspace({ account, onAccountChange }: {
     },
   };
 
+  const navigation = <nav aria-label="DeciMate" className="product-nav">
+    <a href={chatUrl} aria-current={!onSubPage ? "page" : undefined}>Research</a>
+    <a href={"/secondhand" + researchQuery} aria-current={onMarket ? "page" : undefined}>
+      <WorkspaceIcon name="tag" />Second Hand
+    </a>
+  </nav>;
+
+  if (onMarket) return <main className="workspace market-workspace">
+    <header className="product-header">
+      <a href={chatUrl} className="wordmark"><span className="brand-mark"><WorkspaceIcon name="brand" /></span>DeciMate</a>
+      {navigation}
+    </header>
+    <SecondhandPage signedIn={!!account.account} connected={connected} chatUrl={chatUrl} />
+  </main>;
+
   return (
     <div className="app-shell">
       <aside className="sidebar" data-expanded={savedExpanded} aria-label="Research library" onKeyDown={(event) => {
@@ -301,10 +320,6 @@ function Workspace({ account, onAccountChange }: {
             <WorkspaceIcon name="compare" />
             <span className="rail-label-full" aria-hidden="true">Feature Comparison</span>
             <span className="rail-label-short" aria-hidden="true">Compare</span>
-          </a>
-          <a className="rail-shortlist" href={"/secondhand" + researchQuery} aria-label="Second-hand" title="Second-hand"
-            aria-current={onMarket ? "page" : undefined}>
-            <WorkspaceIcon name="tag" /><span>Resale</span>
           </a>
         </div>
         <section className="saved-research" id="saved-research" aria-labelledby="saved-heading"
@@ -347,7 +362,8 @@ function Workspace({ account, onAccountChange }: {
       </aside>
 
       <main className={"workspace" + (research && !onSubPage ? " workspace-research" : "")}>
-        {onMarket ? <SecondhandPage signedIn={!!account.account} connected={connected} chatUrl={chatUrl} /> : onSettingsPage ?
+        {onSubPage && navigation}
+        {onSettingsPage ?
           <SettingsPage status={account} researchUrl={chatUrl} modelConnection={modelConnection} />
         : onShortlistPage ? <>
           {busy === loadingSaved && <p role="status">Loading your shortlist…</p>}
@@ -361,10 +377,11 @@ function Workspace({ account, onAccountChange }: {
             onOpen={(id) => void perform("Opening conversation…", () => openResearch(id), true)} />
         </> : <>
         <header className="page-heading workspace-heading">
-          {research && <h1>{categoryLabel(research.brief.category)} research</h1>}
           <span className="workspace-label">
             {connected || research?.mode === "model" ? "Model research" : "Automated research"}
           </span>
+          {navigation}
+          {research && <h1>{categoryLabel(research.brief.category)} research</h1>}
         </header>
         {modelError && <div className="error model-status-error">
           <p role="alert">{modelError}</p>
@@ -404,6 +421,7 @@ function Workspace({ account, onAccountChange }: {
           onEdit={(brief, version) => confirmAndFind(research, brief, version)}
           onContinue={() => void confirmAndFind(research, research.brief)}
           onRun={() => void findProducts(research)}
+          onSource={source => void perform("Updating product results…", () => chooseResultSource(research.id, source))}
         />}
         </>}
       </main>

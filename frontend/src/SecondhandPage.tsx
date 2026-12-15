@@ -208,13 +208,11 @@ export function SecondhandPage({ signedIn, connected, chatUrl }: { signedIn: boo
 
   return <div className="shortlist-page market">
     <header className="shortlist-heading">
-      <div><h1>{selling ? "Sell a product" : "Second-hand"}</h1>
+      <div><h1>{selling ? "Sell a product" : "Second Hand"}</h1>
         {!selling && !listing && <p className="muted">Listings from DeciMate members appear alongside store offers in your research.</p>}
       </div>
       <div className="actions">
-        <a className="action-link" href={selling || listing ? base : chatUrl}><WorkspaceIcon name="arrowLeft" />
-          {selling || listing ? "All listings" : "Research"}</a>
-        {listing && <a href={chatUrl} className="action-link">Research</a>}
+        {(selling || listing) && <a className="action-link" href={base}><WorkspaceIcon name="arrowLeft" />All listings</a>}
         {!selling && !listing && <a className="action-link sell-link" href={signedIn ? link("sell=1") : "/login?next=secondhand"}>
           <WorkspaceIcon name="tag" />{signedIn ? "Sell a product" : "Sign in to sell"}</a>}
       </div>

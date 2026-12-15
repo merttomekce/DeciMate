@@ -87,6 +87,7 @@ def confirm_brief(research: Research, brief: Brief) -> None:
     changed: set[Constraint] = set()
     if (research.brief.min_budget_try, research.brief.budget_try) != (brief.min_budget_try, brief.budget_try):
         changed.add("budget")
+        research.budget_conversion = None
     if research.brief.min_screen_inches != brief.min_screen_inches:
         changed.add("screen")
     if (research.brief.requirements, research.brief.use_cases) != (brief.requirements, brief.use_cases):

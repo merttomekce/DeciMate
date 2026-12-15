@@ -606,7 +606,27 @@ fieldset > .actions, .eliminate { margin-top: 1rem; }
 summary { cursor: pointer; font-weight: 650; border-radius: 4px; }
 .auth-page { min-height: 100vh; min-height: 100svh; display: grid; place-items: center; padding: 1.5rem 1rem; }
 .auth-layout { width: min(100%, 27rem); }
-.auth-layout > .wordmark { color: var(--brand); margin-bottom: 1rem; }
+.product-header, .product-nav, .product-nav a, .market-entry { display: flex; align-items: center; }
+.product-header { justify-content: space-between; gap: 0.4rem; flex-wrap: wrap; margin-bottom: 1rem; }
+.product-header .wordmark { margin: 0; text-decoration: none; color: var(--text); }
+.market-workspace { max-width: 70rem; }
+.market-workspace .product-header { padding-bottom: 1rem; border-bottom: 1px solid var(--line); }
+.product-nav { gap: 1rem; width: fit-content; margin-left: auto; }
+.product-nav a, .market-entry {
+  gap: 0.4rem; min-height: var(--touch-target); text-decoration: none;
+  font-size: 0.94rem; font-weight: 650; border-bottom: 2px solid transparent;
+}
+.product-nav a[aria-current="page"] { color: var(--text); border-color: var(--accent); }
+.product-nav a:hover, .market-entry:hover { border-color: currentColor; }
+.workspace-heading:has(.product-nav) { align-items: center; }
+.workspace-heading:has(.product-nav) h1 { flex-basis: 100%; margin: 0; }
+@media (max-width: 490px) {
+  .workspace-heading .workspace-label { display: none; }
+  .product-nav { margin-inline: auto; }
+  .market-workspace .wordmark { font-size: 0; gap: 0; }
+  .market-workspace .brand-mark { font-size: 1rem; }
+  .market-workspace .product-nav { margin-right: 0; }
+}
 .auth-panel { padding: clamp(1.25rem, 5vw, 2rem); }
 .auth-panel h1 { font-size: 2rem; margin-bottom: 0.45rem; }
 .auth-panel > p { margin-bottom: 1.3rem; }
@@ -1120,7 +1140,6 @@ button.text-button:hover { text-decoration: underline; }
   min-height: 0;
   min-width: 0;
   overflow-y: auto;
-  overscroll-behavior: contain;
   padding: 0.9rem 0.9rem 0.9rem 1rem;
   scrollbar-color: var(--line) transparent;
   scrollbar-width: thin;
@@ -1631,7 +1650,6 @@ button.workspace-select-trigger[aria-expanded="true"] { border-color: var(--bran
   margin: 0;
   padding: 0.3rem;
   overflow: auto;
-  overscroll-behavior: contain;
   border: 1px solid var(--line);
   border-radius: var(--control-radius);
   background: var(--surface);

@@ -660,14 +660,18 @@ class DiscoveryE2EAndAdminTests(unittest.TestCase):
         self.assertFalse(item["mine"])
         self.assertEqual(guest.get(path + "/" + identifier + "/photo").headers["content-type"], "image/jpeg")
         self.assertEqual(self.customer.delete(path + "/" + identifier).status_code, 404)
+        own = self.customer.post(path, json=publish).json()["id"]
+        self.assertEqual([p["id"] for p in self.customer.get(path + "?mine=true").json()["items"]], [own])
+        self.assertTrue(self.customer.get(path + "?listing=" + own).json()["items"][0]["mine"])
+        self.assertFalse(seller.get(path + "?listing=" + own).json()["items"][0]["mine"])
         for change in ({"price": 60000}, {"category": "laptop"}):
             seller.post(path, json={**photo, "offer": {**offer, **change}})
-        self.customer.post(path, json=publish)
         with patch.object(ModelGateway, "complete", new_callable=AsyncMock, return_value="OK"):
             self.customer.post("/api/agent-model/session", json=conn)
         state = self.customer.post("/api/research", json={"request": "TV under 50,000 TL"}).json()
         shared = "/api/research/" + state["id"]
         self.assertEqual(self.customer.post(shared + "/discover").status_code, 409)
+        self.assertEqual(self.customer.put(shared + "/result-source/used").status_code, 409)
         self.customer.put(shared + "/brief", json={"category": "television", "budget_try": 50000})
         with patch.object(ModelGateway, "complete", new_callable=AsyncMock, return_value='{"mappings":[]}'):
             for _ in range(2):
@@ -689,9 +693,25 @@ class DiscoveryE2EAndAdminTests(unittest.TestCase):
             self.assertEqual(reply.status_code, 200, reply.text[:250])
             context = json.loads(model.call_args.args[2])["products"]
             self.assertEqual({p["second_hand"] for p in context}, {True, False})
+            for i, message in enumerate(["ikinci el de bakalım", "bir şeyi değiştirmek istemiyorum"], start=1):
+                saved = self.customer.post("/api/agent-model/research/" + state["id"] + "/needs-reply",
+                                           json={"turn_count": i, "answer": message}).json()
+                self.assertIsNone(saved["follow_up"])
+                self.assertEqual(saved["brief"], updated["brief"])
+                if i == 1:
+                    self.assertIn("1 ikinci el", saved["needs_turns"][-1]["response"])
+            self.assertEqual(model.await_count, 1)
+        another = seller.post(path, json=publish).json()["id"]
+        for source in ("used", "other", "all", "used"):
+            refreshed = self.customer.put(shared + "/result-source/" + source).json()
+            self.assertEqual(refreshed["result_source"], source)
+            self.assertEqual(len(refreshed["needs_turns"]), 3)
+            self.assertCountEqual([c["listing_id"] for c in refreshed["candidates"] if c["listing_id"]],
+                                  [identifier, another])
+        self.assertEqual(self.customer.get(shared).json()["result_source"], "used")
         self.assertEqual(seller.delete(path + "/" + identifier).status_code, 204)
         saved = self.customer.get(shared).json()["candidates"]
-        self.assertEqual(next(p["status"] for p in saved if p["listing_id"]), "eliminated")
+        self.assertEqual(next(p["status"] for p in saved if p["listing_id"] == identifier), "eliminated")
 
     def test_model_research_flows_from_needs_to_sourced_decision_and_chat(self) -> None:
         calls = []

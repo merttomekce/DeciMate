@@ -9,6 +9,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from ..decisions import _record_evaluation, complete_research
+from ..listings import matching_offers
 from ..model_connection.config import ModelConnection
 from ..model_connection.gateway import ModelGatewayPort
 from ..research_models import AttributeEvidence, Candidate, DecisionEvent, Evidence, Research, now as utcnow
@@ -223,6 +224,8 @@ def _merge_into_existing(existing: Candidate, incoming: Candidate) -> int:
 
 
 def _matches_existing_domain_candidate(existing: Candidate, incoming: NormalizedCandidate) -> bool:
+    if existing.listing_id:
+        return False
     as_norm = NormalizedCandidate(
         name=existing.name,
         brand=existing.brand,
@@ -337,7 +340,7 @@ class DiscoveryCoordinator:
                 queries=plan.queries,
                 sources_planned=[s.source_key for s in plan.steps],
                 sources_skipped=[s.model_dump() for s in plan.skipped],
-                progress_message=f"Searching {len(plan.steps)} configured source(s) for {state.brief.category}...",
+                progress_message=f"Checking second-hand listings and {len(plan.steps)} web source(s) for {state.brief.category}...",
             )
 
             # Step 2: Execute planned website adapters politely
@@ -537,12 +540,17 @@ class DiscoveryCoordinator:
                     target.model_code = target.model_code or doc.model_code
                     sources_to_save.append((target.id, doc.model_copy(update={"model_code": target.model_code})))
 
+            local = matching_offers(self.store.engine, latest_state, owner)
             if created_cands:
                 src_names = ", ".join(r.source_key for r in source_results if r.products_extracted > 0) or "configured sources"
                 complete_research(latest_state, created_cands, source_label=src_names)
             elif updated_count > 0 or not latest_state.researched:
                 latest_state.researched = True
                 latest_state.refresh_pending = False
+
+            if local:
+                complete_research(latest_state, local, source_label="DeciMate second-hand listings")
+                created_cands.extend(local)
 
             if not had_success and not latest_state.candidates:
                 err_summary = "; ".join(f"{r.source_key}: {r.error}" for r in source_results if r.error) or "No enabled website sources produced product results."
@@ -609,6 +617,9 @@ class DiscoveryCoordinator:
             loaded_err = self.store.get(research_id, owner)
             if loaded_err is not None:
                 st, rev = loaded_err
+                local = matching_offers(self.store.engine, st, owner)
+                if local:
+                    complete_research(st, local, source_label="DeciMate second-hand listings")
                 st.discovery_status = "failed"
                 st.discovery_job_id = job_id
                 st.discovery_error = "Product discovery could not complete. Please retry."
@@ -631,6 +642,8 @@ class DiscoveryCoordinator:
         cand = next((c for c in state.candidates if c.id == candidate_id), None)
         if cand is None:
             raise KeyError("Candidate not found.")
+        if cand.listing_id:
+            return state
 
         client = self.make_client()
         sources = self.scraping_store.list_sources()

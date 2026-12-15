@@ -8,6 +8,8 @@ status: stable
 
 ## Established
 
+- [Second-hand offers](concepts/evidence.md#second-hand-offers) appear alongside web results. Signed-in members can create, review, publish and withdraw listings under Resale. The shared [design foundation](../DESIGN.md) records the black and bronze palette.
+
 - Workspace selection menus share a themed option list. Workflow links use a common button style across account, shopping, shortlist, comparison, model settings, and administration screens.
 
 - DeciMate will start from the product research workflow in the [proposal](references/proposal.md).

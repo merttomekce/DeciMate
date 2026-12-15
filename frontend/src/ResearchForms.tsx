@@ -43,7 +43,7 @@ export function NewResearchForm({ busy, modelConnected, onDraft }: {
       <div className="welcome-entry">
         <header className="welcome">
           <h1 id="welcome-title">Find what fits.</h1>
-          <p>Tell us what you’re looking for. Start with your budget and what matters most.</p>
+          <p>Share your budget and priorities to compare store offers with second-hand listings.</p>
         </header>
         <form className="request" onSubmit={(event) => {
           event.preventDefault();

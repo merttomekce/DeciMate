@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 
 const shapes = {
+  tag: <><path d="M3 4h9l9 9-8 8-10-10Z" /><circle cx="8" cy="8.5" r="1.3" /></>,
+  camera: <><path d="M3 7h4l2-3h6l2 3h4v13H3Z" /><circle cx="12" cy="13" r="4" /></>,
   brand: <><path d="M5 6h3a4 4 0 0 1 4 4v4m0-2a4 4 0 0 1 4-4h3M5 18h3a4 4 0 0 0 4-4" /><circle cx="4" cy="6" r="1" /><circle cx="4" cy="18" r="1" /><circle cx="20" cy="8" r="1" /></>,
   profile: <><circle cx="12" cy="8" r="3.1" /><path d="M5.5 20v-1.6a4.4 4.4 0 0 1 4.4-4.4h4.2a4.4 4.4 0 0 1 4.4 4.4V20" /></>,
   settings: <><path d="M4 7h5m4 0h7M4 17h9m4 0h3" /><circle cx="11" cy="7" r="2" /><circle cx="15" cy="17" r="2" /></>,

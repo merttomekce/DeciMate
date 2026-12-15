@@ -66,6 +66,8 @@ export interface RequirementEvaluation {
 
 export interface Candidate {
   id: string;
+  listing_id?: string | null;
+  withdrawn?: boolean;
   name: string;
   note: string;
   model_code?: string | null;

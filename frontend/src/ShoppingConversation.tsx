@@ -4,6 +4,7 @@ import { NeedsEditor } from "./NeedsEditor";
 import { NeedsSummary } from "./NeedsSummary";
 import { ProductOption, type ProductActions } from "./ProductOption";
 import { WorkspaceIcon } from "./WorkspaceIcon";
+import { WorkspaceSelect } from "./WorkspaceSelect";
 import type { Brief, Research } from "./research";
 
 const skipped = { budget: "No maximum", screen: "Any screen size", model: "Skipped", category: "Skipped", revision: "Skipped" };
@@ -213,12 +214,16 @@ function ProductResults({
   ...actions
 }: ProductActions & { research: Research; shortlistUrl: string; compareUrl: string }) {
   const selected = research.candidates.find((item) => item.id === research.selection);
-  const shortlist = research.candidates
+  const [source, setSource] = useState("all");
+  const used = research.candidates.filter(item => item.listing_id && !item.withdrawn).length;
+  const filtered = research.candidates.filter(item =>
+    !used || source === "all" || (source === "used" ? item.listing_id && !item.withdrawn : !item.listing_id));
+  const shortlist = filtered
     .filter((item) => item.status === "active" || item.status === "shortlisted")
     .sort((first, second) => second.preference_matches.length - first.preference_matches.length);
-  const awaitingEvidence = research.candidates.filter((item) => item.status === "pending");
-  const excluded = research.candidates.filter((item) => item.status === "eliminated" && !item.dismissed);
-  const hidden = research.candidates.filter((item) => item.dismissed);
+  const awaitingEvidence = filtered.filter((item) => item.status === "pending");
+  const excluded = filtered.filter((item) => item.status === "eliminated" && !item.dismissed);
+  const hidden = filtered.filter((item) => item.dismissed);
   const savedCount = research.candidates.filter((item) => item.on_shortlist).length;
 
   const option = (item: Research["candidates"][number]) => (
@@ -252,7 +257,15 @@ function ProductResults({
       )}
       {selected && <p className="notice">Your choice <strong>{selected.name}</strong></p>}
 
-      {research.candidates.length > 0 && (
+      {used > 0 && <div className="offer-filter">
+        <WorkspaceSelect aria-label="Product source" value={source} onValueChange={setSource}>
+          <option value="all">All sources</option>
+          <option value="used">Second-hand ({used})</option>
+          <option value="other">Other sources</option>
+        </WorkspaceSelect>
+      </div>}
+      {!filtered.length && used > 0 && <p className="muted">No products from this source.</p>}
+      {filtered.length > 0 && (
         <>
           <section className="results-group" aria-label="Shortlist">
             <h3>Shortlist <span className="muted">({shortlist.length})</span></h3>

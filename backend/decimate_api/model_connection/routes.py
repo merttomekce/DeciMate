@@ -13,6 +13,7 @@ from ..agents.contracts import SpecialistAdapters, SpecialistUnavailable, Workfl
 from ..agents.workflow import build_research_graph
 from ..decisions import apply_choice, complete_research, enrich_known_products, record_specialist_evidence, select_candidate
 from ..local_accounts import AccountSession, LocalAccounts, require_local_request, workspace_owner
+from ..listings import matching_offers
 from ..needs_analysis import initialize_needs, pending_field, record_advice, record_reply
 from ..research_models import Brief, DecisionRequest, NeedsAnswer, Research, ResearchRequest
 from ..preference_reviews import REVIEW_PROMPT, SemanticRetriever, preference_reviews
@@ -242,6 +243,12 @@ def agent_model_router(
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from None
         advice = None
+        if research.confirmed and research.researched:
+            local = await run_in_threadpool(matching_offers, store.engine, research, owner, payload.answer)
+            if local:
+                refresh_pending = research.refresh_pending
+                complete_research(research, local, source_label="DeciMate second-hand listings")
+                research.refresh_pending = refresh_pending
         if research.confirmed and research.candidates:
             result = await run_in_threadpool(graph.invoke, {"research": research})
             advice = result["report"].advice
@@ -360,12 +367,15 @@ def agent_model_router(
         for candidate in candidates:
             if candidate.id not in seen:
                 additions[candidate.id] = candidate
-        if not additions and not (research.refresh_pending and candidates):
+        local = await run_in_threadpool(matching_offers, store.engine, research, owner) if payload is None else []
+        if not additions and not local and not (research.refresh_pending and candidates):
             raise HTTPException(422, "No new products matched the available sources.")
         if research.refresh_pending:
             enrich_known_products(research, candidates)
         source_label = "the connected model and supplied excerpts" if payload else "the connected model and product search"
         complete_research(research, list(additions.values()), source_label=source_label)
+        if local:
+            complete_research(research, local, source_label="DeciMate second-hand listings")
         if not await run_in_threadpool(store.save, research, revision, owner):
             raise HTTPException(409, "Research changed in another request. Reload and retry.")
         return research

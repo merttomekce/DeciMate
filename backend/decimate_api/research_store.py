@@ -9,6 +9,7 @@ from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
+from .listings import listings, refresh_availability
 from .research_models import Research, ResearchSummary, SourceDocument, SourcePassage, now
 from .source_store import evidence_documents, read_passages, record_documents, source_tables
 
@@ -120,6 +121,7 @@ class ResearchStore:
             connection.exec_driver_sql("BEGIN IMMEDIATE")
             existing = set(inspect(connection).get_table_names())
             Base.metadata.create_all(connection)
+            listings.create(connection, checkfirst=True)
             columns = connection.exec_driver_sql("PRAGMA table_info(research)").fetchall()
             if not any(column[1] == "owner" for column in columns):
                 connection.exec_driver_sql("ALTER TABLE research ADD COLUMN owner TEXT NOT NULL DEFAULT ''")
@@ -187,7 +189,11 @@ class ResearchStore:
     def get(self, research_id: str, owner: str = "") -> tuple[Research, int] | None:
         with Session(self.engine) as session:
             row = session.scalar(select(ResearchRow).where(ResearchRow.id == research_id, ResearchRow.owner == owner))
-            return (Research.model_validate(row.snapshot), row.revision) if row else None
+            if row is None:
+                return None
+            state = Research.model_validate(row.snapshot)
+            refresh_availability(session, state)
+            return state, row.revision
 
     def list(self, owner: str = "") -> list[ResearchSummary]:
         with Session(self.engine) as session:

@@ -139,6 +139,8 @@ class SourcePassage(BaseModel):
 
 class Candidate(BaseModel):
     id: str
+    listing_id: str | None = None
+    withdrawn: bool = False
     name: str
     note: str
     model_code: ShortText | None = None

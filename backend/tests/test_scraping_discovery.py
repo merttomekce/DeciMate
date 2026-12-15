@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+from io import BytesIO
 import json
 import os
 import tempfile
@@ -10,6 +12,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import httpx
+from PIL import Image
 from fastapi.testclient import TestClient
 
 from decimate_api.local_accounts import LocalAccounts
@@ -627,6 +630,68 @@ class DiscoveryE2EAndAdminTests(unittest.TestCase):
                 return body
             time.sleep(0.05)
         self.fail("Timed out waiting for background discovery job to finish.")
+
+    def test_secondhand_photo_review_discovery_chat_and_withdrawal(self) -> None:
+        image = BytesIO()
+        Image.new("RGB", (80, 60)).save(image, "PNG")
+        photo = {"photo": base64.b64encode(image.getvalue()).decode()}
+        seller = self.admin
+        draft = {"title": "LG", "category": "television", "model_code": "OLED55C4",
+                 "attributes": [{"name": "Panel", "value": "OLED"}]}
+        offer = {**draft, "title": "LG 55 used", "condition": "Good", "price": 25500}
+        publish = {**photo, "offer": offer}
+        path = "/api/listings"
+        guest = self.enterContext(TestClient(self.app, base_url="http://localhost:5173", client=("127.0.0.1", 50004)))
+        self.assertEqual(guest.post(path, json=publish).status_code, 401)
+        self.assertEqual(seller.post(path, json={**publish, "photo": "bad"}).status_code, 422)
+        self.assertEqual(seller.post(path + "/analyze", json=photo).status_code, 409)
+        conn = {"mode": "local", "base_url": "http://127.0.0.1:8001/v1", "model": "test"}
+        with patch.object(ModelGateway, "complete", new_callable=AsyncMock,
+                          side_effect=["OK", json.dumps(draft)]) as model:
+            seller.post("/api/agent-model/session", json=conn)
+            result = seller.post(path + "/analyze", json=photo)
+            self.assertEqual(result.json()["title"], "LG")
+            self.assertTrue(model.call_args.kwargs["photo"].startswith("/9j/"))
+        self.assertEqual(guest.get(path).json()["items"], [])
+        identifier = seller.post(path, json=publish).json()["id"]
+        item = guest.get(path).json()["items"][0]
+        self.assertEqual(item["title"], offer["title"])
+        self.assertNotIn("owner", item)
+        self.assertFalse(item["mine"])
+        self.assertEqual(guest.get(path + "/" + identifier + "/photo").headers["content-type"], "image/jpeg")
+        self.assertEqual(self.customer.delete(path + "/" + identifier).status_code, 404)
+        for change in ({"price": 60000}, {"category": "laptop"}):
+            seller.post(path, json={**photo, "offer": {**offer, **change}})
+        self.customer.post(path, json=publish)
+        with patch.object(ModelGateway, "complete", new_callable=AsyncMock, return_value="OK"):
+            self.customer.post("/api/agent-model/session", json=conn)
+        state = self.customer.post("/api/research", json={"request": "TV under 50,000 TL"}).json()
+        shared = "/api/research/" + state["id"]
+        self.assertEqual(self.customer.post(shared + "/discover").status_code, 409)
+        self.customer.put(shared + "/brief", json={"category": "television", "budget_try": 50000})
+        with patch.object(ModelGateway, "complete", new_callable=AsyncMock, return_value='{"mappings":[]}'):
+            for _ in range(2):
+                self.customer.post(shared + "/discover")
+                products = self._poll_discovery(state["id"])["research"]["candidates"]
+                self.assertEqual([p["listing_id"] for p in products if p["listing_id"]], [identifier])
+                self.assertTrue(any(p["model_code"] == "OLED55C4" and not p["listing_id"] for p in products))
+        used = next(p for p in products if p["listing_id"])
+        self.assertEqual(used["attributes"][0]["verification"], "unverified")
+        self.assertEqual(used["status"], "active")
+        updated = self.customer.put(shared + "/brief", json={
+            "category": "television", "budget_try": 50000, "min_screen_inches": 50,
+        }).json()
+        self.assertEqual(next(c["status"] for c in updated["candidates"] if c["listing_id"]), "pending")
+        with patch.object(ModelGateway, "complete", new_callable=AsyncMock,
+                          return_value='{"intent":"advice","response":"Compare prices."}') as model:
+            reply = self.customer.post("/api/agent-model/research/" + state["id"] + "/needs-reply",
+                                       json={"turn_count": 0, "answer": "Which used TV?"})
+            self.assertEqual(reply.status_code, 200, reply.text[:250])
+            context = json.loads(model.call_args.args[2])["products"]
+            self.assertEqual({p["second_hand"] for p in context}, {True, False})
+        self.assertEqual(seller.delete(path + "/" + identifier).status_code, 204)
+        saved = self.customer.get(shared).json()["candidates"]
+        self.assertEqual(next(p["status"] for p in saved if p["listing_id"]), "eliminated")
 
     def test_model_research_flows_from_needs_to_sourced_decision_and_chat(self) -> None:
         calls = []

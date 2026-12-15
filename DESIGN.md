@@ -5,7 +5,7 @@ This document records shared design guidance for the landing page and the applic
 ## Landing page
 
 - Explain the product through the user workflow. Start with needs, show how evidence narrows options, and make candidate reasons visible.
-- Use Hallmark to explore visual direction and page structure. Use the shared palette and type once the team approves them.
+- Use Hallmark to explore visual direction and page structure. Use the workspace palette and type.
 - Use the TV example and clearly label example research. Ground product claims in the [scope](knowledge/scope.md) and in working behavior.
 
 ## Application
@@ -22,8 +22,23 @@ This document records shared design guidance for the landing page and the applic
 
 ## Workspace theme
 
-- Use warm off-white working surfaces, a graphite-green research library, and mint emphasis for selected controls and primary actions. The desktop rail uses the DeciMate branching mark and compact research actions. The labeled History action and brand mark toggle the rail between icon and expanded views. The expanded view shows DeciMate and recent research. History fades in after the rail starts widening. The rail and phone history disclosure snap to the requested state with reduced motion. Account access sits at the lower left. The phone header retains the “Decision studio” descriptor. The opening pairs the buying brief composer with a labeled example brief. Selecting a TV or laptop example fills the composer and traces how its budget and priorities become brief fields. The example is stationary when reduced motion is requested. Use translucent surfaces on the composer, stage controls, and compact phone header. Keep reading surfaces opaque and respect reduced transparency.
+| Role | Token | Hex |
+| --- | --- | --- |
+| Background | `--canvas` | `#0D0D0E` |
+| Fields | `--canvas-warm` | `#121213` |
+| Reading surface | `--surface` | `#1A1919` |
+| Rail | `--sidebar` | `#151515` |
+| Primary bronze | `--brand` | `#DFA76F` |
+| Bronze hover | `--brand-hover` | `#F6C693` |
+| Mark and rail action | `--accent` | `#D49A61` |
+| Selected surface | `--bronze-soft` | `#38291E` |
+| Body and secondary text | `--text`, `--muted` | `#F6F2EC`, `#BCB5AD` |
+| Keyboard focus | `--focus` | `#FFCE99` |
+
+- Reserve bronze for actions, selection, provenance links and prices. Use dark ink on bronze fills. Resale pairs the photo and editor on desktop and places the photo first on phones. Use separators between offers and label seller claims in words.
+
+- Use the black and bronze tokens in `frontend/src/styles.css` for the opening, workspace, resale and administration. The desktop rail uses the DeciMate branching mark and compact research actions. The labeled History action and brand mark toggle the rail between icon and expanded views. The expanded view shows DeciMate and recent research. History fades in when the rail opens. The rail and phone history disclosure snap to the requested state with reduced motion. Account access sits at the lower left. The phone header drops the descriptor and then the wordmark as space runs out. The opening pairs the buying brief composer with a labeled example brief. Selecting a TV or laptop example fills the composer and traces how its budget and priorities become brief fields. The example is stationary when reduced motion is requested. Use translucent surfaces on the composer, stage controls, and compact phone header. Keep reading surfaces opaque and respect reduced transparency.
 - Use the platform system sans with Helvetica Neue and system fallbacks. Maintain visible keyboard focus and keep the transcript, brief and product results in reading order from desktop to phone.
-- Render the administrator decision graph on a light mint canvas. Emphasize the selected product’s connection, keep status text alongside color, and provide a labeled product picker for the same checks. Use 44 CSS pixel touch targets for key controls and 16 CSS pixel input text on phones.
+- Render the administrator decision graph on a dark graphite canvas. Emphasize the selected product’s connection, keep status text alongside color, and provide a labeled product picker for the same checks. Use 44 CSS pixel touch targets for key controls and 16 CSS pixel input text on phones.
 
 See the [acceptance scenarios](knowledge/acceptance.md) for the checks on brief confirmation, evidence, decision history, and loading saved research.

@@ -40,6 +40,8 @@ class Observation:
 def _valid_source(item: Evidence) -> bool:
     if item.mode == "fixture":
         return True
+    if item.mode == "live" and item.source_id and item.source_id.startswith("secondhand-"):
+        return item.source_url == "/secondhand?listing=" + item.source_id.removeprefix("secondhand-")
     try:
         url = urlsplit(item.source_url or "")
         return url.scheme in ("http", "https") and bool(url.hostname)
@@ -217,6 +219,9 @@ def assess_compatibility(
 ) -> CompatibilityAssessment:
     at = at or now()
     checks = []
+    if candidate.withdrawn:
+        checks.append(ConstraintCheck(constraint="requirements", requirement="Availability", outcome="fail",
+                                      reason="This second-hand listing was withdrawn.", evidence_ids=[]))
     if brief.budget_try is not None or brief.min_budget_try is not None:
         price = resolve_observation(candidate, "price_try", at=at)
         outcome: Literal["pass", "fail", "pending"]

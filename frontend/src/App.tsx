@@ -6,6 +6,7 @@ import { draftWithModel, getModelStatus, replyWithModel } from "./agentModel";
 import { getAccountStatus, type AccountStatus } from "./localAccount";
 import { NewResearchForm } from "./ResearchForms";
 import { SettingsPage } from "./SettingsPage";
+import { SecondhandPage } from "./SecondhandPage";
 import { ShoppingConversation } from "./ShoppingConversation";
 import { ShortlistPage } from "./ShortlistPage";
 import { WorkspaceIcon } from "./WorkspaceIcon";
@@ -46,7 +47,7 @@ export function App() {
   const path = window.location.pathname;
   const nextPage = new URLSearchParams(window.location.search).get("next");
   const authPath = path === "/register" ? "/register" : "/login";
-  const needsSignIn = account?.available && !account.account && !["/guest", "/shortlist", "/compare", "/settings"].includes(path);
+  const needsSignIn = account?.available && !account.account && !["/guest", "/shortlist", "/compare", "/settings", "/secondhand"].includes(path);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -73,7 +74,7 @@ export function App() {
   }, [retry]);
 
   useEffect(() => {
-    if (!account || ["/admin", "/admin/setup", "/shortlist", "/compare", "/settings"].includes(path)) return;
+    if (!account || ["/admin", "/admin/setup", "/shortlist", "/compare", "/settings", "/secondhand"].includes(path)) return;
     const next = needsSignIn ? authPath : account.account || !account.available ? "/" : "/guest";
     if (path !== next) window.history.replaceState(null, "", accountHref(next));
   }, [account, authPath, needsSignIn, path]);
@@ -114,7 +115,8 @@ export function App() {
   if (needsSignIn) return <AccountPage creating={authPath === "/register"} onAuthenticated={(status) => {
     accountVersion.current += 1;
     setLocation(null);
-    window.history.replaceState(null, "", nextPage === "admin" ? "/admin" : nextPage === "settings" ? "/settings" : accountHref("/"));
+    window.history.replaceState(null, "", nextPage === "admin" ? "/admin" : nextPage === "settings" ? "/settings" :
+      nextPage === "secondhand" ? "/secondhand" : accountHref("/"));
     setAccount(status);
   }} />;
 
@@ -141,10 +143,12 @@ function Workspace({ account, onAccountChange }: {
   const onShortlistPage = window.location.pathname === "/shortlist";
   const onComparePage = window.location.pathname === "/compare";
   const onSettingsPage = window.location.pathname === "/settings";
+  const onMarket = window.location.pathname === "/secondhand";
+  const standalone = onSettingsPage || onMarket;
   const onProductPage = onShortlistPage || onComparePage;
-  const onSubPage = onProductPage || onSettingsPage;
+  const onSubPage = onProductPage || standalone;
   const chatPath = account.account || !account.available ? "/" : "/guest";
-  const fromResearch = onSettingsPage ? new URLSearchParams(window.location.search).get("research") : null;
+  const fromResearch = standalone ? new URLSearchParams(window.location.search).get("research") : null;
   const researchId = research?.id ?? fromResearch;
   const researchQuery = researchId ? "?research=" + encodeURIComponent(researchId) : "";
   const shortlistUrl = "/shortlist" + researchQuery;
@@ -173,7 +177,7 @@ function Workspace({ account, onAccountChange }: {
       try {
         const savedSessions = await listResearch(controller.signal);
         setSessions(savedSessions);
-        if (onSettingsPage) return;
+        if (standalone) return;
         const id = new URLSearchParams(window.location.search).get("research") ??
           (onProductPage ? savedSessions.find((item) => item.shortlisted > 0)?.id ?? savedSessions[0]?.id : undefined);
         if (id) present(await openResearch(id, controller.signal), true);
@@ -190,7 +194,7 @@ function Workspace({ account, onAccountChange }: {
       active.current = false;
       controller.abort();
     };
-  }, [onProductPage, onSettingsPage, present]);
+  }, [onProductPage, standalone, present]);
 
   async function perform(label: string, action: () => Promise<Research>, opening = false) {
     setBusy(label);
@@ -210,7 +214,7 @@ function Workspace({ account, onAccountChange }: {
 
   async function findProducts(current: Research) {
     setProgress(null);
-    await perform("I’m searching configured sources for matching products…", () =>
+    await perform("Checking stores and DeciMate second-hand listings…", () =>
       discoverProducts(current.id, (message) => setProgress(message)),
     );
     setProgress(null);
@@ -298,6 +302,10 @@ function Workspace({ account, onAccountChange }: {
             <span className="rail-label-full" aria-hidden="true">Feature Comparison</span>
             <span className="rail-label-short" aria-hidden="true">Compare</span>
           </a>
+          <a className="rail-shortlist" href={"/secondhand" + researchQuery} aria-label="Second-hand" title="Second-hand"
+            aria-current={onMarket ? "page" : undefined}>
+            <WorkspaceIcon name="tag" /><span>Resale</span>
+          </a>
         </div>
         <section className="saved-research" id="saved-research" aria-labelledby="saved-heading"
           aria-hidden={!savedExpanded} inert={!savedExpanded}>
@@ -339,7 +347,7 @@ function Workspace({ account, onAccountChange }: {
       </aside>
 
       <main className={"workspace" + (research && !onSubPage ? " workspace-research" : "")}>
-        {onSettingsPage ?
+        {onMarket ? <SecondhandPage signedIn={!!account.account} connected={connected} chatUrl={chatUrl} /> : onSettingsPage ?
           <SettingsPage status={account} researchUrl={chatUrl} modelConnection={modelConnection} />
         : onShortlistPage ? <>
           {busy === loadingSaved && <p role="status">Loading your shortlist…</p>}

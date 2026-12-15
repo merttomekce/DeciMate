@@ -11,8 +11,10 @@ from starlette.concurrency import run_in_threadpool
 
 from ..agents.contracts import SpecialistAdapters, SpecialistUnavailable, WorkflowReport
 from ..agents.workflow import build_research_graph
+from ..chat_controls import apply_control, respond_to_source, source_choice
 from ..decisions import apply_choice, complete_research, enrich_known_products, record_specialist_evidence, select_candidate
 from ..local_accounts import AccountSession, LocalAccounts, require_local_request, workspace_owner
+from ..listings import matching_offers, refresh_offers
 from ..needs_analysis import initialize_needs, pending_field, record_advice, record_reply
 from ..research_models import Brief, DecisionRequest, NeedsAnswer, Research, ResearchRequest
 from ..preference_reviews import REVIEW_PROMPT, SemanticRetriever, preference_reviews
@@ -222,7 +224,8 @@ def agent_model_router(
         except ValidationError:
             raise HTTPException(502, "The model returned an invalid brief. Try again with a clearer request.") from None
         research = Research(request=payload.request, mode="model", brief=draft.brief, follow_up=draft.follow_up, test=payload.test)
-        initialize_needs(research, preserve_model_question=True)
+        research.result_source = source_choice(payload.request) or draft.result_source or "all"
+        await run_in_threadpool(initialize_needs, research)
         await run_in_threadpool(store.create, research, workspace_owner(account))
         request.state.audit_target = research.id
         return research
@@ -241,7 +244,13 @@ def agent_model_router(
             field = pending_field(research, payload, model_chat=True)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from None
+        if await run_in_threadpool(apply_control, store.engine, research, owner, payload.answer):
+            if not await run_in_threadpool(store.save, research, revision, owner):
+                raise HTTPException(409, "Research changed in another request. Reload and retry.")
+            return research
         advice = None
+        if research.confirmed and research.researched and research.result_source != "other":
+            await run_in_threadpool(refresh_offers, store.engine, research, owner, payload.answer)
         if research.confirmed and research.candidates:
             result = await run_in_threadpool(graph.invoke, {"research": research})
             advice = result["report"].advice
@@ -253,7 +262,12 @@ def agent_model_router(
             reply = ShoppingReply.model_validate_json(_model_json(text))
         except ValidationError:
             raise HTTPException(502, "The model returned an unreadable chat reply. Try sending your message again.") from None
-        if reply.intent == "investigate":
+        if reply.intent in ("source", "update") and reply.result_source:
+            research.result_source = source_choice(payload.answer) or reply.result_source
+        if reply.intent == "source":
+            turkish = any(c in payload.answer.casefold() for c in "çğıöşü")
+            await run_in_threadpool(respond_to_source, store.engine, research, owner, payload.answer, turkish)
+        elif reply.intent == "investigate":
             if not research.confirmed or not research.candidates:
                 record_advice(research, payload.answer, "Confirm your needs and find products so I can check their evidence.")
             else:
@@ -307,12 +321,9 @@ def agent_model_router(
             record_advice(research, payload.answer, reply.response)
         else:
             previous_version = research.brief_version
-            record_reply(research, payload, field, reply.brief or Brief())
-            if reply.response and (research.brief_version != previous_version or research.needs_field == "revision"):
+            await run_in_threadpool(record_reply, research, payload, field, reply.brief or Brief())
+            if reply.response and research.brief_version != previous_version and not research.budget_conversion:
                 research.needs_turns[-1].response = reply.response
-                if research.needs_field == "revision":
-                    research.needs_field = None
-                    research.follow_up = None
         if not await run_in_threadpool(store.save, research, revision, owner):
             raise HTTPException(409, "Research changed in another request. Reload and retry.")
         return research
@@ -360,12 +371,15 @@ def agent_model_router(
         for candidate in candidates:
             if candidate.id not in seen:
                 additions[candidate.id] = candidate
-        if not additions and not (research.refresh_pending and candidates):
+        local = await run_in_threadpool(matching_offers, store.engine, research, owner) if payload is None else []
+        if not additions and not local and not (research.refresh_pending and candidates):
             raise HTTPException(422, "No new products matched the available sources.")
         if research.refresh_pending:
             enrich_known_products(research, candidates)
         source_label = "the connected model and supplied excerpts" if payload else "the connected model and product search"
         complete_research(research, list(additions.values()), source_label=source_label)
+        if local:
+            complete_research(research, local, source_label="DeciMate second-hand listings")
         if not await run_in_threadpool(store.save, research, revision, owner):
             raise HTTPException(409, "Research changed in another request. Reload and retry.")
         return research

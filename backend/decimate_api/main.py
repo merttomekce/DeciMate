@@ -9,6 +9,7 @@ from .activity import ActivityMiddleware
 from .admin import admin_router, make_admin_guard
 from .agents.contracts import SpecialistAdapters
 from .local_accounts import LocalAccounts, local_account_router
+from .listing_routes import listing_router
 from .model_connection.discovery import build_discovery
 from .model_connection.gateway import ModelGateway
 from .model_connection.routes import agent_model_router
@@ -61,6 +62,7 @@ def create_app(
     api.add_middleware(ActivityMiddleware, database=accounts.database)
     discover_sources = build_discovery()
     api.include_router(local_account_router(accounts, models.disconnect_owner))
+    api.include_router(listing_router(store.engine, accounts, models))
     api.include_router(
         admin_router(
             accounts,

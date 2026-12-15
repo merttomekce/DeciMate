@@ -30,7 +30,7 @@ export function ProductOption({
   const [evField, setEvField] = useState<"price_try" | "screen_inches" | "attribute">("attribute");
   const [evAttrName, setEvAttrName] = useState("");
   const [evValue, setEvValue] = useState("");
-  const [evUrl, setEvUrl] = useState(item.product_url ?? "");
+  const [evUrl, setEvUrl] = useState(item.listing_id ? "" : item.product_url ?? "");
   const [exclReason, setExclReason] = useState("");
   const [evError, setEvError] = useState("");
 
@@ -89,7 +89,9 @@ export function ProductOption({
           </div>
           <p className="product-specs">
             <strong>{price?.value != null ? evidenceValue(price) : "Price unavailable"}</strong>
-            {item.seller && <span className="muted">Seller: {item.seller}</span>}
+            {item.listing_id ? item.product_url ?
+              <a href={item.product_url + "&research=" + research.id}>Second-hand listing</a> : <span>Withdrawn</span>
+              : item.seller && <span className="muted">Seller: {item.seller}</span>}
             {screen?.value != null && <span>{evidenceValue(screen)}</span>}
             {hardEvals.length > 0 && (
               <span className="muted">
@@ -100,6 +102,7 @@ export function ProductOption({
         </div>
       </div>
 
+      {item.listing_id && !item.withdrawn && <small>Condition and specifications are reported by the seller.</small>}
       {specChips.length > 0 && (
         <ul className="spec-chip-list">
           {specChips.map((sp) => (
@@ -116,7 +119,7 @@ export function ProductOption({
         <p className="product-preferences">Matches preferences · {item.preference_matches.join(" · ")}</p>
       )}
 
-      {item.source_urls && item.source_urls.length > 0 && (
+      {!item.listing_id && item.source_urls && item.source_urls.length > 0 && (
         <p className="product-sources-inline">
           Sources:{" "}
           {item.source_urls.slice(0, 3).map((url, idx) => {
@@ -170,7 +173,7 @@ export function ProductOption({
               </ul>
             )}
             <div className="actions">
-              {onRecheck && (
+              {onRecheck && !item.listing_id && (
                 <button type="button" disabled={busy} onClick={() => onRecheck(item.id)}>
                   Request additional research
                 </button>

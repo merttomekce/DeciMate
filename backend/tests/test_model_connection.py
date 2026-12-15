@@ -155,6 +155,20 @@ class ModelConnectionTest(TestCase):
         self.assertEqual(price["verification"], "unverified")
         self.assertEqual(price["source_label"], "Product search excerpt")
 
+    def test_indirect_source_request_uses_one_model_reply(self) -> None:
+        self.client.post(f"{BASE}/session", json={
+            "mode": "local", "base_url": "http://localhost:8001/v1", "model": "test-model",
+        })
+        self.model_responses["Act as DeciMate"] = '{"intent":"source","result_source":"used"}'
+        count = len(self.local_calls)
+        saved = self.client.post(self.path + "/needs-reply", json={
+            "turn_count": 0, "answer": "I'd prefer something that has already had an owner.",
+        }).json()
+        self.assertEqual(len(self.local_calls), count + 1)
+        self.assertEqual(saved["result_source"], "used")
+        self.assertIsNone(saved["follow_up"])
+        self.assertEqual(saved["brief"], self.research.brief.model_dump(mode="json"))
+
     def test_model_gives_advice_in_existing_demo_conversation_without_changing_research(self) -> None:
         self.research.needs_field = "revision"
         self.research.follow_up = "What would you like to change?"

@@ -115,9 +115,14 @@ class ModelGateway:
         self._local_transport = local_transport
 
     async def complete(
-        self, connection: ModelConnection, system: str, prompt: str, *, max_tokens: int,
+        self, connection: ModelConnection, system: str, prompt: str, *, max_tokens: int, photo: str | None = None,
     ) -> str:
-        messages = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
+        messages: list[dict] = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
+        if photo:
+            messages[1]["content"] = [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + photo}},
+            ]
         try:
             if isinstance(connection, CloudConnection):
                 content = await self._cloud(connection, messages, max_tokens)

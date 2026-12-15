@@ -18,3 +18,5 @@ Open the repository in Codex after cloning or pulling. Codex discovers the share
 | Brief, decision map, and evidence panel | [Impeccable 4.11.1](.agents/skills/impeccable/SKILL.md) | [pbakaus/impeccable](https://github.com/pbakaus/impeccable/tree/2fc5e1459efbbf06d92c7306517c286bf12490cf/.agents/skills/impeccable) |
 
 Use one skill to implement a surface. A second skill can review it. Record approved choices shared by the landing page and app in [DESIGN.md](DESIGN.md). Update a shared skill through a PR that records the new upstream revision.
+
+For focused work use [decimate-ui-fix](.agents/skills/decimate-ui-fix/SKILL.md) for a reported defect, [decimate-ui-review](.agents/skills/decimate-ui-review/SKILL.md) to audit styling and hierarchy, or [decimate-ui-variants](.agents/skills/decimate-ui-variants/SKILL.md) to compare interaction designs.

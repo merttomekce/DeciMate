@@ -1,6 +1,7 @@
 import re
 
 from .budget_intent import BudgetIntent, normalized, read_budget
+from .currency import ConversionUnavailable, convert_budget
 from .decisions import confirm_brief
 from .product_needs import distinct_uses, omitted_requirements, parse_optional_needs, requirement_map
 from .research_models import Brief, NeedsAnswer, NeedsField, NeedsReading, NeedsTurn, Research
@@ -8,7 +9,9 @@ from .research_models import Brief, NeedsAnswer, NeedsField, NeedsReading, Needs
 _ANY_SCREEN = re.compile(r"\b(?:any screen size|any size|no minimum screen size|ekran boyutu önemli değil|boyut fark etmez|her boyut)\b")
 _NO_MIN_PRICE = re.compile(r"\b(?:no minimum price|no price floor|alt fiyat sınırı yok|minimum fiyat şartı yok)\b")
 _REPLACE_USE = re.compile(r"\b(?:instead|now for|yerine|artık|kullanım amacım)\b")
-_BUDGET_QUESTION = re.compile(r"\b(?:budget|spend|price limit|price cap|price range|bütçe\w*|harca\w*)\b")
+_FX_RETRY = "I couldn't convert that amount. Please retry with the currency or give the equivalent in TL."
+_BUDGET_HINT = "Include the currency (TL, USD, EUR or GBP), or choose No maximum."
+_CHANGE_REQUEST = re.compile(r"\b(?:fikrimi de[gğ]i[sş]tirdim|de[gğ]i[sş]iklik yapmak istiyorum|changed my mind|change my (?:needs|requirements))\b")
 _ADVICE_REQUEST = re.compile(
     r"\b(?:which\b[^.!?]{0,50}\b(?:best|better|should i|recommend)|"
     r"what\b[^.!?]{0,40}\b(?:recommend|suggest)|any (?:suggestions|recommendations)|"
@@ -22,14 +25,19 @@ def asks_for_advice(message: str) -> bool:
 
 def next_question(research: Research) -> tuple[NeedsField | None, str | None]:
     brief = research.brief
+    turkish = re.search(r"[çğıöşü]|\b(?:istiyorum|ariyorum|telefon|televizyon|ikinci el|bakalim)\b",
+                        normalized(research.request))
     answers = {turn.field: turn for turn in research.needs_turns}
     budget_turn = answers.get("budget")
     budget_intent = read_budget(budget_turn.answer or "", reply=True) if budget_turn else read_budget(research.request)
     has_budget_guidance = (
         budget_intent.no_maximum or bool(budget_turn and budget_turn.answer is None)
-        or (brief.min_budget_try is None and budget_intent.target is not None)
+        or (brief.min_budget_try is None and (budget_intent.target is not None
+            or any(p.startswith("Prefer a price around ") for p in brief.preferences)))
     )
     if brief.category == "other":
+        if turkish:
+            return "category", "Hangi ürünü arıyorsun? Örneğin telefon, laptop veya kulaklık."
         return "category", (
             "Which product should I look for? A TV or a laptop, for example."
             if "category" in answers else "What kind of product are you looking for?"
@@ -41,8 +49,12 @@ def next_question(research: Research) -> tuple[NeedsField | None, str | None]:
                 return "budget", f"The maximum needs to be at least your {floor} minimum. What maximum should I use?"
             return "budget", f"I have {floor} as your minimum. What is the most you want to spend?"
         if research.budget_clarification or budget_turn:
-            return "budget", "What upper price should I use? You can enter an amount in TL or choose No maximum."
-        return "budget", "What is the most you want to spend in TL?"
+            if turkish:
+                return "budget", "Üst sınırını para birimiyle yazabilir misin? Sınırın yoksa “fark etmez” yazabilirsin."
+            return "budget", "What upper price should I use? " + _BUDGET_HINT
+        if turkish:
+            return "budget", "En fazla ne kadar harcamak istersin? TL, USD, EUR veya GBP yazabilirsin. Sınır yoksa “fark etmez” de yeterli."
+        return "budget", "What is the most you want to spend? " + _BUDGET_HINT
     return None, None
 
 
@@ -73,28 +85,22 @@ def _record_reading(research: Research, extracted: Brief) -> None:
         ))
 
 
-def initialize_needs(research: Research, *, preserve_model_question: bool = False) -> None:
+def initialize_needs(research: Research) -> None:
     extracted = research.brief
-    intent = read_budget(research.request)
+    try:
+        converted, research.budget_conversion = convert_budget(research.request)
+        intent = read_budget(converted)
+    except ConversionUnavailable:
+        intent = BudgetIntent(ambiguous=True)
+        converted = None
     research.brief = budget_reading(_optional_reading(extracted, research.request), intent)
     floor, ceiling = research.brief.min_budget_try, research.brief.budget_try
     research.budget_clarification = intent.ambiguous or (floor is not None and ceiling is not None and ceiling < floor)
     if research.budget_clarification:
         research.brief = research.brief.model_copy(update={"budget_try": None})
-    field, question = next_question(research)
-    if field is not None:
-        research.needs_field, research.follow_up = field, question
-    elif (
-        preserve_model_question
-        and research.follow_up
-        and not (intent.no_maximum and _BUDGET_QUESTION.search(normalized(research.follow_up)))
-        and not research.brief.requirements
-        and not research.brief.use_cases
-        and research.brief.min_screen_inches is None
-    ):
-        research.needs_field = "model"
-    else:
-        research.follow_up = None
+    research.needs_field, research.follow_up = next_question(research)
+    if converted is None and research.needs_field == "budget":
+        research.follow_up = _FX_RETRY
     _record_reading(research, extracted)
 
 
@@ -154,20 +160,29 @@ def record_reply(
     payload: NeedsAnswer,
     field: NeedsField,
     extracted: Brief,
-    *,
-    preserve_model_question: bool = False,
 ) -> None:
     question = research.follow_up
     message = payload.answer or ""
-    model_question = research.follow_up if preserve_model_question else None
-    intent = read_budget(message, reply=field == "budget")
+    try:
+        converted, note = convert_budget(message)
+    except ConversionUnavailable:
+        research.needs_turns.append(NeedsTurn(field=field, question=question, answer=message))
+        research.needs_field, research.follow_up = "budget", _FX_RETRY
+        return
+    intent = read_budget(converted, reply=field == "budget")
     original = research.pending_brief or research.brief
     updated = _merge(original, extracted, intent, message, clear_ceiling=payload.answer is None and field == "budget")
     conflict = _price_conflict(updated, intent)
     turn = NeedsTurn(field=field, question=question, answer=payload.answer)
+    if field == "budget" and (intent.no_maximum or payload.answer is None):
+        turn.response = "Üst fiyat sınırı koymadan devam ediyorum." if re.search(
+            r"[çğıöşü]|fark etmez|bilmiyorum", normalized(message)
+        ) else "I’ll continue without a price cap."
     research.needs_turns.append(turn)
     if research.confirmed:
         _apply_revision(research, updated, conflict, turn)
+        if note and not conflict and research.brief == updated:
+            research.budget_conversion = note
         _record_reading(research, extracted)
         return
     if field == "budget" or conflict or intent.no_maximum or intent.ceiling is not None:
@@ -176,19 +191,10 @@ def record_reply(
         updated = updated.model_copy(update={"budget_try": None})
     if updated != research.brief:
         research.brief_version += 1
+    if note or intent.ceiling or intent.floor or intent.no_maximum or payload.answer is None:
+        research.budget_conversion = note if not conflict else None
     research.brief = updated
     research.needs_field, research.follow_up = next_question(research)
-    if (
-        research.follow_up is None
-        and preserve_model_question
-        and model_question
-        and model_question != question
-        and len(research.needs_turns) < 3
-        and not research.brief.requirements
-        and not research.brief.use_cases
-    ):
-        research.needs_field = "model"
-        research.follow_up = model_question
     _record_reading(research, extracted)
 
 
@@ -219,5 +225,10 @@ def _apply_revision(research: Research, updated: Brief, conflict: bool, turn: Ne
     else:
         research.pending_brief = None
         research.budget_clarification = False
-        research.needs_field = "revision"
-        research.follow_up = "What would you like to change? For example, “up to 35,000 TL” or “black instead of white”."
+        if _CHANGE_REQUEST.search(normalized(turn.answer or "")) and not turn.question:
+            research.needs_field = "revision"
+            research.follow_up = "Which detail should I update? You can also keep your current requirements."
+        else:
+            research.needs_field = None
+            research.follow_up = None
+            turn.response = "I couldn’t identify a new requirement, so I kept your current search."

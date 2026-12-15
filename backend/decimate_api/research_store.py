@@ -9,6 +9,7 @@ from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
+from .listings import listings, refresh_availability
 from .research_models import Research, ResearchSummary, SourceDocument, SourcePassage, now
 from .source_store import evidence_documents, read_passages, record_documents, source_tables
 
@@ -109,6 +110,19 @@ def _write_shared_rows(connection: Connection | Session, research: Research) -> 
             ))
 
 
+def _buyer_snapshot(data: dict) -> dict:
+    # Older searches could include the buyer's own offers. Preserve decision history.
+    candidates = data.get("candidates", [])
+    own_ids = {c["id"] for c in candidates if c.get("own_listing") and c.get("listing_id")}
+    if not own_ids:
+        return data
+    return {
+        **data,
+        "candidates": [c for c in candidates if c["id"] not in own_ids],
+        "selection": None if data.get("selection") in own_ids else data.get("selection"),
+    }
+
+
 class ResearchStore:
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -120,6 +134,7 @@ class ResearchStore:
             connection.exec_driver_sql("BEGIN IMMEDIATE")
             existing = set(inspect(connection).get_table_names())
             Base.metadata.create_all(connection)
+            listings.create(connection, checkfirst=True)
             columns = connection.exec_driver_sql("PRAGMA table_info(research)").fetchall()
             if not any(column[1] == "owner" for column in columns):
                 connection.exec_driver_sql("ALTER TABLE research ADD COLUMN owner TEXT NOT NULL DEFAULT ''")
@@ -187,14 +202,18 @@ class ResearchStore:
     def get(self, research_id: str, owner: str = "") -> tuple[Research, int] | None:
         with Session(self.engine) as session:
             row = session.scalar(select(ResearchRow).where(ResearchRow.id == research_id, ResearchRow.owner == owner))
-            return (Research.model_validate(row.snapshot), row.revision) if row else None
+            if row is None:
+                return None
+            state = Research.model_validate(_buyer_snapshot(row.snapshot))
+            refresh_availability(session, state)
+            return state, row.revision
 
     def list(self, owner: str = "") -> list[ResearchSummary]:
         with Session(self.engine) as session:
             snapshots = session.scalars(
                 select(ResearchRow.snapshot).where(ResearchRow.owner == owner).order_by(ResearchRow.updated_at.desc()),
             )
-            return [self._summary(data) for data in snapshots if not data.get("test", False)]
+            return [self._summary(_buyer_snapshot(data)) for data in snapshots if not data.get("test", False)]
 
     @staticmethod
     def _summary(data: dict) -> ResearchSummary:

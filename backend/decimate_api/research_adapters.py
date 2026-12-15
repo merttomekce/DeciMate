@@ -18,10 +18,10 @@ class ResearchCatalog(Protocol):
 
 _CATEGORY: dict[Category, str] = {
     "television": r"\b(?:tvs?|televisions?|televizyon)\b",
-    "laptop": r"\b(?:laptops?|notebooks?|dizüstü)\b",
+    "laptop": r"\b(?:laptops?|notebooks?|dizüstü|dizustu|laptoplar)\b",
     "monitor": r"\b(?:monitors?|monitör)\b",
-    "headphones": r"\b(?:headphones?|earbuds?|kulaklık)\b",
-    "smartphone": r"\b(?:smartphones?|phones?|telefon)\b",
+    "headphones": r"\b(?:headphones?|earbuds?|kulaklık|kulaklik|kulaklığı)\b",
+    "smartphone": r"\b(?:smartphones?|phones?|telefon|iphone|cep telefonu)\b",
 }
 _PREFERENCES = {
     "Movies": ("movies", "film"),

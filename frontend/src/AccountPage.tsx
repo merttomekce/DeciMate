@@ -21,7 +21,10 @@ export function AccountPage({ creating, onAuthenticated }: {
   return (
     <main className="auth-page">
       <div className="auth-layout">
-        <div className="wordmark"><span className="brand-mark" aria-hidden="true" />DeciMate</div>
+        <header className="product-header">
+          <div className="wordmark"><span className="brand-mark"><WorkspaceIcon name="brand" /></span>DeciMate</div>
+          <a className="market-entry" href="/secondhand"><WorkspaceIcon name="tag" />Second Hand</a>
+        </header>
         <section className="panel auth-panel" aria-labelledby="auth-title">
           <h1 id="auth-title">{title}</h1>
           <p className="muted">Access your saved research and model settings.</p>

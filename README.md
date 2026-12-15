@@ -12,7 +12,15 @@ The original v0.1 demo is also available as the [standalone Barebones Prototype]
 
 ## Run locally
 
-Use Node.js 22.12 or newer, npm, and uv. The backend uses Python 3.13. Run the following commands in separate terminals from the repository root.
+Use Node.js 22.12 or newer, npm, and uv. The backend uses Python 3.13.
+
+### VS Code
+
+Open the repository root in VS Code. On a fresh checkout run `uv sync --directory backend --locked` and `npm ci --prefix frontend` once. Select **DeciMate** in **Run and Debug** and press **Ctrl+F5** (**Run Without Debugging**). VS Code starts FastAPI and Vite and opens [DeciMate](http://127.0.0.1:5173/) in your default browser once the frontend can reach the API. **Shift+F5** stops both processes. Restart after backend changes.
+
+### Separate terminals
+
+Run the following commands in separate terminals from the repository root.
 
 **Backend**
 

@@ -1,5 +1,22 @@
 # Update log
 
+## 2026-12-15
+
+- Restored the exclusion of sellers' own listings from purchase recommendations, including saved searches. Sellers retain access through Second Hand and My Listings.
+
+- Made the results source selector available for every confirmed search. Switching sources persists the filter and can retrieve newly published listings, including the shopper's own labeled offers.
+
+- Extended Turkish and English source handling to purchase intent, inclusion and exclusion. Connected models can return a structured source choice in the existing reply.
+
+- Fixed English requests such as “can you look for second hand options” so they search listings and preserve the budget. “Also” keeps store results visible.
+
+- Separated Second Hand navigation from chat, let scroll input continue to the page at panel boundaries, and added source and cancellation commands. Foreign budgets use dated ECB reference rates for TRY comparisons.
+
+- Added a [VS Code launch configuration](../README.md#vs-code) with a single Run Without Debugging entry. It checks the API through Vite before opening the browser.
+
+- Added [second-hand offers](concepts/evidence.md#second-hand-offers) to discovery and shopping chat with reviewed photo drafts, seller-controlled publication and withdrawal. Recorded [automated checks](concepts/resale-check.md).
+- Documented the shared black and bronze [theme](../DESIGN.md) and added three project UI skills for targeted fixes, visual reviews and interaction alternatives.
+
 ## 2026-12-06
 
 - **Update**. Styled workspace option menus, page actions, and key evidence disclosures consistently across the app.

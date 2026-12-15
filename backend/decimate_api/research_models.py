@@ -139,6 +139,8 @@ class SourcePassage(BaseModel):
 
 class Candidate(BaseModel):
     id: str
+    listing_id: str | None = None
+    withdrawn: bool = False
     name: str
     note: str
     model_code: ShortText | None = None
@@ -185,6 +187,8 @@ class Research(BaseModel):
     needs_readings: list[NeedsReading] = Field(default_factory=list, max_length=MAX_CONVERSATION_TURNS + 1)
     budget_clarification: bool = False
     pending_brief: Brief | None = None
+    budget_conversion: str | None = None
+    result_source: Literal["all", "used", "other"] = "all"
     brief_version: int = 0
     confirmed: bool = False
     researched: bool = False

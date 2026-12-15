@@ -86,6 +86,8 @@ export function DecisionMap({
         nodes={nodes}
         edges={edges}
         fitView
+        zoomOnScroll={false}
+        preventScrolling={false}
         fitViewOptions={{ padding: { top: "64px", bottom: "16px", left: "16px", right: "16px" } }}
         minZoom={0.35}
         maxZoom={1.6}

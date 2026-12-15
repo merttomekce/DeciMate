@@ -21,6 +21,8 @@ These planned checks exercise the proposed flow. The [decision model](concepts/d
 | A6 · Model session | Connect using a test credential, then disconnect or expire the session. | The backend clears the credential. The saved research remains loadable. The browser, SQLite, logs, and export contain no provider key. |
 | A7 · Live prototype | Find 6–10 candidates with Turkey-focused offers for the primary scenario and include a user link. Try a second product category. | The UI shows bounded progress, retains candidate reasons, and adapts the brief to the new category. |
 
+The implementation also has a [second-hand verification record](concepts/resale-check.md) for seller review, shared discovery and withdrawal.
+
 Record actual checks and outcomes using the [verification template](templates/verification.md).
 
 [^proposal]: DeciMate Project Proposal, slides 4–9.

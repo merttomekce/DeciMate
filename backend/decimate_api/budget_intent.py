@@ -44,7 +44,7 @@ def normalized(text: str) -> str:
     return text.casefold().replace("i̇", "i")
 
 
-def _value(raw: str, *, shared_thousands: bool = False) -> int | None:
+def decimal_amount(raw: str, *, shared_thousands: bool = False) -> Decimal:
     amount = re.sub(r"\s", "", raw)
     suffix = re.search(_THOUSAND_SUFFIX + "$", amount)
     multiplier = 1_000 if suffix else 1
@@ -58,13 +58,20 @@ def _value(raw: str, *, shared_thousands: bool = False) -> int | None:
     number = Decimal(amount)
     if shared_thousands and multiplier == 1 and number < 1_000:
         multiplier = 1_000
-    value = int(number * multiplier)
+    return number * multiplier
+
+
+def _value(raw: str, *, shared_thousands: bool = False) -> int | None:
+    value = int(decimal_amount(raw, shared_thousands=shared_thousands))
     return value if 0 < value <= 100_000_000 else None
 
 
 def read_budget(message: str, *, reply: bool = False) -> BudgetIntent:
     text = normalized(message)
-    no_maximum = bool(_NO_MAXIMUM.search(text)) or (reply and text.strip(".!? ") in {"fark etmez", "it doesn't matter"})
+    no_maximum = bool(_NO_MAXIMUM.search(text)) or (reply and text.strip(".!? ") in {
+        "fark etmez", "it doesn't matter", "bilmiyorum", "emin değilim", "kararsızım", "bütçem yok",
+        "sınır koymayalım", "geç", "atla", "skip", "not sure", "i don't know", "no preference",
+    })
     matched_range = _RANGE.search(text)
     if matched_range:
         upper = _value(matched_range["upper"])

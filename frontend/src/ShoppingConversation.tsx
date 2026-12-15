@@ -4,6 +4,7 @@ import { NeedsEditor } from "./NeedsEditor";
 import { NeedsSummary } from "./NeedsSummary";
 import { ProductOption, type ProductActions } from "./ProductOption";
 import { WorkspaceIcon } from "./WorkspaceIcon";
+import { WorkspaceSelect } from "./WorkspaceSelect";
 import type { Brief, Research } from "./research";
 
 const skipped = { budget: "No maximum", screen: "Any screen size", model: "Skipped", category: "Skipped", revision: "Skipped" };
@@ -19,6 +20,7 @@ export function ShoppingConversation({
   onEdit,
   onContinue,
   onRun,
+  onSource,
   ...actions
 }: ProductActions & {
   research: Research;
@@ -31,6 +33,7 @@ export function ShoppingConversation({
   onEdit: (brief: Brief, version: number) => Promise<boolean>;
   onContinue: () => void;
   onRun: () => void;
+  onSource: (source: string) => void;
 }) {
   const [answer, setAnswer] = useState("");
   const [sent, setSent] = useState<{ message: string; turnCount: number } | null>(null);
@@ -141,7 +144,7 @@ export function ShoppingConversation({
             disabled={!canSend}
             readOnly={busy || !!sent}
             placeholder={modelConnected ? "Ask which product fits best or tell me what to change…"
-              : pending ? undefined : "Tell me if your needs have changed…"}
+              : pending ? undefined : "Ask for second-hand options or update your needs…"}
             onChange={(event) => setAnswer(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -186,12 +189,15 @@ export function ShoppingConversation({
               />
             </>
           ) : (
-            <NeedsSummary brief={research.brief} />
+            <>
+              <NeedsSummary brief={research.brief} />
+              {research.budget_conversion && <p className="muted">{research.budget_conversion}</p>}
+            </>
           )}
           {!research.confirmed && pending && <p className="muted">Confirm requirements once follow-ups finish to begin automated discovery.</p>}
         </section>
 
-        <ProductResults research={research} shortlistUrl={shortlistUrl} compareUrl={compareUrl} {...actions} />
+        <ProductResults research={research} shortlistUrl={shortlistUrl} compareUrl={compareUrl} onSource={onSource} {...actions} />
 
         {!editing && canRetrySearch && error && <p className="error" role="alert">{error}</p>}
         {!busy && (canRetrySearch || (!research.confirmed && ready)) && (
@@ -208,17 +214,22 @@ export function ShoppingConversation({
 
 function ProductResults({
   research,
+  onSource,
   shortlistUrl,
   compareUrl,
   ...actions
-}: ProductActions & { research: Research; shortlistUrl: string; compareUrl: string }) {
+}: ProductActions & { research: Research; shortlistUrl: string; compareUrl: string; onSource: (source: string) => void }) {
   const selected = research.candidates.find((item) => item.id === research.selection);
-  const shortlist = research.candidates
+  const source = research.result_source ?? "all";
+  const used = research.candidates.filter(item => item.listing_id && !item.withdrawn).length;
+  const filtered = research.candidates.filter(item =>
+    source === "all" || (source === "used" ? item.listing_id && !item.withdrawn : !item.listing_id));
+  const shortlist = filtered
     .filter((item) => item.status === "active" || item.status === "shortlisted")
     .sort((first, second) => second.preference_matches.length - first.preference_matches.length);
-  const awaitingEvidence = research.candidates.filter((item) => item.status === "pending");
-  const excluded = research.candidates.filter((item) => item.status === "eliminated" && !item.dismissed);
-  const hidden = research.candidates.filter((item) => item.dismissed);
+  const awaitingEvidence = filtered.filter((item) => item.status === "pending");
+  const excluded = filtered.filter((item) => item.status === "eliminated" && !item.dismissed);
+  const hidden = filtered.filter((item) => item.dismissed);
   const savedCount = research.candidates.filter((item) => item.on_shortlist).length;
 
   const option = (item: Research["candidates"][number]) => (
@@ -247,12 +258,22 @@ function ProductResults({
         <p className="empty">Your requirements are ready for automated product discovery.</p>
       )}
       {research.refresh_pending && <p className="muted">Saved products have been re-evaluated against your updated requirements.</p>}
-      {research.researched && !research.candidates.length && (
+      {research.researched && !research.candidates.length && source === "all" && (
         <p className="empty">No products were retrieved for these requirements from configured sources.</p>
       )}
       {selected && <p className="notice">Your choice <strong>{selected.name}</strong></p>}
 
-      {research.candidates.length > 0 && (
+      {research.confirmed && <div className="offer-filter">
+        <WorkspaceSelect aria-label="Product source" value={source} onValueChange={onSource} disabled={actions.busy}>
+          <option value="all">All sources</option>
+          <option value="used">{used ? "Second Hand (" + used + ")" : "Second Hand"}</option>
+          <option value="other">Store offers</option>
+        </WorkspaceSelect>
+      </div>}
+      {!filtered.length && source !== "all" && !actions.busy && <p className="muted">
+        {source === "used" ? "No second-hand listings match this category and budget." : "No store offers found."}
+      </p>}
+      {filtered.length > 0 && (
         <>
           <section className="results-group" aria-label="Shortlist">
             <h3>Shortlist <span className="muted">({shortlist.length})</span></h3>

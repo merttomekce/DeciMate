@@ -1,6 +1,9 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
+from datetime import date
+from decimal import Decimal
 
 from fastapi.testclient import TestClient
 
@@ -17,6 +20,91 @@ class NeedsAnalysisTest(TestCase):
         self.assertEqual(response.status_code, 201, response.text)
         draft = response.json()
         return draft, f"/api/research/{draft['id']}"
+
+    @patch("decimate_api.currency._rates", return_value=(date(2026, 12, 15), {"TRY": Decimal(50), "USD": Decimal(1)}))
+    def test_english_second_hand_request_preserves_laptop_budget(self, _rates):
+        draft, url = self.draft("i am looking for a laptop with budget of 3000 dollars")
+        self.assertEqual(draft["brief"]["budget_try"], 150000)
+        initial = self.client.put(url + "/brief", json=draft["brief"]).json()
+        for i, (message, source) in enumerate([
+            ("can you look for second hand options", "used"),
+            ("Could you also check second-hand listings?", "all"),
+        ]):
+            saved = self.client.post(url + "/needs-reply", json={"answer": message, "turn_count": i}).json()
+            self.assertEqual(saved["result_source"], source)
+            self.assertEqual(saved["brief"], initial["brief"])
+            self.assertIsNone(saved["follow_up"])
+            self.assertIn("no matching second-hand listings", saved["needs_turns"][-1]["response"])
+
+    def test_source_switch_and_cancel_do_not_loop_or_edit_needs(self):
+        draft, url = self.draft("TV under 30000 TL")
+        initial = self.client.put(url + "/brief", json=draft["brief"]).json()
+        for i, (message, source) in enumerate([
+            ("Fikrimi değiştirdim.", "all"), ("Bir şeyi değiştirmek istemiyorum.", "all"),
+            ("sadece 2. el", "used"), ("ikinci el de bakalım", "all"),
+            ("sadece sıfır", "other"), ("değişiklik istemiyorum", "other"), ("tamam", "other"),
+        ]):
+            saved = self.client.post(url + "/needs-reply", json={"answer": message, "turn_count": i}).json()
+            self.assertEqual(saved["result_source"], source)
+            self.assertEqual(saved["brief_version"], initial["brief_version"])
+            self.assertEqual(saved["brief"], initial["brief"])
+            if i:
+                self.assertIsNone(saved["follow_up"])
+                self.assertTrue(saved["needs_turns"][-1]["response"])
+
+    def test_bilingual_purchase_intent_and_mixed_updates(self):
+        draft, url = self.draft("İkinci el bir laptop almak istiyorum, bütçem 30000 TL")
+        self.assertEqual(draft["result_source"], "used")
+        self.client.put(url + "/brief", json=draft["brief"])
+        cases = [
+            ("I would rather buy a pre-owned one.", "used"),
+            ("İkinci el de olabilir", "all"),
+            ("Kullanılmış bir tane satın almak istiyorum", "used"),
+            ("I don't want second hand products", "other"),
+            ("I'm open to used laptops too", "all"),
+            ("2.el almak istemiyorum", "other"),
+            ("I'd like to buy used", "used"),
+            ("Sıfır ya da ikinci el fark etmez", "all"),
+            ("Sadece 2. el bak, bütçemi 35000 TL yap", "used"),
+        ]
+        for i, (message, source) in enumerate(cases):
+            saved = self.client.post(url + "/needs-reply", json={"answer": message, "turn_count": i}).json()
+            self.assertEqual(saved["result_source"], source, message)
+            self.assertIsNone(saved["follow_up"], message)
+            self.assertNotIn("identify a new requirement", saved["needs_turns"][-1]["response"], message)
+            self.assertEqual(saved["brief"]["budget_try"], 35000 if i == len(cases) - 1 else 30000)
+
+    @patch("decimate_api.currency._rates", return_value=(date(2026, 12, 15), {
+        "TRY": Decimal(50), "USD": Decimal(2), "EUR": Decimal(1), "GBP": Decimal("0.8"),
+    }))
+    def test_foreign_budget_draft_range_and_follow_up(self, rates):
+        draft, url = self.draft("Sadece ikinci el laptop, 500-800 dolar")
+        self.assertEqual(draft["result_source"], "used")
+        self.assertEqual(draft["brief"]["min_budget_try"], 12500)
+        self.assertEqual(draft["brief"]["budget_try"], 20000)
+        self.assertIn("USD", draft["budget_conversion"])
+        self.assertIn("2026-12-15", draft["budget_conversion"])
+        self.assertIsNone(draft["follow_up"])
+        draft, url = self.draft("Laptop")
+        self.assertIn("EUR", draft["follow_up"])
+        answer = self.client.post(url + "/needs-reply", json={"answer": "€700", "turn_count": 0}).json()
+        self.assertEqual(answer["brief"]["budget_try"], 35000)
+        self.assertIsNone(answer["follow_up"])
+        self.client.put(url + "/brief", json=answer["brief"])
+        changed = self.client.post(url + "/needs-reply", json={"answer": "£600", "turn_count": 1}).json()
+        self.assertEqual(changed["brief"]["budget_try"], 37500)
+        self.assertIn("GBP", changed["budget_conversion"])
+        self.assertEqual(rates.call_count, 3)
+
+    @patch("decimate_api.currency._rates", side_effect=ValueError)
+    def test_rate_failure_asks_for_retry_and_does_not_assume_lira(self, _rates):
+        draft, url = self.draft("Laptop under $900")
+        self.assertIsNone(draft["brief"]["budget_try"])
+        self.assertEqual(draft["needs_field"], "budget")
+        self.assertIn("convert", draft["follow_up"])
+        fixed = self.client.post(url + "/needs-reply", json={"answer": "30000 TL", "turn_count": 0}).json()
+        self.assertEqual(fixed["brief"]["budget_try"], 30000)
+        self.assertIsNone(fixed["follow_up"])
 
     def test_answers_continue_existing_draft_without_asking_for_known_values(self) -> None:
         draft, url = self.draft("Film ve PS5 için en az 50 inç televizyon arıyorum.")

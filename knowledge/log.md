@@ -2,6 +2,8 @@
 
 ## 2026-12-16
 
+- Removed the research mode badge from the workspace header and softened the slide between Research and Second Hand.
+
 - Unified Research and Second Hand navigation, animated mode and history changes, and added a separate [listing library](concepts/evidence.md#second-hand-offers) with shortlist comparison.
 
 ## 2026-12-15

@@ -407,9 +407,6 @@ function Workspace({ account, onAccountChange }: {
 
       <main className={"workspace" + (research && !onSubPage ? " workspace-research" : "")}>
         <header className="page-heading workspace-heading">
-          {!onSubPage && <span className="workspace-label">
-            {connected || research?.mode === "model" ? "Model research" : "Automated research"}
-          </span>}
           <nav aria-label="DeciMate" className="product-nav" data-market={marketMode}>
             <a href={marketMode ? returnToResearch : chatUrl} aria-current={!marketMode ? "page" : undefined}>Research</a>
             <a href={onMarket ? marketBase : marketUrl} aria-current={marketMode ? "page" : undefined}>

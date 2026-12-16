@@ -21,7 +21,8 @@ const examples = [
   },
 ] as const;
 
-export function NewResearchForm({ busy, modelConnected, onDraft }: {
+export function NewResearchForm({ busy, modelConnected, onDraft, pending }: {
+  pending?: string | null;
   busy: boolean; modelConnected: boolean; onDraft: (request: string) => void;
 }) {
   const [request, setRequest] = useState("");
@@ -54,8 +55,8 @@ export function NewResearchForm({ busy, modelConnected, onDraft }: {
             maxLength={2000} placeholder="I need a laptop for university for under €800."
             rows={3} required disabled={busy} />
           <div className="composer-footer">
-            <button className="primary" disabled={busy || !request.trim()}>
-              Find products <WorkspaceIcon name="arrowUp" />
+            <button className="primary" disabled={busy || !request.trim()} aria-busy={!!pending}>
+              {pending || "Find products"} <WorkspaceIcon name="arrowUp" />
             </button>
           </div>
         </form>
@@ -76,7 +77,7 @@ export function NewResearchForm({ busy, modelConnected, onDraft }: {
           </div>
         </section>
       </div>
-      <section className="brief-sample" id="example-brief" aria-labelledby="example-brief-title">
+      <section className="brief-sample" data-submitted-example={request === preview.request ? preview.icon : undefined} id="example-brief" aria-labelledby="example-brief-title">
         <h2 id="example-brief-title">Example brief</h2>
         <div className="sample-layout" ref={sampleLayout} data-animate={!!activeExample}>
           <div className="sample-product">

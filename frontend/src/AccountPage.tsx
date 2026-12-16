@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import { WorkspaceIcon } from "./WorkspaceIcon";
 
@@ -93,6 +93,32 @@ export function WorkspaceAccount({ status, disabled, onSignOut }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
+  const [open, setOpen] = useState(false);
+  const menuId = useId();
+  const anchor = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    function dismiss(event: Event) {
+      if (!anchor.current?.contains(event.target as Node)) setOpen(false);
+    }
+    function escape(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setOpen(false);
+        trigger.current?.focus();
+      }
+    }
+    document.addEventListener("pointerdown", dismiss);
+    document.addEventListener("focusin", dismiss);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss);
+      document.removeEventListener("focusin", dismiss);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [open]);
+
   if (!status.available) return null;
   if (!status.account) return (
     <div className="rail-account">
@@ -115,11 +141,12 @@ export function WorkspaceAccount({ status, disabled, onSignOut }: {
   }
 
   return (
-    <details className="rail-account">
-      <summary className="rail-profile" aria-label="Account" title={status.account.username}>
+    <div ref={anchor} className="rail-account">
+      <button ref={trigger} type="button" className="rail-profile" aria-label="Account" title={status.account.username}
+        aria-expanded={open} aria-controls={menuId} onClick={() => setOpen(value => !value)}>
         <span className="profile-initial" aria-hidden="true">{Array.from(status.account.username)[0].toUpperCase()}</span>
-      </summary>
-      <div className="account-menu">
+      </button>
+      <div id={menuId} className="account-menu" inert={!open}>
         <strong>{status.account.username}</strong>
         {status.account.admin && <a className="action-link" href="/admin">Admin workspace</a>}
         <button type="button" disabled={busy || disabled} onClick={() => void logout()}>
@@ -127,7 +154,7 @@ export function WorkspaceAccount({ status, disabled, onSignOut }: {
         </button>
         {error && <p className="error" role="alert">{error}</p>}
       </div>
-    </details>
+    </div>
   );
 }
 

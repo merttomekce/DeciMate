@@ -346,8 +346,7 @@ button.session:disabled { color: var(--sidebar-muted); }
   line-height: 1;
   text-decoration: none;
 }
-.rail-profile::-webkit-details-marker { display: none; }
-.rail-profile:hover, .rail-account[open] .rail-profile { color: var(--accent); }
+.rail-profile:hover, .rail-profile[aria-expanded="true"] { color: var(--accent); }
 .profile-initial { font-size: 1.15rem; }
 .account-menu {
   position: absolute;
@@ -364,6 +363,7 @@ button.session:disabled { color: var(--sidebar-muted); }
   box-shadow: var(--float-shadow);
   overflow-wrap: anywhere;
 }
+.account-menu[inert] { visibility: hidden; opacity: 0; pointer-events: none; }
 .account-menu .error { margin: 0; }
 .workspace-label {
   padding: 0.28rem 0.65rem; border: 1px solid var(--line); border-radius: var(--pill);
@@ -386,7 +386,7 @@ button.session:disabled { color: var(--sidebar-muted); }
   align-items: center;
   gap: clamp(1.5rem, 4vw, 3.75rem);
 }
-.research-panel > .live-status:empty + .new-research { margin-top: clamp(1.65rem, 5vh, 4rem); }
+.research-panel > [role="status"] + .new-research { margin-top: clamp(1.65rem, 5vh, 4rem); }
 .welcome-entry { min-width: 0; }
 .welcome { margin-bottom: 1.75rem; }
 .welcome h1 { font-size: clamp(2.55rem, 5.6vw, 4.9rem); font-weight: 650; text-wrap: balance; }
@@ -1325,13 +1325,6 @@ button.text-button:hover { text-decoration: underline; }
 .needs-editor-item legend { padding-inline: 0.25rem; color: var(--muted); }
 .needs-editor-item .text-button { justify-self: start; }
 
-@media (prefers-reduced-motion: no-preference) {
-  .conversation-pane { animation: conversation-enter 190ms cubic-bezier(.2,.75,.28,1) both; }
-  @keyframes conversation-enter {
-    from { transform: translateX(0.55rem); opacity: 0.72; }
-    to { transform: translateX(0); opacity: 1; }
-  }
-}
 @media (max-width: 900px) {
   .shopping-workspace { grid-template-columns: minmax(0, 1fr); }
   .conversation-pane { position: static; min-height: 0; height: auto; grid-template-rows: auto auto auto; }

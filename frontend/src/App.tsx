@@ -16,7 +16,9 @@ import {
   recheckCandidate, replyToNeeds, saveBrief, saveDecision, saveSelection, type Brief, type ProductAction,
   type ProvideEvidencePayload, type Research, type ResearchSummary,
 } from "./research";
+import { changePage, stopPageMotion } from "./workspaceMotion";
 import "./styles.css";
+import "./motion.css";
 
 const loadingSaved = "Loading saved research…";
 const savingProduct = "Saving product…";
@@ -138,6 +140,14 @@ function readRoute(previous?: WorkspaceRoute): WorkspaceRoute {
   };
 }
 
+function pageDepth(route: WorkspaceRoute) {
+  const market = route.path === "/secondhand";
+  const params = new URLSearchParams(route.marketSearch ?? "");
+  if (market && (params.has("sell") || params.has("listing"))) return 3;
+  const page = market ? params.get("view") : route.researchPath.slice(1);
+  return page === "compare" ? 2 : page === "shortlist" ? 1 : 0;
+}
+
 function Workspace({ account, onAccountChange }: {
   account: AccountStatus;
   onAccountChange: (status: AccountStatus) => void;
@@ -183,22 +193,39 @@ function Workspace({ account, onAccountChange }: {
   const marketUrl = "/secondhand" + (marketParams.size ? "?" + marketParams : "");
   const settingsUrl = "/settings" + researchQuery + (marketMode ? (researchQuery ? "&" : "?") + "from=secondhand" : "");
 
-  function syncRoute() {
-    setRoute(readRoute);
-    if (window.matchMedia(phoneLayout).matches) setSavedExpanded(false);
-  }
+  const syncRoute = useCallback((resetScroll = false, resetResearch = false) => {
+    const next = readRoute(route);
+    const apply = () => {
+      // Snapshot callbacks may run after another navigation has already won.
+      if (next.path !== location.pathname || (next.path === "/secondhand" && next.marketSearch !== location.search)) return;
+      setRoute(next);
+      if (resetResearch) clearResearch();
+      if (window.matchMedia(phoneLayout).matches) setSavedExpanded(false);
+      if (resetScroll) {
+        window.scrollTo(0, 0);
+        document.querySelector(".app-shell")?.scrollTo(0, 0);
+      }
+    };
+    if (next.path === "/settings") void changePage("open", apply);
+    else if (route.path === "/settings") void changePage("close", apply);
+    else if ((next.path === "/secondhand") !== (route.path === "/secondhand")) {
+      stopPageMotion();
+      apply();
+    } else {
+      void changePage(pageDepth(next) < pageDepth(route) ? "back" : "forward", apply);
+    }
+  }, [route]);
 
   useEffect(() => {
-    window.addEventListener("popstate", syncRoute);
-    return () => window.removeEventListener("popstate", syncRoute);
-  }, []);
+    const restoreRoute = () => syncRoute();
+    window.addEventListener("popstate", restoreRoute);
+    return () => window.removeEventListener("popstate", restoreRoute);
+  }, [syncRoute]);
 
-  function navigate(url: string) {
+  function navigate(url: string, resetResearch = false) {
     if (url === location.pathname + location.search) return;
     window.history.pushState(null, "", url);
-    syncRoute();
-    window.scrollTo(0, 0);
-    document.querySelector(".app-shell")?.scrollTo(0, 0);
+    syncRoute(true, resetResearch);
   }
 
   const present = useCallback((next: Research, opening = false) => {
@@ -247,7 +274,13 @@ function Workspace({ account, onAccountChange }: {
     try {
       const next = await action();
       if (!active.current) return null;
-      present(next, opening);
+      if (opening && !["/secondhand", "/settings"].includes(location.pathname)) {
+        const example = document.querySelector<HTMLElement>(".brief-sample")?.dataset.submittedExample;
+        const motion = research ? "forward" : example === next.brief.category ? "example" : "search";
+        await changePage(motion, () => present(next, true));
+      } else {
+        present(next, opening);
+      }
       return next;
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : "The request failed.");
@@ -283,7 +316,15 @@ function Workspace({ account, onAccountChange }: {
       else window.location.assign("/login?next=secondhand");
       return;
     }
-    if (onSubPage) navigate(chatPath);
+    if (onSubPage) navigate(chatPath, true);
+    else if (research) void changePage("back", clearResearch);
+    else {
+      clearResearch();
+      document.getElementById("new-request")?.focus();
+    }
+  }
+
+  function clearResearch() {
     if (window.matchMedia(phoneLayout).matches) setSavedExpanded(false);
     setResearch(null);
     setProgress(null);
@@ -341,7 +382,7 @@ function Workspace({ account, onAccountChange }: {
             <span className="wordmark-copy">DeciMate<small>Decision studio</small></span>
             <span className="brand-tooltip" aria-hidden="true">DeciMate</span>
           </button>
-          <button className="new-session" title={newLabel} aria-label={newLabel} disabled={!marketMode && !!busy} onClick={startNew}>
+          <button className="new-session" aria-current={onMarket && marketParams.has("sell") ? "page" : undefined} title={newLabel} aria-label={newLabel} disabled={!marketMode && !!busy} onClick={startNew}>
             <WorkspaceIcon key={mode} name="plus" />
             <span className="new-session-full">{newLabel}</span>
             <span className="new-session-short">{marketMode ? "Sell" : "New"}</span>
@@ -417,8 +458,10 @@ function Workspace({ account, onAccountChange }: {
             </a>
           </nav>
         </header>
-        {onSettingsPage && <SettingsPage status={account} researchUrl={marketMode ? marketUrl : chatUrl}
-          market={marketMode} modelConnection={modelConnection} visionConnection={visionConnection} />}
+        {onSettingsPage && <div className="settings-stage">
+          <SettingsPage status={account} researchUrl={marketMode ? marketUrl : chatUrl}
+            market={marketMode} modelConnection={modelConnection} visionConnection={visionConnection} />
+        </div>}
         <div className="mode-stage" hidden={onSettingsPage}>
           <div className="mode-panel market-panel" inert={!onMarket}>
             {marketSearch !== null && <SecondhandPage signedIn={!!account.account} base={marketBase}
@@ -449,9 +492,9 @@ function Workspace({ account, onAccountChange }: {
             {model && !connected && research && <p className="notice">
               {research.mode === "model" ? "Reconnect your model" : "Connect a model"} in <a className="action-link" href={settingsUrl}>Model settings</a> for agent chat.
             </p>}
-            {!research && <><p className={busy === loadingSaved ? "visually-hidden" : "live-status"} role="status">{busy}</p>
+            {!research && <><p className="visually-hidden" role="status">{busy}</p>
               {error && <p role="alert" className="error">{error}</p>}</>}
-            {!research && <NewResearchForm busy={!!busy || model === null} modelConnected={connected} onDraft={(message) =>
+            {!research && <NewResearchForm pending={busy && busy !== loadingSaved ? busy : null} busy={!!busy || model === null} modelConnected={connected} onDraft={(message) =>
               void perform("Reading your request…", async () => {
                 const status = await getModelStatus();
                 updateModelStatus(status);

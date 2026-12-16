@@ -72,7 +72,7 @@ export function ProductOption({
   }
 
   return (
-    <article className="shopping-product" id={"product-" + item.id} tabIndex={-1} aria-label={item.name}>
+    <article className="shopping-product" data-saved={item.on_shortlist} data-chosen={selected} id={"product-" + item.id} tabIndex={-1} aria-label={item.name}>
       <div className="product-header-row">
         {item.image_url && (
           <img src={item.image_url} alt={item.name} className="product-thumb" loading="lazy" />

@@ -8,7 +8,7 @@ status: stable
 
 ## Established
 
-- The [hosted demo](https://decimate-eight.vercel.app/) uses the existing Python decision rules and synthetic TV and laptop catalogs. Demo history and second-hand listings are browser-specific. The local app retains accounts, shared catalog, source discovery and model sessions.
+- The [hosted demo](https://decimate-eight.vercel.app/) uses the existing Python decision rules and synthetic TV and laptop catalogs. Demo history and second-hand listings are browser-specific. Connect a [hosted model](concepts/model-sessions.md#hosted-workspace) for live discovery and photo analysis. The local app retains accounts and the shared catalog.
 
 - [Second-hand offers](concepts/evidence.md#second-hand-offers) appear alongside web results. The workspace switches between Research and **Second Hand** in place. Second Hand has its own viewing history, shortlist and comparison. Both modes use the same account and model settings. Second Hand can use the verified primary model or a separate [vision connection](concepts/model-sessions.md#photo-model-selection). Manual listing entry remains available. Signed-in members can create, review, publish and withdraw listings. Shopping chat recognizes changes to the source filter independently of the buying brief. The shared [design foundation](../DESIGN.md) records the black and bronze palette.
 

@@ -452,7 +452,7 @@ function Workspace({ account, onAccountChange }: {
 
       <main className={"workspace" + (research && !onSubPage ? " workspace-research" : "")}>
         <header className="page-heading workspace-heading">
-          {demo && <small className="demo-label">Demo · Sample data · Saved in this browser</small>}
+          {demo && <small className="demo-label">{connected ? "Connected · " + model.model : "Demo · Sample data"} · Saved in this browser</small>}
           <nav aria-label="DeciMate" className="product-nav" data-market={marketMode}>
             <a href={marketMode ? returnToResearch : chatUrl} aria-current={!marketMode ? "page" : undefined}>Research</a>
             <a href={onMarket ? marketBase : marketUrl} aria-current={marketMode ? "page" : undefined}>
@@ -491,7 +491,7 @@ function Workspace({ account, onAccountChange }: {
               <p role="alert">{modelError}</p>
               <button type="button" onClick={retryModelStatus}>Check again</button>
             </div>}
-            {!demo && model && !connected && research && <p className="notice">
+            {model && !connected && research && (!demo || research.mode === "model") && <p className="notice">
               {research.mode === "model" ? "Reconnect your model" : "Connect a model"} in <a className="action-link" href={settingsUrl}>Model settings</a> for agent chat.
             </p>}
             {!research && <><p className="visually-hidden" role="status">{busy}</p>

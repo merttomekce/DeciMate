@@ -24,14 +24,11 @@ export function SettingsPage({ status, researchUrl, market, modelConnection, vis
           <WorkspaceIcon name="arrowLeft" />{fromAdmin ? "Back to research lab" : market ? "Back to Second Hand" : "Back to research"}
         </a>
       </header>
-      {demo ? <section className="panel"><h2>Demo mode</h2>
-        <p>Try a TV or laptop search using the sample catalog. This demo sends search details to DeciMate for processing. History and listings stay in this browser.</p>
-        <a href="https://github.com/merttomekce/DeciMate#run-locally">Run locally to connect AI models and use photo analysis</a>
-      </section> : <>
+      {demo && <p className="muted">Keys stay in this tab for 30 minutes or until reload. Cloud requests pass through DeciMate to your provider.
+        Local models must allow browser access from {location.origin}. Search details are processed online.</p>}
       {market && visionPanel}
       <ModelConnectionPanel canSaveProfiles={!!status.account} connection={modelConnection} />
       {!market && visionPanel}
-      </>}
       {!status.account && status.available && <p className="muted">
         <a href="/login?next=settings">Sign in</a> to save model presets to your account.
       </p>}

@@ -17,6 +17,10 @@
   "functions": {
     "api/demo.py": {
       "includeFiles": "backend/decimate_api/**/*.py"
+    },
+    "api/hosted.py": {
+      "includeFiles": "backend/decimate_api/**/*.py",
+      "maxDuration": 120
     }
   }
 }

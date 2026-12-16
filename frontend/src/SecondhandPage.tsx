@@ -49,13 +49,13 @@ async function preparePhoto(file: File) {
   const bitmap = await createImageBitmap(file).catch(() => {
     throw new Error("Choose a JPEG, PNG or WebP photo.");
   });
-  const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+  const scale = Math.min(1, (demo ? 1280 : 1600) / Math.max(bitmap.width, bitmap.height));
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(bitmap.width * scale));
   canvas.height = Math.max(1, Math.round(bitmap.height * scale));
   canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   bitmap.close();
-  return canvas.toDataURL("image/jpeg", 0.9);
+  return canvas.toDataURL("image/jpeg", demo ? 0.82 : 0.9);
 }
 
 // Adapted from Hackathon-26 AISellModal's camera/gallery and editable draft flow.
@@ -147,7 +147,7 @@ function SellForm({ vision, separate, refreshVision, settingsUrl, onPublish }: P
             {photo ? "Replace photo" : "Choose photo"}</button>
           <button type="button" onClick={() => camera.current?.click()}><WorkspaceIcon name="camera" />Take photo</button>
         </div>
-        {demo ? <p className="muted">Demo photos stay in this browser. Fill in product details manually.</p> : modelId ? <>
+        {modelId ? <>
           <label className="check">
             <input type="checkbox" checked={autoDraft} onChange={event => setAutoDraft(event.target.checked)} />
             Draft automatically when I choose a photo

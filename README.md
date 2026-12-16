@@ -1,8 +1,12 @@
 # DeciMate
 
-[Open the DeciMate demo](https://decimate-eight.vercel.app/) without installing anything. Try the TV and laptop examples. The demo uses sample products and processes search details through a stateless Python function. The last 20 searches, listing drafts saved as demo listings and their photos stay in this browser. Clear the site's storage to remove them. Accounts, live sources, shared listings and model connections require the local version.
+[Open the DeciMate demo](https://decimate-eight.vercel.app/) without installing anything. Try the TV and laptop examples. The demo uses sample products and processes search details through a stateless Python function. The last 20 searches, listing drafts saved as demo listings and their photos stay in this browser. Clear the site's storage to remove them. Accounts and shared listings require the local version.
 
-Vercel follows GitHub `main` for production and builds previews for development branches. The root `vercel.json` selects Vite demo mode and packages `api/demo.py`. Normal development and production builds without demo mode use the full FastAPI backend.
+Open **Model settings** to enable model research and live source discovery. Choose Cloud and enter your own provider key or select a local OpenAI-compatible server on localhost. For Ollama, set `OLLAMA_ORIGINS=https://decimate-eight.vercel.app`, restart Ollama and allow browser access to your local network. The primary model can also handle photos after verification. A separate Vision model is optional.
+
+Hosted keys expire after 30 minutes, disconnect or page reload. Cloud keys and selected images pass through the Vercel function to the provider. Local model keys and image inputs go directly to your loopback server. Even with local inference, DeciMate processes search data and model responses online. Provider charges, hosting quotas and source availability apply.
+
+Vercel follows GitHub `main` for production and builds previews for development branches. The root `vercel.json` selects Vite demo mode and packages `api/demo.py` and `api/hosted.py`. Normal development and production builds without demo mode use the full FastAPI backend.
 
 DeciMate is a proposed agent-powered product research web prototype for people who compare products but struggle to choose. It turns a conversation into a confirmed needs brief, gathers evidence, and keeps a decision map that explains why each candidate is shortlisted, pending, or eliminated.
 

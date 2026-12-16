@@ -12,6 +12,14 @@ sources:
 ---
 # Model sessions
 
+## Hosted workspace
+
+The public build keeps primary and optional vision credentials in tab memory for up to 30 minutes. Reload or disconnect clears access. Cloud requests relay the selected key to a fixed provider endpoint. Loopback requests originate in the browser and require CORS and browser permission. Local photos and keys stay on the device. Model replies, research and evidence pass through the hosted service.
+
+Hosted research uses a temporary store per request, runs discovery within the function and returns agent events and review evidence to the browser. Local model calls resume by replaying the request with the replies, which can repeat discovery. Specialists depend on available evidence. No-model searches use samples. Provider usage can be billable.
+
+## Local installation
+
 The user can connect a local or self-hosted OpenAI-compatible endpoint with its base URL, model ID, and optional key. For cloud BYOK, the user chooses a provider and supplies a key. The Python backend must be able to reach the selected endpoint. Check tool calling and structured output with each demo configuration.[^proposal]
 
 Keep the provider key in backend memory for the session. Give the browser an opaque session ID in an HttpOnly cookie. Disconnect or expiry clears the key. Saved research can be restored after reconnecting. Provider keys stay out of the database, browser storage, logs, and exports.[^proposal]

@@ -2,6 +2,8 @@
 
 ## 2026-12-16
 
+- Enabled [hosted model sessions](concepts/model-sessions.md#hosted-workspace) for cloud BYOK, browser loopback, discovery, agent activity and photo analysis. Automated tests used simulated providers and product sources.
+
 - Connected GitHub to Vercel for the [install-free demo](../README.md). Reused the Python comparison logic and kept demo storage separate from the local application.
 
 - Added [workspace transitions](../DESIGN.md#workspace-theme) for shopping, selling and model settings, plus motion for the existing account menu and selection controls. Chromium checks covered normal and reduced motion, quick navigation, keyboard dismissal, draft retention and sign-out.

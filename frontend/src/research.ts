@@ -101,6 +101,7 @@ export type NeedsReply = { turn_count: number; answer: string | null; brief_vers
 export type NeedsField = "category" | "budget" | "screen" | "model" | "revision";
 
 export interface Research {
+  agent_steps?: import("./hostedModels").AgentStep[];
   id: string;
   request: string;
   title?: string;

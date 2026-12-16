@@ -30,7 +30,7 @@ def demo(command: DemoAction):
             state = Research(request=message, brief=extract_demo_brief(message))
             initialize_needs(state)
             return state
-        if not state or state.mode != "demo":
+        if not state:
             raise HTTPException(400, "Start a demo search first.")
         if command.action == "needs-reply":
             answer = NeedsAnswer.model_validate(payload)
@@ -44,6 +44,8 @@ def demo(command: DemoAction):
         elif not state.confirmed:
             raise HTTPException(409, "Confirm your requirements first.")
         elif command.action == "discover":
+            if state.mode == "model":
+                raise HTTPException(409, "Reconnect your model before discovery.")
             if not state.researched:
                 complete_research(state, FixtureCatalog().discover(state.brief))
             state.discovery_status = "completed"

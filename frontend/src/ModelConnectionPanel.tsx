@@ -286,7 +286,7 @@ export function ModelConnectionPanel({ canSaveProfiles, connection, primary }: {
                 setCatalogError("");
               }} />
           </label>
-          <p className="muted model-key-note">API keys are kept for the active session. Presets save the connection details and model.</p>
+          <p className="muted model-key-note">API keys are kept for the active session.{canSaveProfiles && " Presets save the connection details and model."}</p>
           {mode === "cloud" && catalog?.needs_provider && <fieldset className="model-provider-field">
             <legend>Which provider issued this key?</legend>
             <div className="model-provider-options">

@@ -253,6 +253,10 @@ function ProductResults({
         </div>
       </header>
 
+      {!!research.agent_steps?.length && <details className="agent-steps">
+        <summary>Last search · Agent activity</summary>
+        <ul>{research.agent_steps.map((step, i) => <li key={i}>{step.name} · {step.status}</li>)}</ul>
+      </details>}
       {!research.confirmed && <p className="empty">Products appear here after your requirements are confirmed.</p>}
       {research.confirmed && !research.researched && research.discovery_status !== "running" && (
         <p className="empty">Your requirements are ready for automated product discovery.</p>

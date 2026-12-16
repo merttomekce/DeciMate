@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { agentRequest, hasPrimary, modelRequest, photoRequest } from "./hostedModels";
 import type { Research } from "./research";
 import type { Listing } from "./SecondhandPage";
 
@@ -65,12 +66,41 @@ function listings(url: URL, options: RequestInit) {
 
 async function demoFetch(path: string, options: RequestInit = {}) {
   const url = new URL(path, location.origin);
-  const [, , area, id, operation, target, command] = url.pathname.split("/");
+  const parts = url.pathname.split("/");
+  const area = parts[2];
   if (area === "account") return Response.json({available: false, account: null});
-  if (area === "agent-model") return Response.json({connected: false, selected: false});
-  if (area === "listings") return listings(url, options);
-  const history = read<Research[]>("history", []);
-  const research = history.find(item => item.id === id);
+  if (area === "agent-model" && parts[3] !== "research") return modelRequest(url, options);
+  if (area === "listings") return parts[3] === "analyze" ? photoRequest(url, options) : listings(url, options);
+  const [id, operation, target, command] = parts.slice(area === "agent-model" ? 4 : 3);
+  type Saved = Research & { reviews?: unknown[] };
+  const history = read<Saved[]>("history", []);
+  const entry = history.find(item => item.id === id);
+  const research = entry ? {...entry, reviews: undefined} : undefined;
+  const persist = (next: Research, reviews = entry?.reviews) =>
+    save("history", [{...next, reviews}, ...read<Saved[]>("history", []).filter(item => item.id !== next.id)].slice(0, 20));
+  if (area === "agent-model" || (operation === "discover" && research?.mode === "model")) {
+    const action = operation ?? "draft";
+    const result = await agentRequest(action, options, research, entry?.reviews);
+    if (action === "analysis") return Response.json(result.value);
+    let next = result.value as Research;
+    if (action === "discover") {
+      const steps = result.steps ?? [];
+      try {
+        const analysis = await agentRequest("analysis", {}, next, result.reviews);
+        const {report, research: analyzed} = analysis.value as import("./agentModel").AgentAnalysisResult;
+        next = analyzed;
+        steps.push(...report.specialists.map(({name, status}) => ({name, status})));
+        if (report.status === "ready") steps.push({name: "Compatibility", status: "completed"},
+          {name: "Decision support", status: "completed"});
+      } catch {
+        steps.push({name: "Analysis", status: "unavailable"});
+      }
+      next.agent_steps = steps;
+    }
+    next.agent_steps ??= entry?.agent_steps;
+    persist(next, result.reviews);
+    return Response.json(action === "discover" ? {job: {status: next.discovery_status}, research: next} : next);
+  }
   if (!options.method || options.method === "GET") {
     if (!id) return Response.json(history.map(item => ({
       id: item.id, request: item.request, category: item.brief.category,
@@ -88,9 +118,17 @@ async function demoFetch(path: string, options: RequestInit = {}) {
     method: "POST", signal: options.signal, headers: {"Content-Type": "application/json"},
     body: JSON.stringify({research, action, target, payload: options.body ? JSON.parse(String(options.body)) : null}),
   });
-  if (!result.ok || action === "comparison") return result;
+  if (!result.ok) return result;
+  if (action === "comparison") {
+    const comparison = await result.json();
+    for (const candidate of comparison.candidates) {
+      candidate.review_documents = hasPrimary() ? entry?.reviews?.filter(row => Array.isArray(row) && row[0] === candidate.id).length ?? 0 : 0;
+    }
+    return Response.json(comparison);
+  }
   const next: Research = await result.json();
-  save("history", [next, ...read<Research[]>("history", []).filter(item => item.id !== next.id)].slice(0, 20));
+  next.agent_steps = entry?.agent_steps;
+  persist(next);
   return Response.json(action === "discover" ? {job: {status: "completed"}, research: next} : next);
 }
 

@@ -1,3 +1,4 @@
+import { demo } from "./demo";
 import { WorkspaceSelect } from "./WorkspaceSelect";
 import { useState } from "react";
 
@@ -146,7 +147,7 @@ export function ProductOption({
         <CandidateEvidence candidate={item} researchId={research.id} />
       </details>
 
-      {item.status === "pending" && (
+      {!demo && item.status === "pending" && (
         <details open={inspectOpen} onToggle={(e) => setInspectOpen(e.currentTarget.open)}>
           <summary className="disclosure-action">Resolve or inspect pending evidence</summary>
           <div className="pending-inspector">

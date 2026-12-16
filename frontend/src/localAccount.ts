@@ -1,10 +1,11 @@
+import { apiFetch } from "./demo";
 export type AccountStatus = {
   available: boolean;
   account: { id: string; username: string; admin: boolean } | null;
 };
 
 async function request(path: string, options?: RequestInit): Promise<AccountStatus> {
-  const response = await fetch("/api/account/" + path, { cache: "no-store", ...options });
+  const response = await apiFetch("/api/account/" + path, { cache: "no-store", ...options });
   const result = await response.json().catch(() => null);
   if (!response.ok || !result) {
     throw new Error(typeof result?.detail === "string" ? result.detail : "Could not reach the local account service.");

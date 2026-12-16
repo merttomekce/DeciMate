@@ -1,3 +1,4 @@
+import { apiFetch, demo } from "./demo";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { imageStatus, providerLabel, type ModelStatus } from "./agentModel";
@@ -14,7 +15,8 @@ type Draft = {
   description: string;
   attributes: { name: string; value: string }[];
 };
-type Listing = Draft & {
+export type Listing = Draft & {
+  photo?: string;
   id: string;
   mine: boolean;
   published: string;
@@ -26,7 +28,7 @@ const empty: Draft = { title: "", category: null, brand: "", model_code: "", des
 const money = new Intl.NumberFormat("tr-TR", { style: "currency", currency: "TRY", maximumFractionDigits: 0 });
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const response = await fetch("/api/listings" + path, options);
+  const response = await apiFetch("/api/listings" + path, options);
   if (!response.ok) {
     const data = await response.json().catch(() => null);
     throw new Error(typeof data?.detail === "string" ? data.detail : "Could not load listings. Try again.");
@@ -145,7 +147,7 @@ function SellForm({ vision, separate, refreshVision, settingsUrl, onPublish }: P
             {photo ? "Replace photo" : "Choose photo"}</button>
           <button type="button" onClick={() => camera.current?.click()}><WorkspaceIcon name="camera" />Take photo</button>
         </div>
-        {modelId ? <>
+        {demo ? <p className="muted">Demo photos stay in this browser. Fill in product details manually.</p> : modelId ? <>
           <label className="check">
             <input type="checkbox" checked={autoDraft} onChange={event => setAutoDraft(event.target.checked)} />
             Draft automatically when I choose a photo
@@ -168,7 +170,7 @@ function SellForm({ vision, separate, refreshVision, settingsUrl, onPublish }: P
       {!photo || busy.startsWith("Reading") ? <div className="sell-guide">
         <h2>Review before publishing</h2>
         <p>Check the brand, model and visible features. Add any defects, choose the condition and set your asking price.</p>
-        <p className="muted">Only published items appear in other shoppers’ research.</p>
+        <p className="muted">{demo ? "Only you can see this demo listing." : "Only published items appear in other shoppers’ research."}</p>
       </div> :
       <div className="sell-fields">
         <h2>{analyzed ? "Check the photo details" : "Product details"}</h2>
@@ -199,8 +201,8 @@ function SellForm({ vision, separate, refreshVision, settingsUrl, onPublish }: P
           <WorkspaceIcon name="plus" />Add feature</button>}
         <label>Asking price (TL)<input name="price" type="number" inputMode="numeric" min="1" max="100000000"
           value={price} onChange={e => setPrice(e.target.value)} required /></label>
-        <small className="muted">The photo and details will be visible to other shoppers and may appear in their AI conversations.</small>
-        <button className="primary" type="submit" disabled={!!busy}>Publish listing</button>
+        <small className="muted">{demo ? "This demo saves your photo and details in this browser only." : "The photo and details will be visible to other shoppers and may appear in their AI conversations."}</small>
+        <button className="primary" type="submit" disabled={!!busy}>{demo ? "Save demo listing" : "Publish listing"}</button>
       </div>}
     </fieldset>
   </form>;
@@ -227,7 +229,7 @@ export function useListingLibrary(active: boolean, search: string | null) {
       setError("");
       try {
         if (listing) {
-          const result = await fetch("/api/listings/" + encodeURIComponent(listing) + "/library/view", { method: "PUT", signal });
+          const result = await apiFetch("/api/listings/" + encodeURIComponent(listing) + "/library/view", { method: "PUT", signal });
           if (!result.ok && result.status !== 404) throw new Error("Could not update listing history.");
         }
         const next = await request<Library>("/library", { signal });
@@ -358,7 +360,7 @@ export function SecondhandPage({ signedIn, vision, separate, refreshVision, base
   return <div className="shortlist-page market">
     <header className="shortlist-heading">
       <div>{collection && <small className="muted">Second Hand</small>}<h1>{heading}</h1>
-        {!selling && !listing && !collection && <p className="muted">Listings from DeciMate members appear alongside store offers in your research.</p>}
+        {!selling && !listing && !collection && <p className="muted">{demo ? "Explore sample listings or add a listing in this browser." : "Listings from DeciMate members appear alongside store offers in your research."}</p>}
       </div>
       <div className="actions">
         {shortlist && <a className="action-link" href={link("view=compare")}>Feature Comparison</a>}
@@ -392,7 +394,9 @@ export function SecondhandPage({ signedIn, vision, separate, refreshVision, base
       </div>}
       {comparing && library.saved.length > 0 && <ListingComparison items={library.saved} href={offerLink} />}
       {!comparing && visible?.map(item => <article className={"offer" + (listing ? " offer-detail" : "")} key={item.id}>
-        <a href={link("listing=" + item.id)}><img loading="lazy" src={"/api/listings/" + item.id + "/photo"} alt={item.title} /></a>
+        <a href={link("listing=" + item.id)}>{demo && !item.photo ?
+          <span className="demo-thumbnail" aria-label={item.title}><WorkspaceIcon name={item.category === "laptop" ? "laptop" : "television"} /></span> :
+          <img loading="lazy" src={demo ? "data:image/jpeg;base64," + item.photo : "/api/listings/" + item.id + "/photo"} alt={item.title} />}</a>
         <div>
           <small className="muted">{categoryLabel(item.category!)} / {item.condition}</small>
           <h2>{listing ? item.title : <a href={link("listing=" + item.id)}>{item.title}</a>}</h2>

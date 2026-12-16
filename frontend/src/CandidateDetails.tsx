@@ -1,3 +1,4 @@
+import { demo } from "./demo";
 import { useState } from "react";
 
 import { evidenceLink, evidenceValue, type Candidate } from "./research";
@@ -12,9 +13,9 @@ export function CandidateEvidence({ candidate, researchId }: { candidate: Pick<C
             <span>{evidenceValue(item)}</span>
           </div>
           <small>
-            <a href={item.source_url ?? evidenceLink(researchId, item.id)} target="_blank" rel="noreferrer">
+            {demo ? item.source_label : <a href={item.source_url ?? evidenceLink(researchId, item.id)} target="_blank" rel="noreferrer">
               {item.source_label}
-            </a>
+            </a>}
             {" · "}<time dateTime={item.checked_at}>{new Date(item.checked_at).toLocaleString()}</time>
           </small>
           {item.quote && <p className="muted">“{item.quote}”</p>}
@@ -25,7 +26,7 @@ export function CandidateEvidence({ candidate, researchId }: { candidate: Pick<C
           <strong>{item.name}</strong>
           <span>{item.value}{item.verification === "unverified" && " · Unverified"}</span>
         </div>
-        <small><a href={item.source_url ?? evidenceLink(researchId, item.id)} target="_blank" rel="noreferrer">{item.source_label}</a></small>
+        <small>{demo ? item.source_label : <a href={item.source_url ?? evidenceLink(researchId, item.id)} target="_blank" rel="noreferrer">{item.source_label}</a>}</small>
         {item.quote && <p className="muted">“{item.quote}”</p>}
       </li>)}
     </ul>

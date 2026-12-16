@@ -1,3 +1,4 @@
+import { apiFetch } from "./demo";
 import type { Constraint, NeedsReply, Research } from "./research";
 
 export const cloudProviders = [
@@ -89,7 +90,7 @@ export interface AgentAnalysisResult {
 }
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const response = await fetch("/api/agent-model" + path, { cache: "no-store", ...options });
+  const response = await apiFetch("/api/agent-model" + path, { cache: "no-store", ...options });
   const result = await response.json().catch(() => null);
   if (!response.ok || !result) {
     throw new Error(typeof result?.detail === "string" ? result.detail : "The agent API did not respond.");

@@ -1,3 +1,4 @@
+import { demo } from "./demo";
 import { useLayoutEffect, useRef, useState } from "react";
 
 import { WorkspaceIcon } from "./WorkspaceIcon";
@@ -44,7 +45,7 @@ export function NewResearchForm({ busy, modelConnected, onDraft, pending }: {
       <div className="welcome-entry">
         <header className="welcome">
           <h1 id="welcome-title">Find what fits.</h1>
-          <p>Share your budget and priorities to compare store offers with second-hand listings.</p>
+          <p>{demo ? "Try a TV or laptop search with sample data. Your search is processed online." : "Share your budget and priorities to compare store offers with second-hand listings."}</p>
         </header>
         <form className="request" onSubmit={(event) => {
           event.preventDefault();

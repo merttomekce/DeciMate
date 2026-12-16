@@ -1846,3 +1846,13 @@ button.workspace-select-trigger[aria-expanded="true"] { border-color: var(--bran
   .sidebar { margin-inline: 0.35rem; padding-inline: 0.3rem; }
   .sidebar-header { gap: 0.18rem; }
 }
+
+.demo-label { color: var(--brand-hover); margin-block: .5rem; }
+.demo-thumbnail {
+  display: grid;
+  place-items: center;
+  background: var(--bronze-soft);
+  border-radius: var(--radius);
+  aspect-ratio: 4 / 3;
+}
+.demo-thumbnail svg { width: 48%; height: 48%; }

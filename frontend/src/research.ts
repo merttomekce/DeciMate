@@ -1,3 +1,4 @@
+import { apiFetch } from "./demo";
 export const categories = [
   ["television", "Television"],
   ["laptop", "Laptop"],
@@ -201,7 +202,7 @@ async function check(response: Response) {
 }
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(base + path, options);
+  const response = await apiFetch(base + path, options);
   await check(response);
   if (!response.headers.get("content-type")?.includes("application/json")) {
     throw new Error("The API did not respond. Check that the backend is running.");
@@ -268,7 +269,7 @@ export async function discoverProducts(id: string, onProgress: (message: string)
 }
 
 export async function runResearch(id: string, onProgress: (message: string) => void): Promise<Research> {
-  const response = await fetch(base + "/" + id + "/run", { method: "POST" });
+  const response = await apiFetch(base + "/" + id + "/run", { method: "POST" });
   await check(response);
   const reader = response.body?.getReader();
   if (!reader || !response.headers.get("content-type")?.includes("text/event-stream")) {

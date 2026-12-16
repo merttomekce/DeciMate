@@ -1,3 +1,4 @@
+import { demo } from "./demo";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 
 import { AccountPage, accountHref, AdminSetupPage, WorkspaceAccount } from "./AccountPage";
@@ -91,7 +92,7 @@ export function App() {
     </main>
   );
 
-  if (path === "/admin/setup") return <AdminSetupPage onActivated={(status) => {
+  if (!demo && path === "/admin/setup") return <AdminSetupPage onActivated={(status) => {
     accountVersion.current += 1;
     window.history.replaceState(null, "", "/admin");
     setAccount(status);
@@ -312,7 +313,7 @@ function Workspace({ account, onAccountChange }: {
 
   function startNew() {
     if (marketMode) {
-      if (account.account) navigate(marketLink("sell=1"));
+      if (demo || account.account) navigate(marketLink("sell=1"));
       else window.location.assign("/login?next=secondhand");
       return;
     }
@@ -352,7 +353,7 @@ function Workspace({ account, onAccountChange }: {
     },
   };
 
-  const newLabel = marketMode ? account.account ? "Sell a product" : "Sign in to sell" : "New research";
+  const newLabel = marketMode ? demo || account.account ? "Sell a product" : "Sign in to sell" : "New research";
   const mode = marketMode ? "market" : "research";
   const historyItems = marketMode
     ? library.recent.map(item => ({ id: item.id, request: item.title, category: item.category }))
@@ -451,6 +452,7 @@ function Workspace({ account, onAccountChange }: {
 
       <main className={"workspace" + (research && !onSubPage ? " workspace-research" : "")}>
         <header className="page-heading workspace-heading">
+          {demo && <small className="demo-label">Demo · Sample data · Saved in this browser</small>}
           <nav aria-label="DeciMate" className="product-nav" data-market={marketMode}>
             <a href={marketMode ? returnToResearch : chatUrl} aria-current={!marketMode ? "page" : undefined}>Research</a>
             <a href={onMarket ? marketBase : marketUrl} aria-current={marketMode ? "page" : undefined}>
@@ -464,7 +466,7 @@ function Workspace({ account, onAccountChange }: {
         </div>}
         <div className="mode-stage" hidden={onSettingsPage}>
           <div className="mode-panel market-panel" inert={!onMarket}>
-            {marketSearch !== null && <SecondhandPage signedIn={!!account.account} base={marketBase}
+            {marketSearch !== null && <SecondhandPage signedIn={demo || !!account.account} base={marketBase}
               vision={visionConnection.model && !photoConnection.checkingImages ? photoConnection.model : null}
               separate={!!separate} refreshVision={() => {
                 modelConnection.retryModelStatus();
@@ -489,7 +491,7 @@ function Workspace({ account, onAccountChange }: {
               <p role="alert">{modelError}</p>
               <button type="button" onClick={retryModelStatus}>Check again</button>
             </div>}
-            {model && !connected && research && <p className="notice">
+            {!demo && model && !connected && research && <p className="notice">
               {research.mode === "model" ? "Reconnect your model" : "Connect a model"} in <a className="action-link" href={settingsUrl}>Model settings</a> for agent chat.
             </p>}
             {!research && <><p className="visually-hidden" role="status">{busy}</p>

@@ -1,0 +1,4 @@
+# Only the stateless Vercel demo. The full local app uses backend/uv.lock.
+fastapi>=0.115,<1
+httpx>=0.28,<1
+pydantic>=2.10,<3

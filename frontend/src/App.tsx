@@ -6,7 +6,7 @@ import { draftWithModel, getModelStatus, replyWithModel } from "./agentModel";
 import { getAccountStatus, type AccountStatus } from "./localAccount";
 import { NewResearchForm } from "./ResearchForms";
 import { SettingsPage } from "./SettingsPage";
-import { SecondhandPage } from "./SecondhandPage";
+import { SecondhandPage, useListingLibrary } from "./SecondhandPage";
 import { ShoppingConversation } from "./ShoppingConversation";
 import { ShortlistPage } from "./ShortlistPage";
 import { WorkspaceIcon } from "./WorkspaceIcon";
@@ -127,6 +127,17 @@ export function App() {
   }} />;
 }
 
+type WorkspaceRoute = { path: string; researchPath: string; marketSearch: string | null };
+
+function readRoute(previous?: WorkspaceRoute): WorkspaceRoute {
+  const path = location.pathname;
+  return {
+    path,
+    researchPath: path === "/secondhand" || path === "/settings" ? previous?.researchPath ?? "/" : path,
+    marketSearch: path === "/secondhand" ? location.search : previous?.marketSearch ?? null,
+  };
+}
+
 function Workspace({ account, onAccountChange }: {
   account: AccountStatus;
   onAccountChange: (status: AccountStatus) => void;
@@ -140,10 +151,17 @@ function Workspace({ account, onAccountChange }: {
   const modelConnection = useModelConnection();
   const { model, modelError, retryModelStatus, updateModelStatus } = modelConnection;
   const active = useRef(false);
-  const onShortlistPage = window.location.pathname === "/shortlist";
-  const onComparePage = window.location.pathname === "/compare";
-  const onSettingsPage = window.location.pathname === "/settings";
-  const onMarket = window.location.pathname === "/secondhand";
+  const [route, setRoute] = useState(() => readRoute());
+  const { marketSearch, researchPath } = route;
+  const onShortlistPage = researchPath === "/shortlist";
+  const onComparePage = researchPath === "/compare";
+  const onSettingsPage = route.path === "/settings";
+  const onMarket = route.path === "/secondhand";
+  const marketMode = onMarket || (onSettingsPage && new URLSearchParams(location.search).get("from") === "secondhand");
+  const library = useListingLibrary(marketMode, onMarket ? marketSearch : null);
+  const marketParams = new URLSearchParams(marketSearch ?? "");
+  const marketView = marketParams.get("view");
+  const listingId = marketParams.get("listing");
   const standalone = onSettingsPage || onMarket;
   const onProductPage = onShortlistPage || onComparePage;
   const onSubPage = onProductPage || standalone;
@@ -154,7 +172,31 @@ function Workspace({ account, onAccountChange }: {
   const shortlistUrl = "/shortlist" + researchQuery;
   const compareUrl = "/compare" + researchQuery;
   const chatUrl = chatPath + researchQuery;
-  const settingsUrl = "/settings" + researchQuery;
+  const returnToResearch = onProductPage ? researchPath + researchQuery : chatUrl;
+  const marketBase = "/secondhand" + researchQuery;
+  const marketLink = (params: string) => marketBase + (researchQuery ? "&" : "?") + params;
+  if (researchId) marketParams.set("research", researchId);
+  else marketParams.delete("research");
+  const marketUrl = "/secondhand" + (marketParams.size ? "?" + marketParams : "");
+  const settingsUrl = "/settings" + researchQuery + (marketMode ? (researchQuery ? "&" : "?") + "from=secondhand" : "");
+
+  function syncRoute() {
+    setRoute(readRoute);
+    if (window.matchMedia(phoneLayout).matches) setSavedExpanded(false);
+  }
+
+  useEffect(() => {
+    window.addEventListener("popstate", syncRoute);
+    return () => window.removeEventListener("popstate", syncRoute);
+  }, []);
+
+  function navigate(url: string) {
+    if (url === location.pathname + location.search) return;
+    window.history.pushState(null, "", url);
+    syncRoute();
+    window.scrollTo(0, 0);
+    document.querySelector(".app-shell")?.scrollTo(0, 0);
+  }
 
   const present = useCallback((next: Research, opening = false) => {
     setResearch(next);
@@ -167,21 +209,17 @@ function Workspace({ account, onAccountChange }: {
         shortlisted: next.candidates.filter((item) => item.on_shortlist).length },
       ...previous.filter((item) => item.id !== next.id),
     ]);
-    setLocation(next.id);
+    if (location.pathname !== "/secondhand" && location.pathname !== "/settings") setLocation(next.id);
   }, []);
 
   useEffect(() => {
     active.current = true;
     const controller = new AbortController();
     async function restore() {
-      if (onMarket) {
-        setBusy(null);
-        return;
-      }
       try {
         const savedSessions = await listResearch(controller.signal);
         setSessions(savedSessions);
-        if (standalone) return;
+
         const id = new URLSearchParams(window.location.search).get("research") ??
           (onProductPage ? savedSessions.find((item) => item.shortlisted > 0)?.id ?? savedSessions[0]?.id : undefined);
         if (id) present(await openResearch(id, controller.signal), true);
@@ -198,7 +236,7 @@ function Workspace({ account, onAccountChange }: {
       active.current = false;
       controller.abort();
     };
-  }, [onMarket, onProductPage, standalone, present]);
+  }, [onProductPage, present]);
 
   async function perform(label: string, action: () => Promise<Research>, opening = false) {
     setBusy(label);
@@ -237,10 +275,12 @@ function Workspace({ account, onAccountChange }: {
   }
 
   function startNew() {
-    if (onSubPage) {
-      window.location.assign(chatPath);
+    if (marketMode) {
+      if (account.account) navigate(marketLink("sell=1"));
+      else window.location.assign("/login?next=secondhand");
       return;
     }
+    if (onSubPage) navigate(chatPath);
     if (window.matchMedia(phoneLayout).matches) setSavedExpanded(false);
     setResearch(null);
     setProgress(null);
@@ -268,24 +308,22 @@ function Workspace({ account, onAccountChange }: {
     },
   };
 
-  const navigation = <nav aria-label="DeciMate" className="product-nav">
-    <a href={chatUrl} aria-current={!onSubPage ? "page" : undefined}>Research</a>
-    <a href={"/secondhand" + researchQuery} aria-current={onMarket ? "page" : undefined}>
-      <WorkspaceIcon name="tag" />Second Hand
-    </a>
-  </nav>;
-
-  if (onMarket) return <main className="workspace market-workspace">
-    <header className="product-header">
-      <a href={chatUrl} className="wordmark"><span className="brand-mark"><WorkspaceIcon name="brand" /></span>DeciMate</a>
-      {navigation}
-    </header>
-    <SecondhandPage signedIn={!!account.account} connected={connected} chatUrl={chatUrl} />
-  </main>;
+  const newLabel = marketMode ? account.account ? "Sell a product" : "Sign in to sell" : "New research";
+  const mode = marketMode ? "market" : "research";
+  const historyItems = marketMode
+    ? library.recent.map(item => ({ id: item.id, request: item.title, category: item.category }))
+    : sessions;
 
   return (
-    <div className="app-shell">
-      <aside className="sidebar" data-expanded={savedExpanded} aria-label="Research library" onKeyDown={(event) => {
+    <div className="app-shell" data-mode={mode} onClick={event => {
+      if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const link = (event.target as Element).closest("a");
+      if (!(link instanceof HTMLAnchorElement) || link.target || link.origin !== location.origin) return;
+      if (link.hash || ![chatPath, "/settings", "/secondhand", "/shortlist", "/compare"].includes(link.pathname)) return;
+      event.preventDefault();
+      navigate(link.pathname + link.search);
+    }}>
+      <aside className="sidebar" data-expanded={savedExpanded} aria-label={marketMode ? "Second Hand library" : "Research library"} onKeyDown={(event) => {
         if (event.key === "Escape" && savedExpanded) {
           setSavedExpanded(false);
           event.currentTarget.querySelector<HTMLButtonElement>(".saved-toggle")?.focus();
@@ -300,40 +338,46 @@ function Workspace({ account, onAccountChange }: {
             <span className="wordmark-copy">DeciMate<small>Decision studio</small></span>
             <span className="brand-tooltip" aria-hidden="true">DeciMate</span>
           </button>
-          <button className="new-session" title="New research" aria-label="New research" disabled={!!busy} onClick={startNew}>
-            <WorkspaceIcon name="plus" />
-            <span className="new-session-full">New research</span>
-            <span className="new-session-short">New</span>
+          <button className="new-session" title={newLabel} aria-label={newLabel} disabled={!marketMode && !!busy} onClick={startNew}>
+            <WorkspaceIcon key={mode} name="plus" />
+            <span className="new-session-full">{newLabel}</span>
+            <span className="new-session-short">{marketMode ? "Sell" : "New"}</span>
           </button>
-          <button className="saved-toggle" aria-label="Research history" aria-expanded={savedExpanded}
+          <button className="saved-toggle" aria-label={marketMode ? "Second Hand history" : "Research history"} aria-expanded={savedExpanded}
             aria-controls="saved-research" onClick={() => setSavedExpanded((expanded) => !expanded)}>
-            <WorkspaceIcon name="folder" />
+            <WorkspaceIcon key={mode} name="folder" />
             <span className="history-label">History</span>
             <span className="history-chevron"><WorkspaceIcon name="chevron" /></span>
           </button>
-          <a className="rail-shortlist" href={shortlistUrl} aria-label="Shortlist" title="Shortlist"
-            aria-current={onShortlistPage ? "page" : undefined}>
-            <WorkspaceIcon name="bookmark" /><span>Shortlist</span>
+          <a className="rail-shortlist" href={marketMode ? marketLink("view=shortlist") : shortlistUrl} aria-label="Shortlist" title="Shortlist"
+            aria-current={((!standalone && onShortlistPage) || (onMarket && marketView === "shortlist")) ? "page" : undefined}>
+            <WorkspaceIcon key={mode} name="bookmark" /><span>Shortlist</span>
           </a>
-          <a className="rail-shortlist" href={compareUrl} aria-label="Feature Comparison" title="Feature Comparison"
-            aria-current={onComparePage ? "page" : undefined}>
-            <WorkspaceIcon name="compare" />
+          <a className="rail-shortlist" href={marketMode ? marketLink("view=compare") : compareUrl} aria-label="Feature Comparison" title="Feature Comparison"
+            aria-current={((!standalone && onComparePage) || (onMarket && marketView === "compare")) ? "page" : undefined}>
+            <WorkspaceIcon key={mode} name="compare" />
             <span className="rail-label-full" aria-hidden="true">Feature Comparison</span>
             <span className="rail-label-short" aria-hidden="true">Compare</span>
           </a>
         </div>
         <section className="saved-research" id="saved-research" aria-labelledby="saved-heading"
           aria-hidden={!savedExpanded} inert={!savedExpanded}>
-          <div className="saved-research-content">
-            <h2 id="saved-heading">Recent research</h2>
-            {sessions.length ? (
+          <div key={mode} className="saved-research-content">
+            <h2 id="saved-heading">{marketMode ? "Recently viewed listings" : "Recent research"}</h2>
+            {historyItems.length ? (
               <ul className="session-list">
-                {sessions.map((item) => (
+                {historyItems.map((item) => (
                   <li key={item.id}>
-                    <button className="session" aria-current={research?.id === item.id ? "true" : undefined}
-                      title={item.request} disabled={!!busy} onClick={() => {
-                        if (onSubPage) {
-                          window.location.assign(chatPath + "?research=" + encodeURIComponent(item.id));
+                    <button className="session" aria-current={(marketMode ? listingId : research?.id) === item.id ? "true" : undefined}
+                      title={item.request} disabled={!marketMode && !!busy} onClick={() => {
+                        if (marketMode) {
+                          navigate(marketLink("listing=" + encodeURIComponent(item.id)));
+                          if (window.matchMedia(phoneLayout).matches) setSavedExpanded(false);
+                        } else if (onSubPage) {
+                          navigate(chatPath + "?research=" + encodeURIComponent(item.id));
+                          if (!onProductPage && research?.id !== item.id) {
+                            void perform("Opening saved research…", () => openResearch(item.id), true);
+                          }
                         } else if (research?.id !== item.id) {
                           void perform("Opening saved research…", () => openResearch(item.id), true);
                         } else if (window.matchMedia(phoneLayout).matches) setSavedExpanded(false);
@@ -347,7 +391,7 @@ function Workspace({ account, onAccountChange }: {
                   </li>
                 ))}
               </ul>
-            ) : <p className="sidebar-empty">Saved sessions will appear here.</p>}
+            ) : <p className="sidebar-empty">{marketMode ? "Open a listing to see it here." : "Saved sessions will appear here."}</p>}
           </div>
         </section>
         <div className="sidebar-footer">
@@ -362,68 +406,80 @@ function Workspace({ account, onAccountChange }: {
       </aside>
 
       <main className={"workspace" + (research && !onSubPage ? " workspace-research" : "")}>
-        {onSubPage && navigation}
-        {onSettingsPage ?
-          <SettingsPage status={account} researchUrl={chatUrl} modelConnection={modelConnection} />
-        : onShortlistPage ? <>
-          {busy === loadingSaved && <p role="status">Loading your shortlist…</p>}
-          {error && <p className="error" role="alert">{error}</p>}
-          <ShortlistPage research={research} sessions={sessions} chatUrl={chatUrl} compareUrl={compareUrl} {...productActions}
-            onOpen={(id) => void perform("Opening conversation…", () => openResearch(id), true)} />
-        </> : onComparePage ? <>
-          {busy === loadingSaved && <p role="status">Loading feature comparison…</p>}
-          {error && <p className="error" role="alert">{error}</p>}
-          <ComparisonPage key={research?.id} research={research} sessions={sessions} chatUrl={chatUrl} shortlistUrl={shortlistUrl} busy={!!busy}
-            onOpen={(id) => void perform("Opening conversation…", () => openResearch(id), true)} />
-        </> : <>
         <header className="page-heading workspace-heading">
-          <span className="workspace-label">
+          {!onSubPage && <span className="workspace-label">
             {connected || research?.mode === "model" ? "Model research" : "Automated research"}
-          </span>
-          {navigation}
-          {research && <h1>{categoryLabel(research.brief.category)} research</h1>}
+          </span>}
+          <nav aria-label="DeciMate" className="product-nav" data-market={marketMode}>
+            <a href={marketMode ? returnToResearch : chatUrl} aria-current={!marketMode ? "page" : undefined}>Research</a>
+            <a href={onMarket ? marketBase : marketUrl} aria-current={marketMode ? "page" : undefined}>
+              <WorkspaceIcon name="tag" />Second Hand
+            </a>
+          </nav>
         </header>
-        {modelError && <div className="error model-status-error">
-          <p role="alert">{modelError}</p>
-          <button type="button" onClick={retryModelStatus}>Check again</button>
-        </div>}
-        {model && !connected && research && <p className="notice">
-          {research.mode === "model" ? "Reconnect your model" : "Connect a model"} in <a className="action-link" href={settingsUrl}>Model settings</a> for agent chat.
-        </p>}
-        {!research && <><p className={busy === loadingSaved ? "visually-hidden" : "live-status"} role="status">{busy}</p>
-          {error && <p role="alert" className="error">{error}</p>}</>}
-        {!research && <NewResearchForm busy={!!busy || model === null} modelConnected={connected} onDraft={(message) =>
-          void perform("Reading your request…", async () => {
-            const status = await getModelStatus();
-            updateModelStatus(status);
-            if (status.connected) return draftWithModel(message);
-            if (connected) throw new Error("Reconnect your model in Model settings, then try again.");
-            return draftResearch(message);
-          }, true).then(advance)} />}
+        {onSettingsPage && <SettingsPage status={account} researchUrl={marketMode ? marketUrl : chatUrl}
+          market={marketMode} modelConnection={modelConnection} />}
+        <div className="mode-stage" hidden={onSettingsPage}>
+          <div className="mode-panel market-panel" inert={!onMarket}>
+            {marketSearch !== null && <SecondhandPage signedIn={!!account.account} connected={connected} base={marketBase}
+              search={marketSearch} library={library} settingsUrl={settingsUrl} navigate={navigate} />}
+          </div>
+          <div className="mode-panel research-panel" inert={onMarket}>
+            {onShortlistPage ? <>
+              {busy === loadingSaved && <p role="status">Loading your shortlist…</p>}
+              {error && <p className="error" role="alert">{error}</p>}
+              <ShortlistPage research={research} sessions={sessions} chatUrl={chatUrl} compareUrl={compareUrl} {...productActions}
+                onOpen={(id) => void perform("Opening conversation…", () => openResearch(id), true)} />
+            </> : onComparePage ? <>
+              {busy === loadingSaved && <p role="status">Loading feature comparison…</p>}
+              {error && <p className="error" role="alert">{error}</p>}
+              <ComparisonPage key={research?.id} research={research} sessions={sessions} chatUrl={chatUrl} shortlistUrl={shortlistUrl} busy={!!busy}
+                onOpen={(id) => void perform("Opening conversation…", () => openResearch(id), true)} />
+            </> : <>
+            {research && <h1 className="conversation-title">{categoryLabel(research.brief.category)} research</h1>}
+            {modelError && <div className="error model-status-error">
+              <p role="alert">{modelError}</p>
+              <button type="button" onClick={retryModelStatus}>Check again</button>
+            </div>}
+            {model && !connected && research && <p className="notice">
+              {research.mode === "model" ? "Reconnect your model" : "Connect a model"} in <a className="action-link" href={settingsUrl}>Model settings</a> for agent chat.
+            </p>}
+            {!research && <><p className={busy === loadingSaved ? "visually-hidden" : "live-status"} role="status">{busy}</p>
+              {error && <p role="alert" className="error">{error}</p>}</>}
+            {!research && <NewResearchForm busy={!!busy || model === null} modelConnected={connected} onDraft={(message) =>
+              void perform("Reading your request…", async () => {
+                const status = await getModelStatus();
+                updateModelStatus(status);
+                if (status.connected) return draftWithModel(message);
+                if (connected) throw new Error("Reconnect your model in Model settings, then try again.");
+                return draftResearch(message);
+              }, true).then(advance)} />}
 
-        {research && <ShoppingConversation key={research.id} research={research} modelConnected={connected} {...productActions}
-          status={progress ?? (busy === savingProduct ? null : busy)} error={error} shortlistUrl={shortlistUrl} compareUrl={compareUrl}
-          onReply={async (answer) => {
-            const payload = { answer, turn_count: research.needs_turns.length, brief_version: research.brief_version };
-            const next = await perform("I’m working on your reply…", async () => {
-              if (answer === null) return replyToNeeds(research.id, payload);
-              const status = await getModelStatus();
-              updateModelStatus(status);
-              if (status.connected) return replyWithModel(research.id, payload);
-              if (connected || research.mode === "model") {
-                throw new Error("Reconnect your model in Model settings, then send your message again.");
-              }
-              return replyToNeeds(research.id, payload);
-            });
-            if (next && (!next.confirmed || next.brief_version !== research.brief_version)) await advance(next);
-            return next !== null;
-          }}
-          onEdit={(brief, version) => confirmAndFind(research, brief, version)}
-          onContinue={() => void confirmAndFind(research, research.brief)}
-          onRun={() => void findProducts(research)}
-          onSource={source => void perform("Updating product results…", () => chooseResultSource(research.id, source))}
-        />}
-        </>}
+            {research && <ShoppingConversation key={research.id} research={research} modelConnected={connected} {...productActions}
+              status={progress ?? (busy === savingProduct ? null : busy)} error={error} shortlistUrl={shortlistUrl} compareUrl={compareUrl}
+              onReply={async (answer) => {
+                const payload = { answer, turn_count: research.needs_turns.length, brief_version: research.brief_version };
+                const next = await perform("I’m working on your reply…", async () => {
+                  if (answer === null) return replyToNeeds(research.id, payload);
+                  const status = await getModelStatus();
+                  updateModelStatus(status);
+                  if (status.connected) return replyWithModel(research.id, payload);
+                  if (connected || research.mode === "model") {
+                    throw new Error("Reconnect your model in Model settings, then send your message again.");
+                  }
+                  return replyToNeeds(research.id, payload);
+                });
+                if (next && (!next.confirmed || next.brief_version !== research.brief_version)) await advance(next);
+                return next !== null;
+              }}
+              onEdit={(brief, version) => confirmAndFind(research, brief, version)}
+              onContinue={() => void confirmAndFind(research, research.brief)}
+              onRun={() => void findProducts(research)}
+              onSource={source => void perform("Updating product results…", () => chooseResultSource(research.id, source))}
+            />}
+            </>}
+          </div>
+        </div>
       </main>
     </div>
   );

@@ -21,6 +21,13 @@ listings = Table(
     Column("details", JSON, nullable=False),
     Column("photo", LargeBinary, nullable=False),
 )
+listing_library = Table(
+    "secondhand_library", listings.metadata,
+    Column("viewer", String, primary_key=True),
+    Column("listing_id", String, primary_key=True),
+    Column("viewed", String),
+    Column("saved", String),
+)
 fields = (listings.c.id, listings.c.owner, listings.c.published, listings.c.details)
 ListingCategory = Literal["television", "laptop", "monitor", "headphones", "smartphone"]
 

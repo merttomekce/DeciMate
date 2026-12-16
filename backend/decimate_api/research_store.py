@@ -9,7 +9,7 @@ from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
-from .listings import listings, refresh_availability
+from .listings import listing_library, listings, refresh_availability
 from .research_models import Research, ResearchSummary, SourceDocument, SourcePassage, now
 from .source_store import evidence_documents, read_passages, record_documents, source_tables
 
@@ -135,6 +135,7 @@ class ResearchStore:
             existing = set(inspect(connection).get_table_names())
             Base.metadata.create_all(connection)
             listings.create(connection, checkfirst=True)
+            listing_library.create(connection, checkfirst=True)
             columns = connection.exec_driver_sql("PRAGMA table_info(research)").fetchall()
             if not any(column[1] == "owner" for column in columns):
                 connection.exec_driver_sql("ALTER TABLE research ADD COLUMN owner TEXT NOT NULL DEFAULT ''")

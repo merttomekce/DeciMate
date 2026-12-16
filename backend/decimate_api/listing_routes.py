@@ -1,15 +1,16 @@
 import base64
 from io import BytesIO
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from PIL import Image, ImageOps
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import select
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import Engine
 
-from .listings import Draft, ListingCategory, Offer, fields, listings
+from .listings import Draft, ListingCategory, Offer, fields, listing_library, listings
 from .local_accounts import AccountSession, LocalAccounts, require_local_request
 from .model_connection.gateway import ModelGateway, ModelUnavailable
 from .model_connection.routes import _model_json
@@ -127,6 +128,48 @@ def listing_router(engine: Engine, accounts: LocalAccounts, sessions: ModelSessi
         return {"items": [dict(**row.details, id=row.id, published=row.published, mine=row.owner == owner)
                           for row in rows[:24]], "more": len(rows) > 24}
 
+    def viewer(request: Request, response: Response) -> str:
+        owner = accounts.owner(request)
+        if owner:
+            return owner
+        token = request.cookies.get("decimate_market")
+        if not token or len(token) != 32 or not token.isalnum():
+            token = new_id()
+            response.set_cookie("decimate_market", token, path="/api/listings", httponly=True,
+                                samesite="strict", secure=request.url.scheme == "https")
+        return "guest:" + token
+
+    Viewer = Annotated[str, Depends(viewer)]
+    library = listing_library.c
+
+    @router.get("/library")
+    def read_library(viewer_id: Viewer):
+        query = select(*fields, library.viewed, library.saved).join(
+            listing_library, library.listing_id == listings.c.id,
+        ).where(library.viewer == viewer_id)
+        with engine.connect() as conn:
+            recent = conn.execute(query.where(library.viewed.is_not(None))
+                                  .order_by(library.viewed.desc()).limit(24)).all()
+            saved = conn.execute(query.where(library.saved.is_not(None)).order_by(library.saved.desc())).all()
+        return {
+            "recent": [{"id": r.id, "title": r.details["title"], "category": r.details["category"]} for r in recent],
+            "saved": [dict(**r.details, id=r.id, published=r.published, mine=r.owner == viewer_id) for r in saved],
+        }
+
+    @router.put("/{identifier}/library/{action}", status_code=204)
+    def update_library(identifier: str, action: Literal["view", "save", "remove"], viewer_id: Viewer):
+        key = (library.viewer == viewer_id) & (library.listing_id == identifier)
+        with engine.begin() as conn:
+            if action == "remove":
+                conn.execute(listing_library.update().where(key).values(saved=None))
+                conn.execute(listing_library.delete().where(key, library.viewed.is_(None)))
+                return
+            if not conn.scalar(select(listings.c.id).where(listings.c.id == identifier)):
+                raise HTTPException(404, "Listing unavailable.")
+            update = {"viewed" if action == "view" else "saved": now().isoformat()}
+            statement = insert(listing_library).values(viewer=viewer_id, listing_id=identifier, **update)
+            conn.execute(statement.on_conflict_do_update(index_elements=[library.viewer, library.listing_id], set_=update))
+
     @router.get("/{identifier}/photo")
     def photo(identifier: str):
         with engine.connect() as conn:
@@ -143,6 +186,7 @@ def listing_router(engine: Engine, accounts: LocalAccounts, sessions: ModelSessi
             ))
             if not result.rowcount:
                 raise HTTPException(404, "Listing unavailable.")
+            conn.execute(listing_library.delete().where(library.listing_id == identifier))
         return Response(status_code=204)
 
     return router

@@ -660,6 +660,21 @@ class DiscoveryE2EAndAdminTests(unittest.TestCase):
         self.assertFalse(item["mine"])
         self.assertEqual(guest.get(path + "/" + identifier + "/photo").headers["content-type"], "image/jpeg")
         self.assertEqual(self.customer.delete(path + "/" + identifier).status_code, 404)
+        library = path + "/library"
+        action = path + "/" + identifier + "/library/"
+        self.assertEqual(guest.put(action + "view").status_code, 204)
+        self.assertEqual(guest.get(library).json()["recent"][0]["id"], identifier)
+        self.assertEqual(self.customer.get(library).json(), {"recent": [], "saved": []})
+        self.assertEqual(self.customer.put(action + "save").status_code, 204)
+        self.assertEqual(self.customer.put(action + "save").status_code, 204)
+        self.assertEqual(self.customer.get(library).json()["saved"], [item])
+        self.assertFalse(guest.get(library).json()["saved"])
+        self.assertFalse(seller.get(library).json()["saved"])
+        self.customer.put(action + "view")
+        self.customer.put(action + "remove")
+        self.assertFalse(self.customer.get(library).json()["saved"])
+        self.assertEqual(self.customer.get(library).json()["recent"][0]["id"], identifier)
+        self.customer.put(action + "save")
         own = self.customer.post(path, json=publish).json()["id"]
         self.assertEqual([p["id"] for p in self.customer.get(path + "?mine=true").json()["items"]], [own])
         self.assertTrue(self.customer.get(path + "?listing=" + own).json()["items"][0]["mine"])
@@ -710,6 +725,9 @@ class DiscoveryE2EAndAdminTests(unittest.TestCase):
                                   [identifier, another])
         self.assertEqual(self.customer.get(shared).json()["result_source"], "used")
         self.assertEqual(seller.delete(path + "/" + identifier).status_code, 204)
+        self.assertEqual(self.customer.get(library).json(), {"recent": [], "saved": []})
+        self.assertEqual(guest.get(library).json()["recent"], [])
+        self.assertEqual(self.customer.put(action + "save").status_code, 404)
         saved = self.customer.get(shared).json()["candidates"]
         self.assertEqual(next(p["status"] for p in saved if p["listing_id"] == identifier), "eliminated")
 

@@ -1,5 +1,9 @@
 # Update log
 
+## 2026-12-16
+
+- Unified Research and Second Hand navigation, animated mode and history changes, and added a separate [listing library](concepts/evidence.md#second-hand-offers) with shortlist comparison.
+
 ## 2026-12-15
 
 - Restored the exclusion of sellers' own listings from purchase recommendations, including saved searches. Sellers retain access through Second Hand and My Listings.

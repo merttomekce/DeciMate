@@ -2,6 +2,8 @@
 
 ## 2026-12-16
 
+- Connected GitHub to Vercel for the [install-free demo](../README.md). Reused the Python comparison logic and kept demo storage separate from the local application.
+
 - Added [workspace transitions](../DESIGN.md#workspace-theme) for shopping, selling and model settings, plus motion for the existing account menu and selection controls. Chromium checks covered normal and reduced motion, quick navigation, keyboard dismissal, draft retention and sign-out.
 
 - Added [image capability checks](concepts/model-sessions.md#photo-model-selection), optional separate vision sessions, manual listing controls and VisionAgent timing for Second Hand. Automated browser checks used a local provider simulator.

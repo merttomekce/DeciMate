@@ -1,5 +1,9 @@
 # DeciMate
 
+[Open the DeciMate demo](https://decimate-eight.vercel.app/) without installing anything. Try the TV and laptop examples. The demo uses sample products and processes search details through a stateless Python function. The last 20 searches, listing drafts saved as demo listings and their photos stay in this browser. Clear the site's storage to remove them. Accounts, live sources, shared listings and model connections require the local version.
+
+Vercel follows GitHub `main` for production and builds previews for development branches. The root `vercel.json` selects Vite demo mode and packages `api/demo.py`. Normal development and production builds without demo mode use the full FastAPI backend.
+
 DeciMate is a proposed agent-powered product research web prototype for people who compare products but struggle to choose. It turns a conversation into a confirmed needs brief, gathers evidence, and keeps a decision map that explains why each candidate is shortlisted, pending, or eliminated.
 
 The first demonstration targets 6–10 candidates and Turkey-focused offers. A TV for PS5 and movies is the example scenario. The flow should adapt to other product categories and accept user-supplied links.

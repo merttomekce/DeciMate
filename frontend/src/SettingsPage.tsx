@@ -3,13 +3,15 @@ import { WorkspaceIcon } from "./WorkspaceIcon";
 import type { AccountStatus } from "./localAccount";
 import type { useModelConnection } from "./useModelConnection";
 
-export function SettingsPage({ status, researchUrl, market, modelConnection }: {
+export function SettingsPage({ status, researchUrl, market, modelConnection, visionConnection }: {
   status: AccountStatus;
   researchUrl: string;
   market: boolean;
+  visionConnection: ReturnType<typeof useModelConnection>;
   modelConnection: ReturnType<typeof useModelConnection>;
 }) {
   const fromAdmin = status.account?.admin && new URLSearchParams(window.location.search).get("from") === "admin";
+  const visionPanel = <ModelConnectionPanel canSaveProfiles={false} connection={visionConnection} primary={modelConnection} />;
   return (
     <section className="settings-page shortlist-page" aria-labelledby="settings-title">
       <header className="shortlist-heading">
@@ -21,7 +23,9 @@ export function SettingsPage({ status, researchUrl, market, modelConnection }: {
           <WorkspaceIcon name="arrowLeft" />{fromAdmin ? "Back to research lab" : market ? "Back to Second Hand" : "Back to research"}
         </a>
       </header>
+      {market && visionPanel}
       <ModelConnectionPanel canSaveProfiles={!!status.account} connection={modelConnection} />
+      {!market && visionPanel}
       {!status.account && status.available && <p className="muted">
         <a href="/login?next=settings">Sign in</a> to save model presets to your account.
       </p>}

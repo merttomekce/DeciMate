@@ -62,7 +62,7 @@ def create_app(
     api.add_middleware(ActivityMiddleware, database=accounts.database)
     discover_sources = build_discovery()
     api.include_router(local_account_router(accounts, models.disconnect_owner))
-    api.include_router(listing_router(store.engine, accounts, models))
+    api.include_router(listing_router(store.engine, accounts, models, scraping_store))
     api.include_router(
         admin_router(
             accounts,

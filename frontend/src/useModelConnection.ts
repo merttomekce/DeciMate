@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { getModelStatus, type ModelStatus } from "./agentModel";
+import { getModelStatus, verifyImages, type ModelRole, type ModelStatus } from "./agentModel";
 
-export function useModelConnection() {
+export function useModelConnection(role: ModelRole = "primary") {
+  const [checkingImages, setCheckingImages] = useState(false);
+  const [imageError, setImageError] = useState("");
   const [model, setModel] = useState<ModelStatus | null>(null);
   const [modelError, setModelError] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -20,7 +22,7 @@ export function useModelConnection() {
       const current = ++version.current;
       setModelError("");
       try {
-        const next = await getModelStatus(controller.signal);
+        const next = await getModelStatus(controller.signal, role);
         if (!controller.signal.aborted && current === version.current) setModel(next);
       } catch (problem) {
         if (!controller.signal.aborted && current === version.current) {
@@ -35,7 +37,35 @@ export function useModelConnection() {
       controller.abort();
       window.removeEventListener("focus", refresh);
     };
-  }, [attempt]);
+  }, [attempt, role]);
+
+  const connectionId = model?.connection_id;
+  const checkImages = useCallback(async (force = true, signal?: AbortSignal) => {
+    if (!connectionId) return;
+    setCheckingImages(true);
+    setImageError("");
+    try {
+      const next = await verifyImages(role, connectionId, force, signal);
+      if (!signal?.aborted) {
+        setModel(current => current?.connection_id === connectionId ? next : current);
+      }
+    } catch (problem) {
+      if (!signal?.aborted) {
+        setImageError(problem instanceof Error ? problem.message : "Could not verify image support.");
+      }
+    } finally {
+      if (!signal?.aborted) setCheckingImages(false);
+    }
+  }, [role, connectionId]);
+
+  useEffect(() => {
+    setImageError("");
+    setCheckingImages(false);
+    if (!connectionId || model?.image_checked) return;
+    const controller = new AbortController();
+    void checkImages(false, controller.signal);
+    return () => controller.abort();
+  }, [connectionId, model?.image_checked, checkImages]);
 
   useEffect(() => {
     if (!model?.expires_at) return;
@@ -44,5 +74,5 @@ export function useModelConnection() {
     return () => window.clearTimeout(timer);
   }, [model?.expires_at, retryModelStatus]);
 
-  return { model, modelError, retryModelStatus, updateModelStatus };
+  return { role, model, modelError, retryModelStatus, updateModelStatus, checkingImages, checkImages, imageError };
 }

@@ -21,12 +21,13 @@ from ..preference_reviews import REVIEW_PROMPT, SemanticRetriever, preference_re
 from ..research_store import ResearchStore
 from ..scraping.engine import DiscoveryCoordinator
 from .catalog import CloudCatalogRequest, ModelCatalog, catalog_adapter
-from .config import CloudConnection, ConnectionStatus, LocalConnection, ModelConnection, connection_adapter, is_loopback
+from .config import CloudConnection, ConnectionStatus, LocalConnection, ModelConnection, ModelRole, connection_adapter, is_loopback
 from .discovery import DiscoverSources, DiscoveryUnavailable
-from .gateway import ModelGateway, ModelGatewayPort, ModelKeyRejected, ModelRateLimited, ModelUnavailable, describe_outbound_request
+from .gateway import ModelGateway, ModelGatewayPort, ModelKeyRejected, ModelRateLimited, ModelUnavailable, describe_outbound_request, model_json
 from .profiles import ModelProfile, ModelProfiles
 from .research import BRIEF_PROMPT, SOURCE_PROMPT, DraftedBrief, ExtractedResearch, ModelResearchInput, ground_candidates
-from .sessions import COOKIE_NAME, ModelSession, ModelSessions
+from .sessions import COOKIE_NAME, ModelSession, ModelSessions, model_cookie
+from .vision import check_vision
 from .shopping_chat import REPLY_PROMPT, ShoppingReply, shopping_context
 
 
@@ -43,14 +44,6 @@ class AnalysisResult(BaseModel):
     report: WorkflowReport
     explanation: str | None = None
     explanation_error: str | None = None
-
-
-def _model_json(text: str) -> str:
-    text = text.strip()
-    fence = "```"
-    if text.startswith(fence) and text.endswith(fence) and "\n" in text:
-        return text.split("\n", 1)[1][:-3].strip()
-    return text
 
 
 def _require_safe_request(request: Request) -> None:
@@ -148,9 +141,20 @@ def agent_model_router(
             result = result.replace(key.get_secret_value(), "[redacted]")
         return result[:limit]
 
-    def connected_session(request: Request, account: AccountSession | None) -> ModelSession:
+    async def test_text(request: Request, connection: ModelConnection) -> bool:
+        system = 'Reply with the word OK in a JSON object exactly like {"status":"OK"}.'
+        request.state.audit_http_request = describe_outbound_request(
+            connection, system, "Connection test", max_tokens=256,
+        )
+        result = await call_model(connection, system, "Connection test", tokens=256)
+        try:
+            return json.loads(model_json(result)) == {"status": "OK"}
+        except (ValueError, RecursionError):
+            return False
+
+    def connected_session(request: Request, account: AccountSession | None, role: ModelRole = "primary") -> ModelSession:
         _require_safe_request(request)
-        session = registry.get(request.cookies.get(COOKIE_NAME), account.id if account else None)
+        session = registry.get(request.cookies.get(model_cookie(role)), account.id if account else None, role)
         if session is None:
             raise HTTPException(409, "Connect a model to continue this workflow.")
         return session
@@ -220,7 +224,7 @@ def agent_model_router(
         session = connected_session(request, account)
         text = await call_model(session.connection, BRIEF_PROMPT, payload.request, tokens=1500)
         try:
-            draft = DraftedBrief.model_validate_json(_model_json(text))
+            draft = DraftedBrief.model_validate_json(model_json(text))
         except ValidationError:
             raise HTTPException(502, "The model returned an invalid brief. Try again with a clearer request.") from None
         research = Research(request=payload.request, mode="model", brief=draft.brief, follow_up=draft.follow_up, test=payload.test)
@@ -259,7 +263,7 @@ def agent_model_router(
             REPLY_PROMPT, shopping_context(research, payload.answer, advice), tokens=1500,
         )
         try:
-            reply = ShoppingReply.model_validate_json(_model_json(text))
+            reply = ShoppingReply.model_validate_json(model_json(text))
         except ValidationError:
             raise HTTPException(502, "The model returned an unreadable chat reply. Try sending your message again.") from None
         if reply.intent in ("source", "update") and reply.result_source:
@@ -275,7 +279,7 @@ def agent_model_router(
 
                 async def review_with_model(prompt: str) -> str:
                     try:
-                        return _model_json(await call_model(session.connection, REVIEW_PROMPT, prompt, tokens=600))
+                        return model_json(await call_model(session.connection, REVIEW_PROMPT, prompt, tokens=600))
                     except HTTPException as exc:
                         raise SpecialistUnavailable("Review model unavailable.") from exc
 
@@ -295,7 +299,7 @@ def agent_model_router(
                     tokens=1500,
                 )
                 try:
-                    explanation = ShoppingReply.model_validate_json(_model_json(text))
+                    explanation = ShoppingReply.model_validate_json(model_json(text))
                 except ValidationError:
                     raise HTTPException(502, "The model returned an unreadable investigation reply.") from None
                 if explanation.intent != "advice" or not explanation.response:
@@ -361,7 +365,7 @@ def agent_model_router(
         }, ensure_ascii=False)
         output = await call_model(session.connection, SOURCE_PROMPT, messages, tokens=2600, limit=22_000)
         try:
-            extracted = ExtractedResearch.model_validate_json(_model_json(output))
+            extracted = ExtractedResearch.model_validate_json(model_json(output))
         except ValidationError:
             raise HTTPException(502, "The model could not read the product sources. Try again.") from None
         excerpt_label = "Supplied source excerpt" if payload else "Product search excerpt"
@@ -384,20 +388,20 @@ def agent_model_router(
             raise HTTPException(409, "Research changed in another request. Reload and retry.")
         return research
 
-    def active_connection(request: Request, account: AccountSession | None) -> ModelConnection | None:
-        session = registry.get(request.cookies.get(COOKIE_NAME), account.id if account else None)
+    def active_connection(request: Request, account: AccountSession | None, role: ModelRole) -> ModelConnection | None:
+        session = registry.get(request.cookies.get(model_cookie(role)), account.id if account else None, role)
         return session.connection if session else None
 
-    def reuse_local_key(payload: LocalConnection, request: Request, account: AccountSession | None) -> LocalConnection:
+    def reuse_local_key(payload: LocalConnection, request: Request, account: AccountSession | None, role: ModelRole) -> LocalConnection:
         if payload.api_key is not None:
             return payload
-        existing = active_connection(request, account)
+        existing = active_connection(request, account, role)
         if isinstance(existing, LocalConnection) and existing.base_url == payload.base_url:
             return payload.model_copy(update={"api_key": existing.api_key})
         return payload
 
     @router.post("/models")
-    async def model_catalog(request: Request, response: Response, account: Account) -> ModelCatalog:
+    async def model_catalog(request: Request, response: Response, account: Account, role: ModelRole = "primary") -> ModelCatalog:
         _require_safe_request(request)
         response.headers["Cache-Control"] = "no-store"
         try:
@@ -408,9 +412,9 @@ def agent_model_router(
         except ValidationError:
             raise HTTPException(422, "Check the API key or permitted local endpoint.") from None
         if isinstance(payload, LocalConnection):
-            payload = reuse_local_key(payload, request, account)
+            payload = reuse_local_key(payload, request, account, role)
         elif isinstance(payload, CloudCatalogRequest) and payload.api_key is None:
-            existing = active_connection(request, account)
+            existing = active_connection(request, account, role)
             if not isinstance(existing, CloudConnection) or payload.provider != existing.provider:
                 raise HTTPException(401, "Enter an API key for this cloud provider.")
             payload = payload.model_copy(update={"api_key": existing.api_key})
@@ -433,14 +437,14 @@ def agent_model_router(
             raise HTTPException(502, "Could not load models from this endpoint. Check the connection and try again.") from None
 
     @router.get("/session")
-    async def model_status(request: Request, response: Response, account: Account) -> ConnectionStatus:
+    async def model_status(request: Request, response: Response, account: Account, role: ModelRole = "primary") -> ConnectionStatus:
         _require_safe_request(request)
         response.headers["Cache-Control"] = "no-store"
-        session = registry.get(request.cookies.get(COOKIE_NAME), account.id if account else None)
-        return session.status() if session else ConnectionStatus(connected=False)
+        session = registry.get(request.cookies.get(model_cookie(role)), account.id if account else None, role)
+        return session.status() if session else ConnectionStatus(connected=False, selected=model_cookie(role) in request.cookies)
 
     @router.post("/session")
-    async def connect(request: Request, response: Response, account: Account, save_settings: bool = False) -> ConnectionStatus:
+    async def connect(request: Request, response: Response, account: Account, save_settings: bool = False, role: ModelRole = "primary") -> ConnectionStatus:
         _require_safe_request(request)
         try:
             payload = await request.body()
@@ -448,7 +452,7 @@ def agent_model_router(
                 raise HTTPException(413, "Model connection input is too large.")
             raw = json.loads(payload)
             if isinstance(raw, dict) and raw.get("mode") == "cloud" and raw.get("api_key") is None:
-                existing = active_connection(request, account)
+                existing = active_connection(request, account, role)
                 if isinstance(existing, CloudConnection) and raw.get("provider") == existing.provider:
                     raw["api_key"] = existing.api_key
             connection = connection_adapter.validate_python(raw)
@@ -471,47 +475,58 @@ def agent_model_router(
                 }
             raise HTTPException(422, "Check the provider, model ID, key, or permitted local endpoint.") from None
         if isinstance(connection, LocalConnection):
-            connection = reuse_local_key(connection, request, account)
+            connection = reuse_local_key(connection, request, account, role)
         if isinstance(connection, LocalConnection) and not connection.model:
             resolver = getattr(client, "resolve_local_model", None)
             resolved = await resolver(connection) if resolver else "default"
             connection = connection.model_copy(update={"model": resolved})
-        request.state.audit_http_request = describe_outbound_request(
-            connection, "Reply with the word OK.", "Connection test", max_tokens=256,
-        )
-        await call_model(connection, "Reply with the word OK.", "Connection test", tokens=256)
-        if save_settings and account is not None:
+        text_json = await test_text(request, connection)
+        if save_settings and role == "primary" and account is not None:
             profile = ModelProfile(
                 mode=connection.mode, model=connection.model,
                 provider=connection.provider if isinstance(connection, CloudConnection) else None,
                 base_url=connection.base_url if isinstance(connection, LocalConnection) else None,
             )
             await run_in_threadpool(profiles.save, account.account.id, profile)
-        token, session = registry.connect(connection, request.cookies.get(COOKIE_NAME), account.id if account else None)
+        token, session = registry.connect(
+            connection, request.cookies.get(model_cookie(role)), account.id if account else None, role,
+        )
+        session.text_json = text_json
         response.headers["Cache-Control"] = "no-store"
         response.set_cookie(
-            COOKIE_NAME, token, httponly=True, samesite="strict", secure=request.url.scheme == "https",
+            model_cookie(role), token, httponly=True, samesite="strict", secure=request.url.scheme == "https",
             path="/api",
         )
         return session.status()
 
     @router.post("/session/test")
-    async def test_session(request: Request, response: Response, account: Account) -> ConnectionStatus:
-        session = connected_session(request, account)
+    async def test_session(request: Request, response: Response, account: Account, role: ModelRole = "primary") -> ConnectionStatus:
+        session = connected_session(request, account, role)
         response.headers["Cache-Control"] = "no-store"
-        request.state.audit_http_request = describe_outbound_request(
-            session.connection, "Reply with the word OK.", "Connection test", max_tokens=256,
-        )
-        await call_model(session.connection, "Reply with the word OK.", "Connection test", tokens=256)
+        session.text_json = await test_text(request, session.connection)
+        return session.status()
+
+    @router.post("/session/vision")
+    async def verify_images(
+        request: Request, response: Response, account: Account, connection_id: str,
+        role: ModelRole = "primary", force: bool = False,
+    ) -> ConnectionStatus:
+        session = connected_session(request, account, role)
+        response.headers["Cache-Control"] = "no-store"
+        if connection_id != session.connection_id:
+            raise HTTPException(409, "Model changed. Check the connection again.")
+        await check_vision(session, client, force=force)
+        if connected_session(request, account, role) is not session:
+            raise HTTPException(409, "Model session expired.")
         return session.status()
 
     @router.delete("/session")
-    async def disconnect(request: Request, response: Response, account: Account) -> ConnectionStatus:
+    async def disconnect(request: Request, response: Response, account: Account, role: ModelRole = "primary") -> ConnectionStatus:
         _require_safe_request(request)
-        registry.disconnect(request.cookies.get(COOKIE_NAME), account.id if account else None)
+        registry.disconnect(request.cookies.get(model_cookie(role)), account.id if account else None, role)
         response.headers["Cache-Control"] = "no-store"
         response.delete_cookie(
-            COOKIE_NAME, httponly=True, samesite="strict", secure=request.url.scheme == "https",
+            model_cookie(role), httponly=True, samesite="strict", secure=request.url.scheme == "https",
             path="/api",
         )
         return ConnectionStatus(connected=False)
@@ -541,7 +556,7 @@ def agent_model_router(
             if session is None:
                 raise SpecialistUnavailable("Connect a model for review analysis.")
             try:
-                return _model_json(await call_model(session.connection, REVIEW_PROMPT, prompt, tokens=600))
+                return model_json(await call_model(session.connection, REVIEW_PROMPT, prompt, tokens=600))
             except HTTPException as exc:
                 raise SpecialistUnavailable("Review model unavailable.") from exc
 

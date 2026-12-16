@@ -114,6 +114,8 @@ _OPERATIONS: dict[tuple[str, str], tuple[Area, str]] = {
     ("POST", "/api/research/{research_id}/candidates/{candidate_id}/decision"): ("research", "Product decision"),
     ("PUT", "/api/research/{research_id}/selection"): ("research", "Final choice updated"),
     ("POST", "/api/agent-model/session"): ("model", "Model connected"),
+    ("POST", "/api/agent-model/session/vision"): ("model", "Image support checked"),
+    ("POST", "/api/listings/analyze"): ("model", "Listing photo analyzed"),
     ("POST", "/api/agent-model/session/test"): ("model", "Model connection tested"),
     ("DELETE", "/api/agent-model/session"): ("model", "Model disconnected"),
     ("POST", "/api/agent-model/profiles"): ("model", "Model settings saved"),

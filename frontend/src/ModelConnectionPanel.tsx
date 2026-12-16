@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 
 import {
   cloudProviders, connectModel, disconnectModel, discoverModels, listModelProfiles,
-  providerLabel, removeModelProfile, saveModelProfile, testModelSession,
+  imageStatus, providerLabel, removeModelProfile, saveModelProfile, testModelSession,
   type ModelCatalog, type ModelInput, type ModelProfile, type ModelStatus, type Provider,
 } from "./agentModel";
 import type { useModelConnection } from "./useModelConnection";
@@ -11,11 +11,15 @@ function presetId(preset: ModelProfile) {
   return JSON.stringify([preset.mode, preset.mode === "local" ? preset.base_url : preset.provider, preset.model]);
 }
 
-export function ModelConnectionPanel({ canSaveProfiles, connection }: {
+export function ModelConnectionPanel({ canSaveProfiles, connection, primary }: {
+  primary?: ReturnType<typeof useModelConnection>;
   canSaveProfiles: boolean;
   connection: ReturnType<typeof useModelConnection>;
 }) {
-  const { model: status, modelError, retryModelStatus, updateModelStatus } = connection;
+  const { role, model: status, modelError, retryModelStatus, updateModelStatus, checkingImages, checkImages, imageError } = connection;
+  const vision = role === "vision";
+  const [editingVision, setEditingVision] = useState(false);
+  const separate = !!status?.selected;
   const id = useId();
   const setup = useRef<HTMLFormElement>(null);
   const [mode, setMode] = useState<"cloud" | "local">("local");
@@ -69,7 +73,7 @@ export function ModelConnectionPanel({ canSaveProfiles, connection }: {
   const key = apiKey.trim();
   const sessionProvider = selected?.mode === "cloud" && status?.connected && status.has_api_key
     && selected.provider === status.provider ? selected.provider : undefined;
-  const readyToDiscover = mode === "local" ? /^https?:\/\/[^/\s]+/i.test(targetUrl) : !!(key || sessionProvider);
+  const readyToDiscover = (!vision || editingVision) && (mode === "local" ? /^https?:\/\/[^/\s]+/i.test(targetUrl) : !!(key || sessionProvider));
 
   useEffect(() => {
     setCatalog(null);
@@ -79,8 +83,8 @@ export function ModelConnectionPanel({ canSaveProfiles, connection }: {
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       const request = mode === "local"
-        ? discoverModels({ mode, base_url: targetUrl, api_key: key || null }, controller.signal)
-        : discoverModels({ mode, api_key: key || null, provider: key ? providerHint : sessionProvider }, controller.signal);
+        ? discoverModels({ mode, base_url: targetUrl, api_key: key || null }, controller.signal, role)
+        : discoverModels({ mode, api_key: key || null, provider: key ? providerHint : sessionProvider }, controller.signal, role);
       void request.then((result) => {
         if (controller.signal.aborted) return;
         setCatalog(result);
@@ -96,7 +100,7 @@ export function ModelConnectionPanel({ canSaveProfiles, connection }: {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [mode, targetUrl, key, providerHint, readyToDiscover, sessionProvider, catalogAttempt]);
+  }, [mode, targetUrl, key, providerHint, readyToDiscover, sessionProvider, catalogAttempt, role]);
 
   async function apply(action: () => Promise<ModelStatus>, notice: string) {
     setError("");
@@ -120,7 +124,8 @@ export function ModelConnectionPanel({ canSaveProfiles, connection }: {
     setMessage("");
     setBusy(true);
     try {
-      const next = await connectModel(input, canSaveProfiles);
+      const next = await connectModel(input, canSaveProfiles, role);
+      setEditingVision(false);
       updateModelStatus(next);
       setApiKey("");
       setProviderHint(undefined);
@@ -196,9 +201,18 @@ export function ModelConnectionPanel({ canSaveProfiles, connection }: {
   return (
     <section className="panel model-connection" aria-labelledby={id + "-title"}>
       <div className="section-head">
-        <h2 id={id + "-title"}>Model connection</h2>
-        <span className="workspace-label">{status?.connected ? "Connected" : status ? "Disconnected" : modelError ? "Status unavailable" : "Checking status…"}</span>
+        <h2 id={id + "-title"}>{vision ? "Vision model" : "Primary model"}</h2>
+        <span className="workspace-label">{vision && status && !separate ? "Using primary" :
+          status?.connected ? "Connected" : status ? "Disconnected" : modelError ? "Status unavailable" : "Checking status…"}</span>
       </div>
+      <p className="muted">{vision ? "Drafts Second Hand listings from photos. You can always enter details manually."
+        : "Runs research, chat and the specialist agents."}</p>
+      {vision && status && !separate && primary && <p className="model-source">
+        <strong>{primary.model?.model || "Primary model"}</strong> · Image input {primary.checkingImages ? "checking…" : imageStatus(primary.model).toLowerCase()}
+      </p>}
+      {vision && separate && !status?.connected && <p className="notice">
+        The separate session expired. Reconnect or choose the primary model to resume photo analysis.
+      </p>}
       {modelError && <div className="error model-status-error">
         <p role="alert">{modelError}</p>
         <button type="button" onClick={retryModelStatus}>Check again</button>
@@ -206,13 +220,35 @@ export function ModelConnectionPanel({ canSaveProfiles, connection }: {
       {status?.connected && <div className="model-active-row">
         <p><strong>{status.model}</strong><span>{connectedTarget}{status.has_api_key ? " · Session key active" : ""}</span></p>
         <div className="actions">
-          <button type="button" disabled={busy} onClick={() => void apply(testModelSession, "Connection verified.")}>Test</button>
-          <button type="button" disabled={busy} onClick={() => void apply(disconnectModel, "Disconnected.").then((next) => {
+          <button type="button" disabled={busy} onClick={() => void apply(() => testModelSession(role), "Text connection verified.")}>Test text</button>
+          <button type="button" disabled={busy || checkingImages} onClick={() => void checkImages()}>
+            {checkingImages ? "Checking images…" : "Test images"}</button>
+          {!vision && <button type="button" disabled={busy} onClick={() => void apply(() => disconnectModel(role), "Disconnected.").then((next) => {
             if (next) setCatalogAttempt((attempt) => attempt + 1);
-          })}>Disconnect</button>
+          })}>Disconnect</button>}
         </div>
+        <dl className="model-capabilities" aria-live="polite">
+          <div><dt>Text generation</dt><dd>Verified</dd></div>
+          <div><dt>Image input</dt><dd>{checkingImages ? "Checking…" : imageStatus(status)}</dd></div>
+          <div><dt>Structured JSON</dt><dd>{checkingImages ? "Checking…" : status.json_verified ? "Verified" : "Unverified"}</dd></div>
+        </dl>
       </div>}
-      <form ref={setup} className="model-setup" onSubmit={(event) => {
+      {status?.connected && !checkingImages && status.image_checked && status.image_support === "unknown" &&
+        <p className="muted">The image check was inconclusive. Test images again or enter listing details manually.</p>}
+      {status?.connected && imageError && <p role="alert" className="error">{imageError}</p>}
+      {vision && status && <div className="actions vision-actions">
+        <button type="button" disabled={busy} aria-expanded={editingVision} onClick={() => {
+          setEditingVision(!editingVision);
+          setApiKey("");
+          setMessage("");
+          setError("");
+        }}>{editingVision ? "Cancel" : separate ? "Change vision model" : "Connect a separate model"}</button>
+        {separate && <button type="button" disabled={busy} onClick={() =>
+          void apply(() => disconnectModel(role), "Separate model disconnected.").then(next => {
+            if (next) { setEditingVision(false); setApiKey(""); }
+          })}>Use primary model</button>}
+      </div>}
+      {(!vision || editingVision) && <form ref={setup} className="model-setup" onSubmit={(event) => {
         event.preventDefault();
         if (!draftProfile || !canConnect || busy) return;
         void connect({ ...draftProfile, api_key: key || null });
@@ -274,13 +310,16 @@ export function ModelConnectionPanel({ canSaveProfiles, connection }: {
             <div className="model-options">
               {visibleModels.map((model) => <label className="model-radio-card" key={model.id}>
                 <input type="radio" name={id + "-model"} checked={model.id === modelId} onChange={() => setModelId(model.id)} />
-                <span>{model.label}{model.label !== model.id && <small>{model.id}</small>}</span>
+                <span>{model.label}{model.label !== model.id && <small>{model.id}</small>}
+                  {model.image_input != null && <small>{model.image_input ? "Image input listed" : "No image input listed"}</small>}
+                </span>
               </label>)}
               {!visibleModels.length && <p className="muted">No matching models.</p>}
             </div>
             {modelId && <p className="muted model-selection">Selected <strong>{modelId}</strong></p>}
           </fieldset>}
           {!catalog && !lookingUp && modelId && <p className="muted model-selection">Preset model <strong>{modelId}</strong></p>}
+          <p className="muted">Connecting checks text and sends a small test image of shapes. Provider charges may apply.</p>
           <div className="actions">
             <button className="primary" disabled={!canConnect || busy}>
               {busy ? "Working…" : canSaveProfiles ? "Connect and save" : "Connect"}
@@ -289,7 +328,7 @@ export function ModelConnectionPanel({ canSaveProfiles, connection }: {
               onClick={() => { if (draftProfile) void savePreset(draftProfile); }}>Save preset</button>}
           </div>
         </fieldset>
-      </form>
+      </form>}
       {message && <p role="status" className="notice">{message}</p>}
       {error && <p role="alert" className="error">{error}</p>}
       {canSaveProfiles && <section className="model-presets" aria-labelledby={id + "-presets"}>

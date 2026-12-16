@@ -17,7 +17,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .activity import record_activity, setup_activity
 from .model_connection.config import is_loopback
-from .model_connection.sessions import COOKIE_NAME as MODEL_COOKIE
+from .model_connection.sessions import COOKIE_NAME as MODEL_COOKIE, VISION_COOKIE
 
 ACCOUNT_COOKIE = "decimate_account"
 SESSION_AGE = 7 * 24 * 60 * 60
@@ -289,9 +289,10 @@ def local_account_router(accounts: LocalAccounts, reset_models: Callable[[str], 
     def reset_model_session(request: Request, response: Response, previous: AccountSession | None) -> None:
         if previous:
             reset_models(previous.id)
-        response.delete_cookie(
-            MODEL_COOKIE, path="/api/agent-model", httponly=True, samesite="strict", secure=request.url.scheme == "https",
-        )
+        for name in (MODEL_COOKIE, VISION_COOKIE):
+            response.delete_cookie(
+                name, path="/api", httponly=True, samesite="strict", secure=request.url.scheme == "https",
+            )
 
     async def sign_in(request: Request, response: Response, account: LocalAccount) -> AccountStatus:
         previous = await run_in_threadpool(accounts.current, request)

@@ -1,24 +1,39 @@
+from asyncio import Lock
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from secrets import token_urlsafe
 from time import monotonic
 
-from .config import CloudConnection, ConnectionStatus, ModelConnection
+from .config import CloudConnection, ConnectionStatus, ImageSupport, ModelConnection, ModelRole
 
 COOKIE_NAME = "decimate_model_session"
+VISION_COOKIE = "decimate_vision_session"
 
 
-@dataclass(frozen=True, repr=False)
+def model_cookie(role: ModelRole) -> str:
+    return VISION_COOKIE if role == "vision" else COOKIE_NAME
+
+
+@dataclass(repr=False)
 class ModelSession:
     connection: ModelConnection
     deadline: float
     expires_at: datetime
     owner_session: str | None
+    role: ModelRole = "primary"
+    connection_id: str = field(default_factory=lambda: token_urlsafe(16))
+    image_support: ImageSupport = "unknown"
+    image_checked: bool = False
+    text_json: bool = False
+    image_json: bool = False
+    check_lock: Lock = field(default_factory=Lock)
 
     def status(self) -> ConnectionStatus:
         return ConnectionStatus(
-            connected=True,
+            connected=True, selected=True, connection_id=self.connection_id,
+            image_support=self.image_support, image_checked=self.image_checked,
+            json_verified=self.text_json or self.image_json,
             mode=self.connection.mode,
             provider=self.connection.provider if isinstance(self.connection, CloudConnection) else None,
             model=self.connection.model,
@@ -35,26 +50,27 @@ class ModelSessions:
 
     def connect(
         self, connection: ModelConnection, previous_token: str | None, owner_session: str | None = None,
+        role: ModelRole = "primary",
     ) -> tuple[str, ModelSession]:
         self.expire()
-        self.disconnect(previous_token, owner_session)
+        self.disconnect(previous_token, owner_session, role)
         token = token_urlsafe(32)
         session = ModelSession(
             connection=connection,
             deadline=self._clock() + self._ttl_seconds,
             expires_at=datetime.now(UTC) + timedelta(seconds=self._ttl_seconds),
-            owner_session=owner_session,
+            owner_session=owner_session, role=role,
         )
         self._sessions[token] = session
         return token, session
 
-    def get(self, token: str | None, owner_session: str | None = None) -> ModelSession | None:
+    def get(self, token: str | None, owner_session: str | None = None, role: ModelRole = "primary") -> ModelSession | None:
         self.expire()
         session = self._sessions.get(token) if token else None
-        return session if session and session.owner_session == owner_session else None
+        return session if session and session.role == role and session.owner_session == owner_session else None
 
-    def disconnect(self, token: str | None, owner_session: str | None = None) -> None:
-        if token and self.get(token, owner_session):
+    def disconnect(self, token: str | None, owner_session: str | None = None, role: ModelRole = "primary") -> None:
+        if token and self.get(token, owner_session, role):
             self._sessions.pop(token, None)
 
     def disconnect_owner(self, owner_session: str) -> None:

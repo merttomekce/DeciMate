@@ -14,7 +14,13 @@ export function providerLabel(provider?: string | null): string {
   return cloudProviders.find(([key]) => key === provider)?.[1] ?? provider ?? "Cloud provider";
 }
 
+export type ModelRole = "primary" | "vision";
 export type ModelStatus = {
+  connection_id?: string | null;
+  selected?: boolean;
+  image_support?: "supported" | "unsupported" | "unknown" | "disconnected";
+  image_checked?: boolean;
+  json_verified?: boolean;
   connected: boolean;
   mode?: "cloud" | "local" | null;
   provider?: Provider | null;
@@ -91,9 +97,18 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   return result as T;
 }
 
-export const getModelStatus = (signal?: AbortSignal) => request<ModelStatus>("/session", { signal });
-export const connectModel = (payload: ModelInput, saveSettings = false) => request<ModelStatus>(
-  saveSettings ? "/session?save_settings=true" : "/session", {
+export function imageStatus(model: ModelStatus | null) {
+  if (!model) return "Unknown";
+  if (!model.connected) return "Disconnected";
+  if (model.image_support === "supported") return "Supported";
+  if (model.image_support === "unsupported") return "Unsupported";
+  return "Unknown";
+}
+
+export const getModelStatus = (signal?: AbortSignal, role: ModelRole = "primary") =>
+  request<ModelStatus>(role === "primary" ? "/session" : "/session?role=vision", { signal });
+export const connectModel = (payload: ModelInput, saveSettings = false, role: ModelRole = "primary") => request<ModelStatus>(
+  `/session?role=${role}&save_settings=${saveSettings}`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify(payload),
@@ -101,17 +116,20 @@ export const connectModel = (payload: ModelInput, saveSettings = false) => reque
 export type ModelCatalog = {
   provider: Provider | null;
   needs_provider: boolean;
-  models: { id: string; label: string }[];
+  models: { id: string; label: string; image_input?: boolean }[];
 };
 
 export const discoverModels = (
   payload: { mode: "cloud"; api_key: string | null; provider?: Provider } |
     { mode: "local"; base_url: string; api_key: string | null },
-  signal: AbortSignal,
-) => request<ModelCatalog>("/models", { ...post(payload), signal });
+  signal: AbortSignal, role: ModelRole = "primary",
+) => request<ModelCatalog>(`/models?role=${role}`, { ...post(payload), signal });
 
-export const testModelSession = () => request<ModelStatus>("/session/test", { method: "POST" });
-export const disconnectModel = () => request<ModelStatus>("/session", { method: "DELETE" });
+export const testModelSession = (role: ModelRole) => request<ModelStatus>(`/session/test?role=${role}`, { method: "POST" });
+export const disconnectModel = (role: ModelRole) => request<ModelStatus>(`/session?role=${role}`, { method: "DELETE" });
+export const verifyImages = (role: ModelRole, id: string, force: boolean, signal?: AbortSignal) =>
+  request<ModelStatus>(`/session/vision?role=${role}&connection_id=${encodeURIComponent(id)}&force=${force}`,
+    { method: "POST", signal });
 export const listModelProfiles = (signal?: AbortSignal) => request<ModelProfile[]>("/profiles", { signal });
 export const saveModelProfile = (profile: ModelProfile) => request<ModelProfile[]>("/profiles", post(profile));
 export const removeModelProfile = (profile: ModelProfile) => request<ModelProfile[]>("/profiles/remove", post(profile));

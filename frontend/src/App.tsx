@@ -149,6 +149,9 @@ function Workspace({ account, onAccountChange }: {
   const [error, setError] = useState("");
   const [progress, setProgress] = useState<string | null>(null);
   const modelConnection = useModelConnection();
+  const visionConnection = useModelConnection("vision");
+  const separate = visionConnection.model?.selected;
+  const photoConnection = separate ? visionConnection : modelConnection;
   const { model, modelError, retryModelStatus, updateModelStatus } = modelConnection;
   const active = useRef(false);
   const [route, setRoute] = useState(() => readRoute());
@@ -415,10 +418,15 @@ function Workspace({ account, onAccountChange }: {
           </nav>
         </header>
         {onSettingsPage && <SettingsPage status={account} researchUrl={marketMode ? marketUrl : chatUrl}
-          market={marketMode} modelConnection={modelConnection} />}
+          market={marketMode} modelConnection={modelConnection} visionConnection={visionConnection} />}
         <div className="mode-stage" hidden={onSettingsPage}>
           <div className="mode-panel market-panel" inert={!onMarket}>
-            {marketSearch !== null && <SecondhandPage signedIn={!!account.account} connected={connected} base={marketBase}
+            {marketSearch !== null && <SecondhandPage signedIn={!!account.account} base={marketBase}
+              vision={visionConnection.model && !photoConnection.checkingImages ? photoConnection.model : null}
+              separate={!!separate} refreshVision={() => {
+                modelConnection.retryModelStatus();
+                visionConnection.retryModelStatus();
+              }}
               search={marketSearch} library={library} settingsUrl={settingsUrl} navigate={navigate} />}
           </div>
           <div className="mode-panel research-panel" inert={onMarket}>

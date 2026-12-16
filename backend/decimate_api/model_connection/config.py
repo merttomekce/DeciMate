@@ -110,7 +110,16 @@ ModelConnection = Annotated[CloudConnection | LocalConnection, Field(discriminat
 connection_adapter = TypeAdapter(ModelConnection)
 
 
+ModelRole = Literal["primary", "vision"]
+ImageSupport = Literal["supported", "unsupported", "unknown", "disconnected"]
+
+
 class ConnectionStatus(BaseModel):
+    connection_id: str | None = None
+    selected: bool = False
+    image_support: ImageSupport = "disconnected"
+    image_checked: bool = False
+    json_verified: bool = False
     connected: bool
     mode: ConnectionMode | None = None
     provider: Provider | None = None

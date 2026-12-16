@@ -1,4 +1,5 @@
 import base64
+from asyncio import timeout
 from io import BytesIO
 from typing import Annotated, Literal
 
@@ -12,9 +13,9 @@ from sqlalchemy.engine import Engine
 
 from .listings import Draft, ListingCategory, Offer, fields, listing_library, listings
 from .local_accounts import AccountSession, LocalAccounts, require_local_request
-from .model_connection.gateway import ModelGateway, ModelUnavailable
-from .model_connection.routes import _model_json
-from .model_connection.sessions import COOKIE_NAME, ModelSessions
+from .model_connection.gateway import ImageUnsupported, ModelGateway, ModelUnavailable, model_json
+from .model_connection.sessions import VISION_COOKIE, ModelSessions, model_cookie
+from .scraping.registry import ScrapingStore
 from .research_models import new_id, now
 
 PHOTO_PROMPT = (
@@ -63,7 +64,7 @@ async def read_payload(request: Request, schema: type[Photo]):
         raise HTTPException(422, "Check your photo, price and listing fields.") from None
 
 
-def listing_router(engine: Engine, accounts: LocalAccounts, sessions: ModelSessions) -> APIRouter:
+def listing_router(engine: Engine, accounts: LocalAccounts, sessions: ModelSessions, events: ScrapingStore) -> APIRouter:
     def no_cache(response: Response):
         response.headers["Cache-Control"] = "no-store"
 
@@ -79,23 +80,45 @@ def listing_router(engine: Engine, accounts: LocalAccounts, sessions: ModelSessi
     Seller = Annotated[AccountSession, Depends(seller)]
 
     @router.post("/analyze")
-    async def analyze(request: Request, account: Seller) -> Draft:
-        session = sessions.get(request.cookies.get(COOKIE_NAME), account.id)
-        if not session:
-            raise HTTPException(409, "Connect a vision model or enter the details manually.")
-        photo = await read_payload(request, Photo)
-        jpeg = await run_in_threadpool(clean_photo, photo.photo)
+    async def analyze(request: Request, account: Seller, connection_id: str = "") -> Draft:
+        role = "vision" if VISION_COOKIE in request.cookies else "primary"
+        token = request.cookies.get(model_cookie(role))
+        started = now()
+        status, calls, count = "skipped", 0, 0
         try:
-            result = await ModelGateway().complete(
-                session.connection, PHOTO_PROMPT, "Draft the listing.", max_tokens=900,
-                photo=base64.b64encode(jpeg).decode("ascii"),
-            )
+            session = sessions.get(token, account.id, role)
+            if not session or session.image_support != "supported" or connection_id != session.connection_id:
+                raise HTTPException(409, "Check your vision model in Settings or enter the details manually.")
+            photo = await read_payload(request, Photo)
+            jpeg = await run_in_threadpool(clean_photo, photo.photo)
+            if sessions.get(token, account.id, role) is not session or session.image_support != "supported":
+                raise HTTPException(409, "Check your vision model in Settings or enter the details manually.")
+            status, calls = "failed", 1
+            async with timeout(60):
+                result = await ModelGateway().complete(
+                    session.connection, PHOTO_PROMPT, "Draft the listing.", max_tokens=900,
+                    photo=base64.b64encode(jpeg).decode("ascii"),
+                )
             key = session.connection.api_key
             if key is not None:
                 result = result.replace(key.get_secret_value(), "[redacted]")
-            return Draft.model_validate_json(_model_json(result[:12000]))
-        except (ValidationError, ModelUnavailable):
-            raise HTTPException(502, "Could not read this photo. Use a vision model or fill in the details.") from None
+            draft = Draft.model_validate_json(model_json(result[:12000]))
+            status, count = "completed", len(draft.attributes)
+            return draft
+        except ImageUnsupported:
+            session.image_support = "unsupported"
+            raise HTTPException(409, "The model no longer accepts images. Check Settings or enter details manually.") from None
+        except (ValidationError, ModelUnavailable, TimeoutError):
+            raise HTTPException(502, "Could not read this photo. Try again or enter the details manually.") from None
+        finally:
+            await run_in_threadpool(
+                events.record_agent_event, job_id=None, research_id=new_id(), seq=1,
+                step="listing_photo", agent_name="VisionAgent", parent_step=None, status=status,
+                input_data={"role": role}, output_data={"attribute_count": count},
+                tools_called=[], sources_retrieved=[], validation={"model_calls": calls},
+                error="Photo analysis failed." if status == "failed" else None,
+                started_at=started, finished_at=now(),
+            )
 
     def save(payload: Publish, owner: str) -> str:
         jpeg = clean_photo(payload.photo)

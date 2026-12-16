@@ -44,4 +44,17 @@ In connected chat, DeciMate uses Needs and Compatibility and Decision Support wi
 
 The conversation displays an in-flight message immediately and shows a typing indicator while the connected model works. The saved reply appears when the request completes. Failed sends restore the draft for retry.
 
-Model Settings starts with Local or Cloud and loads the live model catalog. Local discovery uses the validated endpoint and its optional key. Cloud discovery uses recognizable key prefixes to select a single provider, or asks the user to choose the provider for an ambiguous key. Signed-in users automatically save a non-secret preset after a successful connection test. Preset cards restore the endpoint or provider and selected model after reload. API keys remain scoped to the active session. A preset can reuse the active key for the same provider or normalized local endpoint.
+The primary model setup starts with Local or Cloud and loads the live model catalog. Local discovery uses the validated endpoint and its optional key. Cloud discovery uses recognizable key prefixes to select a single provider, or asks the user to choose the provider for an ambiguous key. Signed-in users automatically save a non-secret preset after a successful connection test. Preset cards restore the endpoint or provider and selected model after reload. API keys remain scoped to the active session. A preset can reuse the active key for the same provider or normalized local endpoint.
+
+## Photo model selection
+
+The primary model runs research, chat and specialist model calls. It also handles Second Hand photos when verified. A separate local or cloud vision connection takes precedence for photos only. Its key and endpoint stay in the session and do not change primary presets. Authentication, expiration, disconnection and key reuse are scoped to the connection role and account session. Signing out clears both. After a separate session expires, the seller must reconnect or explicitly choose **Use primary model**.
+
+Model catalogs may advertise image input. The app treats this as a hint. The connection test requests a small JSON object and accepts a usable text response even if JSON is unverified. The UI then calls `POST /api/agent-model/session/vision` with the role and public connection ID. It sends a generated JPEG of randomized colored shapes. This extra provider request can incur charges. The server caches the result per session and serializes simultaneous checks. **Test images** forces a fresh check.
+
+- **Supported** means the model returned the correct three colors and shapes in order as JSON.
+- **Unsupported** means the endpoint explicitly rejected image input.
+- **Unknown** covers an unchecked connection, an inconclusive response, a timeout or a temporary provider error. A model that can interpret images may still fail the check.
+- **Disconnected** means the session has no active connection.
+
+Structured JSON indicates that a check returned the requested JSON structure. The application still validates every draft. The public connection ID binds each photo request to the connection displayed to the seller. The HttpOnly cookie and account session authorize it. [Second-hand offers](evidence.md#second-hand-offers) describes seller controls.

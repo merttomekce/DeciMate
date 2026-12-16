@@ -15,7 +15,8 @@ from decimate_api.main import create_app
 from decimate_api.model_connection.gateway import ModelGateway
 from decimate_api.model_connection.research import Source
 from decimate_api.model_connection.routes import agent_model_router
-from decimate_api.model_connection.sessions import COOKIE_NAME, ModelSessions
+from decimate_api.model_connection.sessions import COOKIE_NAME, VISION_COOKIE, ModelSessions
+from decimate_api.model_connection.vision import challenge
 from decimate_api.research_adapters import DemoBriefInterpreter, FixtureCatalog
 from decimate_api.research_models import Brief, Research
 from decimate_api.research_routes import research_router
@@ -64,6 +65,98 @@ class ModelConnectionTest(TestCase):
         system = self.local_calls[-1][2]["messages"][0]["content"]
         content = next((value for prefix, value in self.model_responses.items() if system.startswith(prefix)), "Check the source.")
         return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    def test_catalog_distinguishes_missing_image_metadata_from_false(self) -> None:
+        body = {"data": [
+            {"id": "a", "architecture": {"input_modalities": ["text", "image"]}},
+            {"id": "b", "capabilities": {"vision": False}},
+            {"id": "c"},
+        ]}
+        response = httpx.Response(200, json=body, request=httpx.Request("GET", "http://localhost/v1/models"))
+        with patch.object(httpx.AsyncClient, "get", return_value=response):
+            result = self.client.post(f"{BASE}/models?role=vision", json={
+                "mode": "local", "base_url": "http://localhost",
+            })
+        self.assertEqual([m.get("image_input") for m in result.json()["models"]], [True, False, None])
+
+    def test_image_check_uses_synthetic_jpeg_and_caches_per_connection(self) -> None:
+        path = f"{BASE}/session"
+        conn = {"mode": "local", "base_url": "http://localhost:9000", "model": "alpha"}
+        initial = self.client.post(path, json=conn).json()
+        params = {"connection_id": initial["connection_id"]}
+        self.assertFalse(initial["image_checked"])
+        jpeg, expected = challenge()
+        self.assertTrue(jpeg.startswith("/9j/"))
+        self.model_responses["Describe the shapes"] = json.dumps({"objects": expected})
+        with patch("decimate_api.model_connection.vision.challenge", return_value=(jpeg, expected)):
+            verified = self.client.post(path + "/vision", params=params).json()
+            self.assertEqual(verified["image_support"], "supported")
+            self.assertTrue(verified["json_verified"])
+            content = self.local_calls[-1][2]["messages"][1]["content"]
+            self.assertEqual(content[1]["image_url"]["url"], "data:image/jpeg;base64," + jpeg)
+            self.assertEqual(self.client.post(path + "/vision", params=params).json(), verified)
+            self.assertEqual(len(self.local_calls), 2)
+            self.model_responses["Describe the shapes"] = '{"objects":["a","b","c"]}'
+            retry = self.client.post(path + "/vision", params={**params, "force": True}).json()
+            self.assertEqual(retry["image_support"], "unknown")
+        self.assertFalse(self.client.post(path, json=conn).json()["image_checked"])
+        self.assertEqual(self.client.post(path + "/vision", params=params).status_code, 409)
+
+    def test_image_rejection_and_transient_errors_do_not_disconnect_text(self) -> None:
+        path = f"{BASE}/session"
+        self.model_responses["Reply with"] = '{"status":"OK"}'
+        conn = {"mode": "local", "base_url": "http://localhost:9000", "model": "text-only"}
+        session = self.client.post(path, json=conn).json()
+        params = {"connection_id": session["connection_id"], "force": True}
+        for code, reason, support in [
+            (400, "This model does not support images.", "unsupported"),
+            (400, "Invalid request", "unknown"), (429, "Rate limited", "unknown"),
+            (503, "Service down", "unknown"), (401, "Unauthorized", "unknown"),
+        ]:
+            with self.subTest(code=code), patch.object(ModelGateway, "_local", side_effect=httpx.HTTPStatusError(
+                reason, request=httpx.Request("POST", conn["base_url"]), response=httpx.Response(code, text=reason),
+            )):
+                result = self.client.post(path + "/vision", params=params).json()
+                self.assertEqual(result["image_support"], support)
+                self.assertTrue(result["connected"])
+                self.assertTrue(result["json_verified"])
+        with patch.object(ModelGateway, "complete", side_effect=TimeoutError):
+            self.assertEqual(self.client.post(path + "/vision", params=params).json()["image_support"], "unknown")
+        self.assertEqual(self.client.post(path + "/test").status_code, 200)
+
+    def test_vision_session_expiry_never_selects_primary_implicitly(self) -> None:
+        path = f"{BASE}/session"
+        conn = {"mode": "local", "base_url": "http://localhost:9000", "model": "camera"}
+        self.client.post(path + "?role=vision", json={**conn, "api_key": TEST_KEY})
+        token = self.client.cookies.get(VISION_COOKIE)
+        self.assertIsNone(self.sessions.get(token))
+        self.assertFalse(self.client.get(path).json()["connected"])
+        self.clock = 5
+        primary = self.client.post(path, json={**conn, "model": "primary"}).json()
+        self.assertIsNone(self.local_calls[-1][1])
+        self.clock = 11
+        expired = self.client.get(path + "?role=vision").json()
+        self.assertTrue(expired["selected"])
+        self.assertEqual(expired["image_support"], "disconnected")
+        self.assertEqual(self.client.get(path).json(), primary)
+        self.client.delete(path + "?role=vision")
+        self.assertFalse(self.client.get(path + "?role=vision").json()["selected"])
+
+    def test_vision_cloud_key_and_presets_stay_separate_until_logout(self) -> None:
+        self.client.post("/api/account/register", json={"username": "photo-user", "password": "test-password"})
+        path = f"{BASE}/session"
+        cloud = {"mode": "cloud", "provider": "mistral", "model": "alpha"}
+        with patch.object(ModelGateway, "_cloud", return_value="OK"):
+            self.client.post(path, json={**cloud, "api_key": TEST_KEY})
+            self.assertEqual(self.client.post(path + "?role=vision", json=cloud).status_code, 422)
+            vision = self.client.post(path + "?role=vision&save_settings=true", json={**cloud, "api_key": "second-key"})
+            self.assertTrue(vision.json()["connected"])
+            self.assertNotIn("second-key", vision.text)
+            self.assertEqual(self.client.get(f"{BASE}/profiles").json(), [])
+        self.client.post("/api/account/logout")
+        for cookie in (COOKIE_NAME, VISION_COOKIE):
+            self.assertIsNone(self.client.cookies.get(cookie))
+        self.assertNotIn(b"second-key", self.accounts.path.read_bytes())
 
     def test_connected_workflow_uses_model_sources_and_preserves_python_checks(self) -> None:
         self.model_responses["Turn the user's buying request"] = json.dumps({

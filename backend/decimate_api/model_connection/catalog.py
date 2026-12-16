@@ -19,6 +19,7 @@ catalog_adapter = TypeAdapter(CatalogRequest)
 class ModelOption(BaseModel):
     id: str
     label: str
+    image_input: bool | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ModelCatalog(BaseModel):
@@ -69,7 +70,15 @@ def _model_option(item: dict, provider: Provider | None, key: str) -> ModelOptio
     label = label[:180] if isinstance(label, str) and label.strip() else model
     if key and (key in model or key in label):
         return None
-    return ModelOption(id=model, label=label)
+    inputs = item.get("input_modalities")
+    if isinstance(architecture, dict):
+        inputs = architecture.get("input_modalities", inputs)
+    hint = "image" in inputs if isinstance(inputs, list) and inputs else None
+    if hint is None and isinstance(capabilities, dict):
+        flag = capabilities.get("vision", capabilities.get("image_input"))
+        if isinstance(flag, bool):
+            hint = flag
+    return ModelOption(id=model, label=label, image_input=hint)
 
 
 async def list_catalog(

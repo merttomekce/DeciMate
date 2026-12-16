@@ -1033,7 +1033,9 @@ export function AdminWebScraping() {
                       #{ev.seq} {ev.step}
                     </strong>
                     <p className="scraping-subtitle">
-                      Agent: {ev.agent_name} · Research <code>{ev.research_id}</code> · Job <code>{ev.job_id}</code>
+                      {ev.agent_name} · {ev.step === "listing_photo" ? "Second Hand photo" : <>
+                        Research <code>{ev.research_id}</code> · Job <code>{ev.job_id}</code>
+                      </>}
                     </p>
                   </div>
                   <span className={executionStateClass(ev.status)}>{ev.status}</span>

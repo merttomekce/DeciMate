@@ -646,12 +646,33 @@ class DiscoveryE2EAndAdminTests(unittest.TestCase):
         self.assertEqual(seller.post(path, json={**publish, "photo": "bad"}).status_code, 422)
         self.assertEqual(seller.post(path + "/analyze", json=photo).status_code, 409)
         conn = {"mode": "local", "base_url": "http://127.0.0.1:8001/v1", "model": "test"}
-        with patch.object(ModelGateway, "complete", new_callable=AsyncMock,
-                          side_effect=["OK", json.dumps(draft)]) as model:
-            seller.post("/api/agent-model/session", json=conn)
-            result = seller.post(path + "/analyze", json=photo)
+        session = "/api/agent-model/session"
+        objects = ["red triangle", "blue square", "orange circle"]
+        with patch("decimate_api.model_connection.vision.challenge", return_value=("sample", objects)), patch.object(
+            ModelGateway, "complete", new_callable=AsyncMock,
+            side_effect=["OK", "OK", json.dumps({"objects": objects}), json.dumps(draft)],
+        ) as model:
+            primary = seller.post(session, json=conn).json()
+            vision = seller.post(session + "?role=vision", json={**conn, "model": "camera"}).json()
+            params = {"connection_id": vision["connection_id"]}
+            self.assertEqual(seller.post(path + "/analyze", params=params, json=photo).status_code, 409)
+            verified = seller.post(session + "/vision", params={**params, "role": "vision"}).json()
+            self.assertEqual(verified["image_support"], "supported")
+            self.assertEqual(seller.get(session).json(), primary)
+            self.assertEqual(seller.post(path + "/analyze", params={"connection_id": primary["connection_id"]},
+                                         json=photo).status_code, 409)
+            result = seller.post(path + "/analyze", params=params, json=photo)
             self.assertEqual(result.json()["title"], "LG")
+            self.assertEqual(model.call_args.args[0].model, "camera")
             self.assertTrue(model.call_args.kwargs["photo"].startswith("/9j/"))
+            self.assertEqual(model.await_count, 4)
+            events = seller.get("/api/admin/scraping/agent-events").json()["events"]
+            event = next(e for e in events if e["agent_name"] == "VisionAgent" and e["status"] == "completed")
+            self.assertEqual(event["validation"]["model_calls"], 1)
+            self.assertNotIn(photo["photo"], json.dumps(events))
+            self.assertNotIn("OLED55C4", json.dumps(events))
+            seller.delete(session + "?role=vision")
+            self.assertEqual(seller.get(session).json(), primary)
         self.assertEqual(guest.get(path).json()["items"], [])
         identifier = seller.post(path, json=publish).json()["id"]
         item = guest.get(path).json()["items"][0]

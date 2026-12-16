@@ -1445,6 +1445,20 @@ button.text-button:hover { text-decoration: underline; }
 .model-active-row p { margin: 0; overflow-wrap: anywhere; }
 .model-active-row p span { display: block; font-size: 0.85rem; color: var(--brand-hover); }
 
+.model-capabilities {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  width: 100%;
+  margin: 0;
+  padding-top: 0.7rem;
+  border-top: 1px solid var(--line);
+  gap: 0.65rem;
+}
+.model-capabilities dt { color: var(--muted); font-size: 0.83rem; }
+.model-capabilities dd { margin: 0.2rem 0 0; font-weight: 620; }
+.model-source { overflow-wrap: anywhere; }
+.vision-actions { margin-top: 1rem; }
+
 .model-setup, .model-fields { display: grid; gap: 1rem; }
 .model-setup { margin-top: 1.25rem; }
 .model-setup legend { margin-bottom: 0.55rem; font-weight: 650; }
@@ -1819,7 +1833,7 @@ button.workspace-select-trigger[aria-expanded="true"] { border-color: var(--bran
 .offer dd { margin: 0; }
 .photo-guide { display: grid; padding-inline: 1.5rem; }
 .sell-fields, .sell-photo { display: grid; gap: 1rem; min-width: 0; }
-.sell-fields h2, .sell-photo p { margin: 0; }
+.sell-fields h2, .sell-photo p { margin: 0; overflow-wrap: anywhere; }
 .sell-fields label { display: grid; gap: 0.35rem; min-width: 0; }
 .sell-photo .actions > button { flex: 1 1 auto; }
 .sell-guide { max-width: 45ch; align-self: center; }

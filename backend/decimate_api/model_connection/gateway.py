@@ -19,8 +19,20 @@ def _clean_gemini_model(raw_model: str) -> str:
     return raw_model.removeprefix("gemini/").removeprefix("models/")
 
 
+def model_json(text: str) -> str:
+    text = text.strip()
+    fence = "```"
+    if text.startswith(fence) and text.endswith(fence) and "\n" in text:
+        return text.split("\n", 1)[1][:-3].strip()
+    return text
+
+
 class ModelUnavailable(Exception):
     """The configured model could not complete the requested operation."""
+
+
+class ImageUnsupported(ModelUnavailable):
+    """The endpoint explicitly rejected image input for this model."""
 
 
 class ModelKeyRejected(ModelUnavailable):
@@ -106,7 +118,7 @@ def describe_outbound_request(
 
 class ModelGatewayPort(Protocol):
     async def complete(
-        self, connection: ModelConnection, system: str, prompt: str, *, max_tokens: int,
+        self, connection: ModelConnection, system: str, prompt: str, *, max_tokens: int, photo: str | None = None,
     ) -> str: ...
 
 
@@ -137,6 +149,15 @@ class ModelGateway:
                 raise ModelKeyRejected from None
             if status == 429 or type(exc).__name__ == "RateLimitError":
                 raise ModelRateLimited from None
+            if photo and status in (400, 422):
+                message = exc.response.text[:2048].lower() if isinstance(exc, httpx.HTTPStatusError) else err_text[:2048]
+                if any(reason in message for reason in (
+                    "does not support image", "doesn't support image", "does not support vision",
+                    "image input is not supported", "image inputs are not supported",
+                    "images are not supported", "image_url is only supported by certain models",
+                    "model does not support multimodal",
+                )):
+                    raise ImageUnsupported from None
             raise ModelUnavailable("The model request failed.") from None
         if not isinstance(content, str) or not content.strip():
             raise ModelUnavailable("The model returned no text.")

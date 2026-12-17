@@ -21,7 +21,7 @@ from decimate_api.model_connection.config import CloudConnection
 from decimate_api.model_connection.gateway import ModelGateway
 from decimate_api.research_models import Brief, Requirement
 from decimate_api.scraping.adapters import get_adapter
-from decimate_api.scraping.adapters.base import SourceConfigRecord
+from decimate_api.scraping.adapters.base import SourceConfigRecord, listing_from_product_jsonld
 from decimate_api.scraping.attributes import canonical_attribute_key, normalize_attribute_value, parse_bool_text
 from decimate_api.scraping.classifier import classify_unmapped_specs
 from decimate_api.scraping.http import (
@@ -138,6 +138,8 @@ def _akakce_detail_lg_html() -> str:
             {"@type": "Offer", "price": 44999, "priceCurrency": "TRY", "seller": {"@type": "Organization", "name": "Mediamarkt"}},
             {"@type": "Offer", "price": 46500, "priceCurrency": "TRY", "seller": {"@type": "Organization", "name": "Hepsiburada"}},
         ],
+        "review": [{"@type": "Review", "reviewBody": "OLED55C4 ekran titriyor.",
+                    "url": "https://www.akakce.com/yorum/lg-oled55c4-review-1.html"}],
     }
     return f"""
     <html>
@@ -239,6 +241,8 @@ def _mock_transport_handler(request: httpx.Request) -> httpx.Response:
     if host == "www.sikayetvar.com":
         if request.url.path == "/robots.txt":
             return httpx.Response(200, text="User-agent: *\nAllow: /")
+        if request.url.path == "/onvo/55vq90f3ua":
+            return httpx.Response(410)
         link = "https://www.sikayetvar.com/lg/screen-complaint"
         if request.url.path == "/lg/oled55c4":
             articles = [{"@type": "Article", "url": link}, {"@type": "Article", "url": link + "-other"}]
@@ -325,6 +329,13 @@ def _mock_transport_handler(request: httpx.Request) -> httpx.Response:
 
 
 class RobotsAndHttpTests(unittest.IsolatedAsyncioTestCase):
+    async def test_gone_review_page_is_recorded_as_unavailable(self) -> None:
+        client = ScrapingHttpClient(transport=httpx.MockTransport(_mock_transport_handler))
+        with self.assertRaises(AccessRestrictedError) as caught:
+            await client.get("https://www.sikayetvar.com/onvo/55vq90f3ua",
+                             allowed_hosts={"www.sikayetvar.com"}, budget=RequestBudget(2))
+        self.assertEqual(caught.exception.status, 410)
+
     def test_robots_longest_match_and_wildcards(self) -> None:
         akakce_policy = RobotsPolicy(AKAKCE_ROBOTS, "DeciMateBot")
         dec = akakce_policy.check("https://www.akakce.com/televizyon.html")
@@ -398,6 +409,35 @@ class RobotsAndHttpTests(unittest.IsolatedAsyncioTestCase):
 
 
 class AdapterPlannerNormalizationTests(unittest.IsolatedAsyncioTestCase):
+    def test_product_page_reviews_become_attributable_live_documents(self) -> None:
+        listing = listing_from_product_jsonld([{
+            "@type": "Product", "name": "TCL 55P7L TV", "brand": {"name": "TCL"},
+            "model": "55P7L", "url": "https://shop.example/tcl-55p7l",
+            "review": [
+                {"@type": "Review", "reviewBody": "Kurulumu kolay.", "url": "/reviews/one"},
+                {"@type": "Review", "reviewBody": "Menüler hızlı."},
+            ],
+        }], source_key="shop", source_name="Shop", page_url="https://shop.example/tcl-55p7l",
+        retrieved_at=utcnow())
+        assert listing is not None
+        self.assertEqual(len(listing.reviews), 2)
+        normalized = normalize_listing(listing, "source")
+        self.assertEqual([doc.kind for doc in normalized.reviews], ["review", "review"])
+        self.assertTrue(all(doc.mode == "live" for doc in normalized.reviews))
+        self.assertEqual(str(normalized.reviews[0].source_url), "https://shop.example/reviews/one")
+        self.assertIn("#review-2", str(normalized.reviews[1].source_url))
+
+    def test_numeric_aggregator_sku_is_not_the_manufacturer_model(self) -> None:
+        for title, brand, sku, expected in (
+            ("TCL 55P7L Premium 55 inch TV", "TCL", "1363667924", "55P7L"),
+            ("Onvo 55VQ90F3UA 55 inch TV", "Onvo", "1308813925", "55VQ90F3UA"),
+            ("Generic 55 inch TV", "Generic", "12345678", None),
+        ):
+            raw = RawProductListing(source_key="akakce", source_name="Akakçe", name=title,
+                                    brand=brand, model_code=sku, url="https://example.com/item",
+                                    page_url="https://example.com/item", retrieved_at=utcnow())
+            self.assertEqual(normalize_listing(raw, "source").model_code, expected)
+
     async def test_adapters_and_amazon_credentials_gate(self) -> None:
         transport = httpx.MockTransport(_mock_transport_handler)
         client = ScrapingHttpClient(transport=transport, sleep=lambda _: None)
@@ -470,6 +510,9 @@ class AdapterPlannerNormalizationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(canonical_attribute_key("Yenileme Hızı"), "refresh_rate")
         self.assertEqual(canonical_attribute_key("Screen Refresh Frequency"), "refresh_rate")
         self.assertEqual(canonical_attribute_key("Çözünürlük"), "resolution")
+        self.assertEqual(canonical_attribute_key("Ekran Boyutu"), "screen_inches")
+        self.assertIsNone(canonical_attribute_key("Ekran Yansıtma"))
+        self.assertIsNone(canonical_attribute_key("Screen Mirroring"))
         self.assertEqual(parse_bool_text("Evet"), True)
         self.assertEqual(parse_bool_text("Yok"), False)
         disp, scalar, unit = normalize_attribute_value("refresh_rate", "120Hz")
@@ -774,7 +817,7 @@ class DiscoveryE2EAndAdminTests(unittest.TestCase):
                 ]})
             if system.startswith("Explain DeciMate"):
                 calls.append("explanation")
-                self.assertIn("screen-complaint", prompt)
+                self.assertIn("akakce.com/yorum", prompt)
                 return "Check the cited screen-flicker complaint before choosing."
             if system.startswith("Act as DeciMate"):
                 calls.append("chat")
@@ -818,7 +861,7 @@ class DiscoveryE2EAndAdminTests(unittest.TestCase):
             finding = next(item for item in report["advice"]["preference_findings"] if item["candidate_id"] == lg["id"])
             self.assertEqual(finding["summary"], "OLED55C4 ekran titriyor.")
             self.assertTrue(finding["passage_id"])
-            self.assertEqual(finding["source_url"], "https://www.sikayetvar.com/lg/screen-complaint")
+            self.assertEqual(finding["source_url"], "https://www.akakce.com/yorum/lg-oled55c4-review-1.html")
             self.assertEqual(analysis.json()["explanation"], "Check the cited screen-flicker complaint before choosing.")
             self.assertIsNone(analysis.json()["research"]["selection"])
             reply = self.customer.post(model + "/needs-reply", json={"turn_count": 0, "answer": "Which should I compare?"})
@@ -944,7 +987,7 @@ class DiscoveryE2EAndAdminTests(unittest.TestCase):
         passages = self.customer.get(f"/api/research/{rid}/passages", params={"model_code": lg["model_code"]}).json()
         reviews = [p for p in passages if p["kind"] == "review"]
         self.assertEqual([(p["source_url"], p["mode"], p["text"]) for p in reviews],
-                         [("https://www.sikayetvar.com/lg/screen-complaint", "live", "OLED55C4 ekran titriyor.")])
+                         [("https://www.akakce.com/yorum/lg-oled55c4-review-1.html", "live", "OLED55C4 ekran titriyor.")])
         self.assertFalse(any(a["key"] == "price_try" for a in lg["attributes"]))  # multi-offer didn't trigger conflict
 
         # Samsung QE55S90D (42500 TRY, 55 in, missing refresh_rate) -> pending

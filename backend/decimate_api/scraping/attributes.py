@@ -226,7 +226,9 @@ def canonical_attribute_key(raw_name: str) -> str | None:
     if text in _ALIAS_MAP:
         return _ALIAS_MAP[text]
     for alias, key in _ALIAS_MAP.items():
-        if len(alias) >= 4 and alias in text:
+        # These generic nouns only identify a field when they are the entire label.
+        # In particular, "Ekran Yansıtma" is not a screen-size observation.
+        if alias not in {"screen", "display", "ekran"} and len(alias) >= 4 and alias in text:
             return key
     return None
 

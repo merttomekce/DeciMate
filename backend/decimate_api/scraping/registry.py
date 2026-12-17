@@ -183,12 +183,6 @@ DEFAULT_SOURCES: list[dict[str, Any]] = [
             "Requires DECIMATE_AMAZON_CREATORS_CREDENTIAL_ID, DECIMATE_AMAZON_CREATORS_CREDENTIAL_SECRET, and DECIMATE_AMAZON_PARTNER_TAG."
         ),
     },
-    {
-        "key": "sikayetvar", "name": "Şikayetvar", "base_url": "https://www.sikayetvar.com",
-        "adapter": "sikayetvar", "enabled": True, "is_default": True, "categories": [],
-        "access_method": "structured_html", "config": {},
-        "notes": "Reads model-specific complaint pages after product discovery. Public HTML; no API key required.",
-    },
 ]
 
 
@@ -253,6 +247,10 @@ class ScrapingStore:
             ScrapingBase.metadata.create_all(connection)
         with Session(self.engine) as db:
             self.ensure_default_sources(db)
+            legacy = db.scalar(select(SourceRow).where(SourceRow.key == "sikayetvar"))
+            if legacy is not None:
+                legacy.enabled = False
+                legacy.is_default = False
             db.commit()
 
     def ensure_default_sources(self, db: Session) -> list[SourceConfigRecord]:
@@ -290,7 +288,7 @@ class ScrapingStore:
 
     def has_enabled_sources(self) -> bool:
         with Session(self.engine) as db:
-            return db.scalar(select(SourceRow.id).where(SourceRow.enabled.is_(True), SourceRow.adapter != "sikayetvar").limit(1)) is not None
+            return db.scalar(select(SourceRow.id).where(SourceRow.enabled.is_(True)).limit(1)) is not None
 
     def get_source(self, source_id: str) -> SourceConfigRecord | None:
         with Session(self.engine) as db:

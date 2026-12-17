@@ -7,6 +7,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from ..research_models import SourceDocument
+
 
 class RawSpec(BaseModel):
     label: str
@@ -22,6 +24,12 @@ class RawOffer(BaseModel):
     availability: str | None = None
 
 
+class RawReview(BaseModel):
+    url: str
+    model_code: str
+    text: str
+
+
 class RawProductListing(BaseModel):
     source_key: str
     source_name: str
@@ -35,6 +43,7 @@ class RawProductListing(BaseModel):
     description: str | None = None
     specs: list[RawSpec] = Field(default_factory=list)
     offers: list[RawOffer] = Field(default_factory=list)
+    reviews: list[RawReview] = Field(default_factory=list)
     retrieved_at: datetime
     detail_level: Literal["listing", "detail"] = "listing"
     aggregator: bool = False
@@ -115,6 +124,7 @@ class NormalizedCandidate(BaseModel):
     source_ids: list[str] = Field(default_factory=list)
     source_urls: list[str] = Field(default_factory=list)
     offers: list[NormalizedOffer] = Field(default_factory=list)
+    reviews: list[SourceDocument] = Field(default_factory=list)
     specs: list[NormalizedSpec] = Field(default_factory=list)
     unmapped: list[UnmappedSpec] = Field(default_factory=list)
     conflicts: list[str] = Field(default_factory=list)

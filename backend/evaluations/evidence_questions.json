@@ -1,0 +1,16 @@
+{
+  "sources": [
+    {"id": "offer55", "model": "VISTA-55", "kind": "offer", "passages": ["VISTA-55 satış fiyatı 25.000 TL."]},
+    {"id": "spec55", "model": "VISTA-55", "kind": "specification", "passages": ["VISTA-55 ekran boyutu 55 inç."]},
+    {"id": "offer50", "model": "VISTA-50", "kind": "offer", "passages": ["VISTA-50 satış fiyatı 18.000 TL."]},
+    {"id": "spec50", "model": "VISTA-50", "kind": "specification", "passages": ["VISTA-50 ekran boyutu 50 inç."]}
+  ],
+  "questions": [
+    {"model": "VISTA-55", "kind": "offer", "type": "price", "query": "VISTA-55 satış fiyatı kaç TL?", "expected": ["offer55.1"]},
+    {"model": "VISTA-50", "kind": "offer", "type": "price", "query": "VISTA-50 satış fiyatı kaç TL?", "expected": ["offer50.1"]},
+    {"model": "VISTA-55", "kind": "specification", "type": "screen", "query": "VISTA-55 ekran boyutu kaç inç?", "expected": ["spec55.1"]},
+    {"model": "VISTA-50", "kind": "specification", "type": "screen", "query": "VISTA-50 ekran boyutu kaç inç?", "expected": ["spec50.1"]},
+    {"model": "VISTA-55", "kind": "offer", "type": "missing", "query": "pil ömrü", "expected": []},
+    {"model": "VISTA-50", "kind": "specification", "type": "missing", "query": "kamera kalitesi", "expected": []}
+  ]
+}

@@ -37,7 +37,8 @@ def source_tables(metadata: MetaData) -> tuple[Table, Table]:
 
 def record_documents(session: Session | Connection, research: Research, sources: list[tuple[str, SourceDocument]],
                      documents: Table, passages: Table) -> None:
-    models = {candidate.id: candidate.model_code for candidate in research.candidates}
+    models = {candidate.id: candidate.model_code or (candidate.id if candidate.listing_id else None)
+              for candidate in research.candidates}
     for candidate_id, source in sources:
         if not research.confirmed or models.get(candidate_id) != source.model_code:
             raise ValueError("Source requires a confirmed brief and an exact candidate model match.")

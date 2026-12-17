@@ -33,9 +33,11 @@ status: stable
 
 The backend indexes attributable evidence for [model-scoped retrieval](playbooks/semantic-retrieval.md). Review summaries resolve findings to stored review passages and count distinct review URLs. Model research decision analysis retrieves attributable review excerpts for eligible candidates and asks the session model to select evidence for each preference.
 
+The shared passage retriever is also used by price and screen specialists, the public passage search API, connected shopping chat and decision explanations. It searches review, offer and specification excerpts within the current owner's research and exact product model. Numeric values parsed from retrieved passages stay unverified; deterministic compatibility still uses the existing structured evidence rules.
+
 Feature Comparison automatically requests analysis when model research contains compared products with stored reviews. It shows cited preference findings and missing review evidence. Administrator research inspections show candidate and indexed document counts for each run and a breakdown for the selected product.
 
-Şikayetvar is enabled as a post-discovery complaint source. For up to two identifiable models per run, the adapter checks the public brand/model page and up to three individual complaints. Only author text containing the exact code is accepted. The shared HTTP client enforces access and crawl limits. API Plus is brand-scoped and requires partner documentation.
+The former Şikayetvar adapter is disabled. An owner can supply a public product page's JSON-LD using `POST /api/research/{id}/candidates/{candidate_id}/review-pages` with `{ "url": "https://...", "html": "..." }`. The importer accepts individually cited `Review` entries under a `Product` whose model matches the candidate exactly and marks them `manual`. Existing saved research retains its original evidence; corrected parsing applies on a new discovery run.
 
 ## Proposed direction
 
@@ -44,3 +46,7 @@ The [architecture](concepts/architecture.md) and [roadmap](roadmap.md) describe 
 ## Next milestone
 
 Configure production Amazon Creators API credentials when available, evaluate additional category-specific retail adapters respecting site access policies, and track provider choices and bounds in [open questions](questions.md).
+
+Product detail pages are the only automated review path: schema.org `Product.review` entries found on configured research sources are stored as live, model-scoped review passages with the product page or review URL as provenance. An inaccessible or missing review section produces no fabricated reviews.
+
+Hosted discovery runs configured retail scraping first. When it finds no products, it uses Tavily if `DECIMATE_TAVILY_API_KEY` is configured in the deployment environment; a second-hand source choice adds used-listing terms to that search. Model-grounded web excerpts are indexed as attributable offer passages and returned to the browser for the next stateless hosted request. Local published second-hand candidates are indexed as offer and seller-statement passages using the listing URL and buyer research scope, including listings without a manufacturer model code.

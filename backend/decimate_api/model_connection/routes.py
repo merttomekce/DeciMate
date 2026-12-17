@@ -2,6 +2,7 @@ from asyncio import CancelledError, create_task, get_running_loop, run_coroutine
 from collections.abc import Callable
 from contextlib import asynccontextmanager, suppress
 import json
+import re
 from typing import Annotated
 from urllib.parse import urlsplit
 
@@ -13,12 +14,14 @@ from ..agents.contracts import SpecialistAdapters, SpecialistUnavailable, Workfl
 from ..agents.workflow import build_research_graph
 from ..chat_controls import apply_control, respond_to_source, source_choice
 from ..decisions import apply_choice, complete_research, enrich_known_products, record_specialist_evidence, select_candidate
+from ..evidence_retrieval import EvidenceRetriever
 from ..local_accounts import AccountSession, LocalAccounts, require_local_request, workspace_owner
-from ..listings import matching_offers, refresh_offers
+from ..listings import listing_passages, matching_offers, refresh_offers
 from ..needs_analysis import initialize_needs, pending_field, record_advice, record_reply
-from ..research_models import Brief, DecisionRequest, NeedsAnswer, Research, ResearchRequest
+from ..research_models import Brief, DecisionRequest, NeedsAnswer, Research, ResearchRequest, SourceDocument, SourcePassage, now
 from ..preference_reviews import REVIEW_PROMPT, SemanticRetriever, preference_reviews
 from ..research_store import ResearchStore
+from ..structured_passages import passage_specialist
 from ..scraping.engine import DiscoveryCoordinator
 from .catalog import CloudCatalogRequest, ModelCatalog, catalog_adapter
 from .config import CloudConnection, ConnectionStatus, LocalConnection, ModelConnection, ModelRole, connection_adapter, is_loopback
@@ -69,12 +72,14 @@ def agent_model_router(
     discover_sources: DiscoverSources | None = None,
     coordinator: DiscoveryCoordinator | None = None,
     semantic_search: SemanticRetriever | None = None,
+    public_origin: str | None = None,
 ) -> APIRouter:
     client = gateway or ModelGateway()
     registry = sessions or ModelSessions()
     graph = build_research_graph()
     research_graph = build_research_graph(**specialists) if specialists else graph
     profiles = ModelProfiles(accounts.path)
+    retriever = EvidenceRetriever(store, semantic_search)
     Account = Annotated[AccountSession | None, Depends(accounts.current)]
 
     async def expire_sessions() -> None:
@@ -102,10 +107,65 @@ def agent_model_router(
         return saved
 
     def specialist_workflow(research_id: str, owner: str, select_reviews: Callable[[str], str] | None):
-        if select_reviews and not (specialists or {}).get("experiences"):
-            experiences = preference_reviews(store, research_id, owner, semantic_search, select_reviews)
-            return build_research_graph(**{**(specialists or {}), "experiences": experiences})
+        if select_reviews:
+            adapters = dict(specialists or {})
+            if "experiences" not in adapters:
+                adapters["experiences"] = preference_reviews(store, research_id, owner, semantic_search, select_reviews)
+            research, _ = load_research(research_id, owner)
+            kinds = set()
+            for model_code in {c.model_code for c in research.candidates if c.model_code}:
+                kinds.update(p.kind for p in store.list_passages(research_id, owner, model_code) or []
+                             if p.mode == "live")
+            for name, field, kind in (("specifications", "screen_inches", "specification"),
+                                      ("prices", "price_try", "offer")):
+                if name not in adapters and kind in kinds:
+                    adapters[name] = passage_specialist(retriever, research_id, owner, field)
+            return build_research_graph(**adapters)
         return research_graph
+
+    def relevant_sources(research: Research, owner: str, query: str) -> list[SourcePassage]:
+        if not research.confirmed or not query.strip():
+            return []
+        candidates = [c for c in research.candidates if (c.model_code or c.listing_id)
+                      and not c.withdrawn and c.status != "eliminated"]
+        query_models = {token.casefold() for token in re.findall(r"[A-Za-z0-9-]{4,}", query)
+                        if re.search(r"[A-Za-z]", token) and re.search(r"\d", token)}
+        named = [c for c in candidates if query_models.intersection(
+            {(c.model_code or c.id).casefold()} | {token.casefold() for token in re.findall(r"[A-Za-z0-9-]{4,}", c.name)
+                                           if re.search(r"[A-Za-z]", token) and re.search(r"\d", token)})]
+        if query_models:
+            candidates = named
+        lowered = query.casefold()
+        requested_kinds = []
+        if any(word in lowered for word in ("fiyat", "price", "mağaza", "magaza", " tl", "₺")):
+            requested_kinds.append("offer")
+        if any(word in lowered for word in ("ekran", "screen", "inç", "inch", "özellik", "ozellik")):
+            requested_kinds.append("specification")
+        if any(word in lowered for word in ("yorum", "review", "şikayet", "sikayet", "kurulum")):
+            requested_kinds.append("review")
+        found = []
+        for candidate in candidates:
+            for kind in requested_kinds or [None]:
+                hits = retriever.search(research.id, owner, candidate.model_code or candidate.id, query, 2,
+                                        kinds={kind} if kind else None, candidate_id=candidate.id,
+                                        latest=True, method="semantic" if semantic_search else "bm25") or []
+                found.extend(p for p in hits if p.id not in {item.id for item in found})
+                if len(found) >= 12:
+                    break
+            if len(found) >= 12:
+                break
+        return found[:12]
+
+    def cited_reply(reply: ShoppingReply, sources: list[SourcePassage]) -> ShoppingReply:
+        known = {p.id: p for p in sources}
+        if any(identifier not in known for identifier in reply.source_ids):
+            raise HTTPException(502, "The model cited an unknown source passage.")
+        if reply.response and reply.source_ids:
+            urls = list(dict.fromkeys(str(known[identifier].source_url) for identifier in reply.source_ids))
+            uncited = [url for url in urls if url not in reply.response]
+            if uncited:
+                reply.response += "\nSources: " + ", ".join(uncited)
+        return reply
 
     def analyze(research_id: str, owner: str, *, collect_evidence: bool = False,
                 select_reviews: Callable[[str], str] | None = None) -> AnalysisResult:
@@ -159,12 +219,18 @@ def agent_model_router(
             raise HTTPException(409, "Connect a model to continue this workflow.")
         return session
 
-    async def explain_report(session: ModelSession, result: AnalysisResult) -> str:
+    async def explain_report(session: ModelSession, result: AnalysisResult, owner: str) -> str:
         if result.report.advice is None or not result.report.compatibility:
             raise HTTPException(409, "Confirm the brief and add candidates before asking for an explanation.")
         evidence_report = json.dumps({
             "candidate_names": {item.id: item.name for item in result.research.candidates},
             **result.report.model_dump(mode="json"),
+            "retrieved_sources": [
+                {"passage_id": p.id, "candidate_id": p.candidate_id, "kind": p.kind,
+                 "text": p.text[:500], "source_url": str(p.source_url), "checked_at": p.checked_at.isoformat()}
+                for p in relevant_sources(result.research, owner,
+                                          " ".join([*result.research.brief.preferences, *result.research.brief.use_cases]) or result.research.request)
+            ],
         })
         if len(evidence_report) > 32_000:
             raise HTTPException(413, "Too many candidate observations to explain in one request.")
@@ -249,21 +315,30 @@ def agent_model_router(
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from None
         if await run_in_threadpool(apply_control, store.engine, research, owner, payload.answer):
-            if not await run_in_threadpool(store.save, research, revision, owner):
+            docs = listing_passages(research, public_origin or str(request.base_url).rstrip("/"))
+            if not await run_in_threadpool(store.save, research, revision, owner, sources=docs):
                 raise HTTPException(409, "Research changed in another request. Reload and retry.")
             return research
         advice = None
         if research.confirmed and research.researched and research.result_source != "other":
             await run_in_threadpool(refresh_offers, store.engine, research, owner, payload.answer)
+            docs = listing_passages(research, public_origin or str(request.base_url).rstrip("/"))
+            if docs:
+                if not await run_in_threadpool(store.save, research, revision, owner, sources=docs):
+                    raise HTTPException(409, "Research changed in another request. Reload and retry.")
+                revision += 1
         if research.confirmed and research.candidates:
             result = await run_in_threadpool(graph.invoke, {"research": research})
             advice = result["report"].advice
+        sources = await run_in_threadpool(relevant_sources, research, owner, payload.answer)
         text = await call_model(
             session.connection,
-            REPLY_PROMPT, shopping_context(research, payload.answer, advice), tokens=1500,
+            REPLY_PROMPT, shopping_context(research, payload.answer, advice,
+                                           retrieved=sources),
+            tokens=1500,
         )
         try:
-            reply = ShoppingReply.model_validate_json(model_json(text))
+            reply = cited_reply(ShoppingReply.model_validate_json(model_json(text)), sources)
         except ValidationError:
             raise HTTPException(502, "The model returned an unreadable chat reply. Try sending your message again.") from None
         if reply.intent in ("source", "update") and reply.result_source:
@@ -292,14 +367,16 @@ def agent_model_router(
                 except ValueError:
                     raise HTTPException(502, "A specialist returned invalid evidence.") from None
                 record_specialist_evidence(research, output["candidates"])
+                sources = await run_in_threadpool(relevant_sources, research, owner, payload.answer)
                 text = await call_model(
                     session.connection,
                     REPLY_PROMPT + " Investigation finished. Return advice with a response only.",
-                    shopping_context(research, payload.answer, output["report"].advice, investigated=True),
+                    shopping_context(research, payload.answer, output["report"].advice, investigated=True,
+                                     retrieved=sources),
                     tokens=1500,
                 )
                 try:
-                    explanation = ShoppingReply.model_validate_json(model_json(text))
+                    explanation = cited_reply(ShoppingReply.model_validate_json(model_json(text)), sources)
                 except ValidationError:
                     raise HTTPException(502, "The model returned an unreadable investigation reply.") from None
                 if explanation.intent != "advice" or not explanation.response:
@@ -384,7 +461,17 @@ def agent_model_router(
         complete_research(research, list(additions.values()), source_label=source_label)
         if local:
             complete_research(research, local, source_label="DeciMate second-hand listings")
-        if not await run_in_threadpool(store.save, research, revision, owner):
+        docs = listing_passages(research, public_origin or str(request.base_url).rstrip("/"))
+        for candidate in candidates:
+            source_url = candidate.evidence[0].source_url if candidate.evidence else None
+            if not candidate.model_code or not source_url:
+                continue
+            excerpt = next((source for source in sources if str(source.url) == source_url), None)
+            if excerpt:
+                docs.append((candidate.id, SourceDocument(source_url=excerpt.url,
+                    model_code=candidate.model_code, kind="offer", mode="manual" if payload else "live", checked_at=now(),
+                    text=excerpt.text)))
+        if not await run_in_threadpool(store.save, research, revision, owner, sources=docs):
             raise HTTPException(409, "Research changed in another request. Reload and retry.")
         return research
 
@@ -567,7 +654,8 @@ def agent_model_router(
                                          collect_evidence=True, select_reviews=select_reviews)
         if payload and payload.explain and result.report.status == "ready":
             try:
-                result.explanation = await explain_report(connected_session(request, account), result)
+                result.explanation = await explain_report(connected_session(request, account), result,
+                                                          workspace_owner(account))
             except HTTPException as error:
                 result.explanation_error = str(error.detail)
         return result
@@ -576,7 +664,7 @@ def agent_model_router(
     async def explain(research_id: str, request: Request, response: Response, account: Account) -> ModelExplanation:
         session = connected_session(request, account)
         result = await run_in_threadpool(analyze, research_id, workspace_owner(account))
-        text = await explain_report(session, result)
+        text = await explain_report(session, result, workspace_owner(account))
         response.headers["Cache-Control"] = "no-store"
         return ModelExplanation(text=text)
 

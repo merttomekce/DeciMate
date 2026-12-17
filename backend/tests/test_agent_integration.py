@@ -82,7 +82,8 @@ class AgentIntegrationTest(TestCase):
         self.assertIsNone(result["research"]["selection"])
         self.assertEqual(result["explanation"], "Read the cited findings.")
         prompt = json.loads(self.gateway.return_value.complete.await_args.args[2])
-        self.assertEqual(prompt, {"candidate_names": {"tv-55": "TV 55"}, **result["report"]})
+        self.assertEqual(prompt, {"candidate_names": {"tv-55": "TV 55"}, **result["report"],
+                                  "retrieved_sources": []})
         saved_path = f"/api/research/{research_id}"
         self.assertEqual(client.get(saved_path).json(), result["research"])
         self.assertEqual(client.get(f"{saved_path}/evidence/offer-1").json()["quote"], "28,000 TL")
@@ -124,6 +125,28 @@ class AgentIntegrationTest(TestCase):
         report = client.post(path).json()["report"]
         self.assertEqual(report["specialists"][0]["missing_review_evidence"],
                          [{"candidate_id": "tv-55", "preference": pref}])
+
+    def test_general_passages_reach_price_and_specification_specialists(self) -> None:
+        client = self.start()
+        rid = self.seed()
+        research, revision = self.store.get(rid)
+        research.brief.preferences = []
+        docs = [
+            ("tv-55", SourceDocument(model_code="TV-55", kind="offer", mode="live", checked_at=now(),
+                                     source_url="https://shop.example/tv", text="Fiyat 25.000 TL")),
+            ("tv-55", SourceDocument(model_code="TV-55", kind="specification", mode="live", checked_at=now(),
+                                     source_url="https://maker.example/tv", text="Ekran boyutu 55 inç")),
+        ]
+        self.assertTrue(self.store.save(research, revision, sources=docs))
+        result = client.post(f"/api/agent-model/research/{rid}/analysis")
+        self.assertEqual(result.status_code, 200, result.text)
+        report = result.json()["report"]
+        self.assertEqual([item["name"] for item in report["specialists"]], ["specifications", "prices"])
+        saved, _ = self.store.get(rid)
+        extracted = {item.field: item for item in saved.candidates[0].evidence}
+        self.assertEqual((extracted["screen_inches"].value, extracted["price_try"].value), (55, 25000))
+        self.assertEqual({item.verification for item in extracted.values()}, {"unverified"})
+        self.assertEqual(report["compatibility"][0]["status"], "pending")
 
     def test_temporary_failure_and_model_error_keep_deterministic_report(self) -> None:
         def prices(*_):

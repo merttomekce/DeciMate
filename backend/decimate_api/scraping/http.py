@@ -256,6 +256,8 @@ class ScrapingHttpClient:
 
         body = resp.text[: self._max_bytes]
         ctype = resp.headers.get("content-type", "")
+        if resp.status_code == 410:
+            raise AccessRestrictedError("HTTP 410 (source page unavailable).", current, 410)
         if resp.status_code in (401, 403, 429, 503) or (
             resp.status_code == 200 and _CHALLENGE_RE.search(body[:20_000]) and "ld+json" not in body[:200_000]
         ):

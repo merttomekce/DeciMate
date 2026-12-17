@@ -41,11 +41,13 @@ def build_discovery() -> DiscoverSources | None:
     if not key:
         return None
 
-    async def discover(brief: Brief) -> list[Source]:
+    async def discover(brief: Brief, source_mode: str = "all") -> list[Source]:
         product = _PRODUCT.get(brief.category)
         if product is None:
             return []
         query = f"{product} Türkiye satın al fiyat ürün modeli"
+        if source_mode == "used":
+            query += " ikinci el satılık ilan"
         if brief.min_budget_try is not None:
             query += f" en az {brief.min_budget_try} TL"
         if brief.budget_try is not None:

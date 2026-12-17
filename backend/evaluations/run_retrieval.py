@@ -11,28 +11,30 @@ from decimate_api.research_models import SourcePassage
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--semantic-model-dir", type=Path)
+    parser.add_argument("--corpus", type=Path, default=Path(__file__).with_name("tv_reviews.json"))
     args = parser.parse_args()
     semantic = None
     if args.semantic_model_dir:
         from decimate_api.semantic_search import SemanticSearch
         semantic = SemanticSearch(args.semantic_model_dir)
 
-    suite = json.loads(Path(__file__).with_name("tv_reviews.json").read_text(encoding="utf-8"))
+    suite = json.loads(args.corpus.read_text(encoding="utf-8"))
     corpus = defaultdict(list)
-    for review in suite["reviews"]:
+    for review in suite.get("reviews", []) + suite.get("sources", []):
         for position, text in enumerate(review["passages"], 1):
             corpus[review["model"]].append(SourcePassage(
                 id=f"{review['id']}.{position}", document_id=review["id"],
                 candidate_id=review["model"], model_code=review["model"],
                 source_url=f"https://example.invalid/reviews/{review['id']}",
-                kind="review", mode="fixture", checked_at="2026-12-02T00:00:00Z",
+                kind=review.get("kind", "review"), mode="fixture", checked_at="2026-12-02T00:00:00Z",
                 position=position, text=text,
             ))
 
     matches = 0
     by_type = defaultdict(list)
     for question in suite["questions"]:
-        passages = corpus[question["model"]]
+        passages = [p for p in corpus[question["model"]]
+                    if question.get("kind") is None or p.kind == question["kind"]]
         expected = set(question["expected"])
         if not passages or not expected.issubset(p.id for p in passages):
             raise ValueError(f"Invalid model or citation in {question}")

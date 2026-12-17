@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import re
+
 from .attributes import attribute_display_label, canonical_attribute_key, normalize_attribute_value
+from ..research_models import SourceDocument
 from .models import NormalizedCandidate, NormalizedOffer, NormalizedSpec, RawProductListing, UnmappedSpec
 
 
@@ -90,10 +93,23 @@ def normalize_listing(raw: RawProductListing, source_id: str) -> NormalizedCandi
     best_seller = offers[0].seller if offers else None
     note = raw.description[:220] if raw.description else f"Discovered from {raw.source_name or raw.source_key}."
 
+    model_code = raw.model_code
+    if model_code and model_code.isdecimal():
+        # Aggregators commonly put their catalog SKU into Product.model. Recover
+        # only a manufacturer-style model token printed in the product title.
+        words = re.findall(r"[A-Za-z0-9-]+", raw.name)
+        brand_words = {part.casefold() for part in re.findall(r"[A-Za-z0-9-]+", raw.brand or "")}
+        model_code = next((word for word in words if word.casefold() not in brand_words
+                           and len(word) >= 5 and re.search(r"[A-Za-z]", word)
+                           and re.search(r"\d", word)), None)
+
+    reviews = [SourceDocument(source_url=review.url, model_code=model_code or review.model_code or raw.name,
+                              kind="review", mode="live", checked_at=raw.retrieved_at, text=review.text)
+               for review in raw.reviews if review.text.strip()]
     return NormalizedCandidate(
         name=raw.name,
         brand=raw.brand,
-        model_code=raw.model_code,
+        model_code=model_code,
         gtin=raw.gtin,
         image_url=raw.image_url,
         product_url=raw.url or raw.page_url,
@@ -102,6 +118,7 @@ def normalize_listing(raw: RawProductListing, source_id: str) -> NormalizedCandi
         source_ids=[raw.source_key],
         source_urls=urls,
         offers=offers,
+        reviews=reviews,
         specs=specs,
         unmapped=unmapped,
     )

@@ -115,6 +115,11 @@ def merge_normalized_candidates(items: list[NormalizedCandidate]) -> tuple[list[
         target.source_ids = list(dict.fromkeys([*target.source_ids, *item.source_ids]))
         target.source_urls = list(dict.fromkeys([*target.source_urls, *item.source_urls]))
         target.unmapped.extend(item.unmapped)
+        existing_reviews = {(str(r.source_url), r.text) for r in target.reviews}
+        for review in item.reviews:
+            if (str(review.source_url), review.text) not in existing_reviews:
+                existing_reviews.add((str(review.source_url), review.text))
+                target.reviews.append(review)
 
     conflicts_count = 0
     for cand in merged:

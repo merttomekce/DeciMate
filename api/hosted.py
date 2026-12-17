@@ -23,6 +23,7 @@ from backend.decimate_api.model_connection.gateway import (
     ModelUnavailable, model_json,
 )
 from backend.decimate_api.model_connection.routes import agent_model_router
+from backend.decimate_api.model_connection.discovery import build_discovery, DiscoveryUnavailable
 from backend.decimate_api.model_connection.sessions import COOKIE_NAME, ModelSessions
 from backend.decimate_api.model_connection.vision import challenge
 from backend.decimate_api.research_models import Evidence, Research, SourceDocument, now
@@ -133,7 +134,7 @@ def evidence_specialist(field):
     return collect
 
 
-async def workflow(command, gateway, connection, directory):
+async def workflow(command, gateway, connection, directory, public_origin="https://decimate-eight.vercel.app"):
     # Reuse the local route handlers and decision graph with an isolated, short-lived store.
     state = command.research
     if command.action != "draft" and (not state or not state.id.isalnum()):
@@ -160,9 +161,32 @@ async def workflow(command, gateway, connection, directory):
                 raise BrowserCall()
             result = store.get(state.id)[0]
             if result.discovery_status == "failed" and not result.candidates:
-                raise HTTPException(502, "Live sources returned no products. Retry or use the sample catalog without a model.")
+                discover = build_discovery()
+                if discover is None:
+                    raise HTTPException(503, "Live product sources returned no products and web search is not configured.")
+                try:
+                    web_sources = await discover(state.brief, state.result_source)
+                except DiscoveryUnavailable:
+                    raise HTTPException(502, "Live product sources and web search are temporarily unavailable.") from None
+                if not web_sources:
+                    raise HTTPException(502, "Live product sources and web search returned no products.")
+                sessions = ModelSessions()
+                token, _ = sessions.connect(connection, None)
+                router = agent_model_router(store, LocalAccounts(directory / "accounts.db"), gateway=gateway,
+                                            sessions=sessions, public_origin=public_origin)
+                search_api = FastAPI()
+                search_api.include_router(router)
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=search_api),
+                                             base_url="https://workspace.invalid", cookies={COOKIE_NAME: token}) as web_client:
+                    web_response = await web_client.post(f"/api/agent-model/research/{state.id}/run",
+                                                         json={"sources": [s.model_dump(mode="json") for s in web_sources]})
+                if gateway.pending:
+                    raise BrowserCall()
+                if web_response.is_error:
+                    raise HTTPException(web_response.status_code, "Web search results could not be analyzed.")
+                result = Research.model_validate(web_response.json())
             with store.engine.connect() as db:
-                rows = db.execute(select(documents).where(documents.c.kind == "review").limit(100)).mappings()
+                rows = db.execute(select(documents).limit(100)).mappings()
                 reviews = [(row["candidate_id"], SourceDocument.model_validate(dict(row))) for row in rows]
             return {"value": result, "reviews": reviews, "steps": [
                 {"name": event["agent_name"], "status": event["status"]}
@@ -173,6 +197,7 @@ async def workflow(command, gateway, connection, directory):
         token, _ = sessions.connect(connection, None)
         router = agent_model_router(store, LocalAccounts(directory / "accounts.db"), gateway=gateway,
                                     sessions=sessions, coordinator=coordinator,
+                                    public_origin=public_origin,
                                     specialists={"specifications": evidence_specialist("screen_inches"),
                                                  "prices": evidence_specialist("price_try")})
         api = FastAPI()
@@ -227,7 +252,7 @@ async def hosted(command: Command, request: Request):
 
         with TemporaryDirectory() as directory:
             async with asyncio.timeout(100):
-                return await workflow(command, gateway, connection, Path(directory))
+                return await workflow(command, gateway, connection, Path(directory), str(request.base_url).rstrip("/"))
     except BrowserCall:
         return {"call": gateway.pending}
     except ImageUnsupported:

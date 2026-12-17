@@ -11,7 +11,7 @@ from .chat_controls import apply_control, source_choice
 from .decisions import add_candidate, apply_choice, complete_research, confirm_brief, select_candidate
 from .local_accounts import LocalAccounts
 from .listings import refresh_offers
-from .passage_search import search_passages
+from .evidence_retrieval import EvidenceRetriever
 from .needs_analysis import asks_for_advice, initialize_needs, pending_field, record_advice, record_reply
 from .research_adapters import BriefInterpreter, DocumentCatalog, ResearchCatalog, extract_demo_brief
 from .research_models import (
@@ -40,6 +40,7 @@ def research_router(
     review_model: Classifier | None = None,
 ) -> APIRouter:
     graph = build_research_graph()
+    retriever = EvidenceRetriever(store, semantic_search)
 
     def no_cache(response: Response) -> None:
         response.headers["Cache-Control"] = "no-store"
@@ -103,14 +104,14 @@ def research_router(
                limit: int = Query(default=5, ge=1, le=20),
                method: Literal["bm25", "semantic"] = "bm25",
                kind: Literal["review", "offer", "specification"] | None = None) -> list[SourcePassage]:
-        records = passages(research_id, owner, model_code)
-        if kind:
-            records = [p for p in records if p.kind == kind]
         if method == "semantic":
             if semantic_search is None:
                 raise HTTPException(503, "Configure DECIMATE_EMBEDDING_DIR to enable semantic retrieval.")
-            return semantic_search(research_id, model_code, records, q, limit)
-        return search_passages(records, q, limit)
+        hits = retriever.search(research_id, owner, model_code, q, limit, kinds={kind} if kind else None,
+                                method=method)
+        if hits is None:
+            raise HTTPException(404, "Research session not found.")
+        return hits
 
     @router.get("")
     def list_sessions(owner: Owner) -> list[ResearchSummary]:

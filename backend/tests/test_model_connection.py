@@ -18,7 +18,7 @@ from decimate_api.model_connection.routes import agent_model_router
 from decimate_api.model_connection.sessions import COOKIE_NAME, VISION_COOKIE, ModelSessions
 from decimate_api.model_connection.vision import challenge
 from decimate_api.research_adapters import DemoBriefInterpreter, FixtureCatalog
-from decimate_api.research_models import Brief, Research
+from decimate_api.research_models import Brief, Candidate, Research, SourceDocument, now
 from decimate_api.research_routes import research_router
 from decimate_api.research_store import ResearchStore
 
@@ -27,6 +27,68 @@ TEST_KEY = "dummy-key-never-persist"
 
 
 class ModelConnectionTest(TestCase):
+    def test_named_product_retrieval_excludes_other_products_and_deduplicates_source(self) -> None:
+        state = Research(request="TCL TV", mode="model", confirmed=True, researched=True,
+                         brief=Brief(category="television"), candidates=[
+                             Candidate(id="tcl", name="TCL 55P7L television", model_code="55P7L", note="", evidence=[]),
+                             Candidate(id="onvo", name="Onvo 55VQ90F3UA television", model_code="55VQ90F3UA", note="", evidence=[]),
+                         ])
+        self.store.create(state)
+        docs = [(cid, SourceDocument(source_url=f"https://shop.example/{cid}", model_code=code,
+                                     kind="offer", mode="live", checked_at=now(), text="30,949 TL"))
+                for cid, code in (("tcl", "55P7L"), ("onvo", "55VQ90F3UA"))]
+        self.assertTrue(self.store.save(state, 1, sources=docs))
+        passage = next(p for p in self.store.list_passages(state.id, "", "55P7L") if p.kind == "offer")
+        self.client.post(f"{BASE}/session", json={
+            "mode": "local", "base_url": "http://localhost:8001/v1", "model": "test-model",
+        })
+        url = str(passage.source_url)
+        self.model_responses["Act as DeciMate"] = json.dumps({
+            "intent": "advice", "response": f"30,949 TL: {url}", "source_ids": [passage.id],
+        })
+        response = self.client.post(f"{BASE}/research/{state.id}/needs-reply", json={
+            "turn_count": 0, "answer": "TCL 55P7L fiyatı 30,949 TL kaynağı nedir?",
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        context = json.loads(self.local_calls[-1][2]["messages"][1]["content"])
+        self.assertEqual({p["candidate_id"] for p in context["retrieved_sources"]}, {"tcl"})
+        self.assertEqual({p["kind"] for p in context["retrieved_sources"]}, {"offer"})
+        self.assertEqual(response.json()["needs_turns"][-1]["response"].count(url), 1)
+
+        self.model_responses["Act as DeciMate"] = json.dumps({"intent": "advice", "response": "Bu model için kayıtlı kaynak yok."})
+        missing = self.client.post(f"{BASE}/research/{state.id}/needs-reply", json={
+            "turn_count": 1, "answer": "TCL 65C855 fiyatı nedir?",
+        })
+        self.assertEqual(missing.status_code, 200, missing.text)
+        context = json.loads(self.local_calls[-1][2]["messages"][1]["content"])
+        self.assertEqual(context["retrieved_sources"], [])
+
+    def test_chat_citations_resolve_only_retrieved_passages(self) -> None:
+        candidate = next(item for item in self.research.candidates
+                         if item.model_code and item.status != "eliminated" and not item.withdrawn)
+        review = SourceDocument(source_url="https://reviews.example/tv#r1", model_code=candidate.model_code,
+                                kind="review", mode="live", checked_at=now(), text="Kurulum kolaydı.")
+        self.assertTrue(self.store.save(self.research, 1, sources=[(candidate.id, review)]))
+        passage = next(p for p in self.store.list_passages(self.research.id, "", candidate.model_code)
+                       if p.kind == "review")
+        self.client.post(f"{BASE}/session", json={
+            "mode": "local", "base_url": "http://localhost:8001/v1", "model": "test-model",
+        })
+        self.model_responses["Act as DeciMate"] = json.dumps({
+            "intent": "advice", "response": "Kurulum kolay bulunmuş.", "source_ids": [passage.id],
+        })
+        payload = {"turn_count": 0, "answer": "Kurulum kolay mı?"}
+        result = self.client.post(self.path + "/needs-reply", json=payload)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertIn(str(review.source_url), result.json()["needs_turns"][-1]["response"])
+        context = json.loads(self.local_calls[-1][2]["messages"][1]["content"])
+        self.assertIn(passage.id, [p["passage_id"] for p in context["retrieved_sources"]])
+        self.model_responses["Act as DeciMate"] = json.dumps({
+            "intent": "advice", "response": "Kurulum kolay.", "source_ids": ["invented"],
+        })
+        rejected = self.client.post(self.path + "/needs-reply", json=payload | {"turn_count": 1})
+        self.assertEqual(rejected.status_code, 502)
+
     def setUp(self) -> None:
         directory = self.enterContext(TemporaryDirectory())
         self.database = Path(directory) / "research.sqlite3"

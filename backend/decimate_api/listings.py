@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from .compatibility import PRICE_MAX_AGE
 from .decisions import _clear_ineligible_selection, _record_evaluation, complete_research
-from .research_models import AttributeEvidence, AttributeName, Candidate, Evidence, Research, ShortText, now
+from .research_models import AttributeEvidence, AttributeName, Candidate, Evidence, Research, ShortText, SourceDocument, now
 
 listings = Table(
     "secondhand_listing", MetaData(),
@@ -105,6 +105,26 @@ def matching_offers(engine: Engine, research: Research, owner: str, question: st
     known = {c.listing_id for c in research.candidates}
     return [_candidate(row.id, Offer.model_validate(row.details))
             for row in sorted(rows, key=order)[:6] if row.id not in known]
+
+
+def listing_passages(research: Research, origin: str) -> list[tuple[str, SourceDocument]]:
+    """Citable asking prices and seller statements for visible second-hand candidates."""
+    out = []
+    for candidate in research.candidates:
+        if not candidate.listing_id or candidate.withdrawn:
+            continue
+        model_scope = candidate.model_code or candidate.id
+        url = f"{origin.rstrip('/')}/secondhand?listing={candidate.listing_id}"
+        price = next((item for item in candidate.evidence if item.field == "price_try"), None)
+        if price and price.value:
+            out.append((candidate.id, SourceDocument(source_url=url, model_code=model_scope,
+                kind="offer", mode="live", checked_at=price.checked_at,
+                text=f"{candidate.name}: {price.value:g} TL. Seller reported condition: {candidate.note[:400]}")))
+        for fact in candidate.attributes[:12]:
+            out.append((candidate.id, SourceDocument(source_url=url,
+                model_code=model_scope, kind="specification", mode="live",
+                checked_at=fact.checked_at or now(), text=f"Seller statement for {candidate.name}: {fact.name}: {fact.value}")))
+    return out
 
 
 def refresh_offers(engine: Engine, research: Research, owner: str, question: str = "") -> None:

@@ -23,6 +23,12 @@ curl -fL "$model_base/tokenizer.json" -o "$DECIMATE_EMBEDDING_DIR/tokenizer.json
 
 Once a confirmed research session contains attributable passages, use `GET /api/research/{id}/passages/search` with `method=semantic`, the exact `model_code`, and `q`. Omitting the method selects BM25. Semantic mode requires the configured model directory at startup.
 
+The shared `EvidenceRetriever` now applies owner, exact model, candidate, source-kind, timestamp and optional latest-source filters before BM25 or semantic ranking. The review preference specialist, price and screen specialists, passage search API, connected shopping chat and decision explanation consume this same service. Chat and explanation receive bounded review, offer and specification excerpts with passage IDs and source URLs. The price and screen specialists conservatively parse a single explicit number with a unit from live passages and save it as **unverified** evidence linked to the passage ID. Retrieval does not verify a retailer's claim or change the Python compatibility result. A verified observation still requires the established source validation path.
+
+Connected chat accepts `source_ids` from the model and resolves them only against the retrieved passages in that request. Unknown IDs fail the reply; recognized IDs add their source URLs to the visible answer. This verifies citation identity, not every factual assertion in the generated prose.
+
+Run `python -m evaluations.run_retrieval --corpus evaluations/evidence_questions.json` for the additional offer and specification corpus. On 2026-12-17 its six BM25 exact-citation checks matched 6/6. The corpus is synthetic; a live-source run remains necessary to measure real-world retrieval quality.
+
 Qwen3-Embedding-0.6B runs through ONNX Runtime on CPU. Each input is truncated to 2,048 tokens. Last-token pooling yields a normalized 1,024-dimensional vector. Only the query receives a retrieval instruction. The local Qdrant client builds a process-local cosine index on demand from SQLite. Points carry research, model and passage identifiers. Results are resolved to the current SQLite passages for that research and model. Restarting the API rebuilds the index on the next query. This design targets the bounded local demo.
 
 ## Data handoff

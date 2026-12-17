@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from ...research_models import Brief
 from ..html_parse import extract_spec_pairs_from_html, parse_price_try
 from ..http import RequestBudget, ScrapingHttpClient
-from ..models import RawOffer, RawProductListing, RawSpec, SourcePlanStep
+from ..models import RawOffer, RawProductListing, RawReview, RawSpec, SourcePlanStep
 
 
 class AdapterMetadata(BaseModel):
@@ -217,6 +217,21 @@ def listing_from_product_dict(
     model = str(obj.get("model") or obj.get("mpn") or sku or "").strip() or None
     gtin = str(obj.get("gtin13") or obj.get("gtin14") or obj.get("gtin12") or obj.get("gtin8") or obj.get("gtin") or "").strip() or None
     desc = html_lib.unescape(str(obj.get("description") or "")).strip() or None
+    reviews: list[RawReview] = []
+    raw_reviews = obj.get("review")
+    if isinstance(raw_reviews, dict):
+        raw_reviews = [raw_reviews]
+    if isinstance(raw_reviews, list):
+        for index, review in enumerate(raw_reviews, 1):
+            if not isinstance(review, dict):
+                continue
+            body = review.get("reviewBody")
+            if not isinstance(body, str) or not body.strip():
+                continue
+            review_url = _abs_url(url, review.get("url") or review.get("@id")) or f"{url}#review-{index}"
+            if urlparse(review_url).hostname != urlparse(url).hostname:
+                review_url = f"{url}#review-{index}"
+            reviews.append(RawReview(url=review_url, model_code=model or sku or "", text=body.strip()))
     return RawProductListing(
         source_key=source_key,
         source_name=source_name,
@@ -230,6 +245,7 @@ def listing_from_product_dict(
         description=desc,
         specs=_parse_additional_properties(obj.get("additionalProperty")),
         offers=_parse_offers(obj.get("offers"), page_url),
+        reviews=reviews,
         retrieved_at=retrieved_at,
         detail_level=detail_level,
         aggregator=aggregator,

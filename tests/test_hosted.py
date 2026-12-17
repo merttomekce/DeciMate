@@ -60,18 +60,42 @@ class HostedTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text[:100])
         self.assertEqual(response.json()["value"]["report"]["status"], "ready")
 
+    def test_deploy_search_falls_back_to_configured_web_search(self):
+        from unittest.mock import AsyncMock
+        from backend.decimate_api.model_connection.research import Source
+
+        async def failed_scrape(coordinator, job_id, research_id, owner, connection):
+            state, revision = coordinator.store.get(research_id, owner)
+            state.discovery_status = "failed"
+            coordinator.store.save(state, revision, owner)
+
+        async def search(_brief, _source_mode):
+            return [Source(url="https://shop.example/tcl-55p7l", text="TCL 55P7L fiyat 30.949 TL")]
+
+        state = Research(request="TCL TV", mode="model", confirmed=True,
+                         brief=Brief(category="television"))
+        extraction = json.dumps({"candidates": [{"source_index": 0, "name": "TCL 55P7L",
+                                  "model_code": "55P7L", "price_try": {"value": 30949, "quote": "30.949 TL"}}]})
+        with patch("api.hosted.DiscoveryCoordinator._execute_job", new=failed_scrape), \
+             patch("api.hosted.build_discovery", return_value=search):
+            response = self.send("discover", research=state.model_dump(mode="json"), answers=[extraction])
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["value"]["candidates"][0]["model_code"], "55P7L")
+        self.assertEqual(response.json()["reviews"][0][1]["kind"], "offer")
+        self.assertEqual(response.json()["reviews"][0][1]["source_url"], "https://shop.example/tcl-55p7l")
+
     @patch("backend.decimate_api.scraping.engine.get_adapter")
     def test_discovery(self, adapter):
         from datetime import datetime, timezone
         from unittest.mock import AsyncMock
-        from backend.decimate_api.scraping.engine import SikayetvarAdapter
+        from backend.decimate_api.scraping.adapters.akakce import AkakceAdapter
         from backend.decimate_api.scraping.models import RawProductListing, RawOffer
 
         url = "https://www.akakce.com/laptop/example.html"
         listing = RawProductListing(source_key="akakce", source_name="Akakce", name="Example Laptop",
                                     url=url, page_url=url, retrieved_at=datetime.now(timezone.utc),
                                     offers=[RawOffer(price=24000, url=url)])
-        adapter.return_value = SikayetvarAdapter()
+        adapter.return_value = AkakceAdapter()
         adapter.return_value.discover = AsyncMock(return_value=([listing], []))
         state = Research(request="Laptop under 35000 TL", mode="model", confirmed=True,
                          brief=Brief(category="laptop", budget_try=35000))

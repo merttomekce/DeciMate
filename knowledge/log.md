@@ -1,5 +1,11 @@
 # Update log
 
+## 2026-12-17
+
+- Added hosted Tavily fallback after empty scraping runs, indexed grounded web excerpts for stateless RAG continuation, and indexed local second-hand asking prices and seller statements within the buyer's research. The deployed fallback requires `DECIMATE_TAVILY_API_KEY` in the Vercel environment.
+- Added shared owner-scoped passage retrieval for search, review preference analysis, price and screen specialists, connected shopping chat and decision explanation. Linked unverified numeric observations to passages and validated model citation IDs. A six-question synthetic offer/specification benchmark and API integration tests cover the new path.
+- Product discovery now extracts model-scoped `Product.review` and `reviewBody` entries from configured source detail pages, preserves review URLs or stable product-page fragments, and indexes them as live RAG passages. The Şikayetvar adapter was removed. Backend and frontend tests cover this path.
+
 ## 2026-12-16
 
 - Enabled [hosted model sessions](concepts/model-sessions.md#hosted-workspace) for cloud BYOK, browser loopback, discovery, agent activity and photo analysis. Automated tests used simulated providers and product sources.

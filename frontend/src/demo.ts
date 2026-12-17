@@ -122,7 +122,8 @@ async function demoFetch(path: string, options: RequestInit = {}) {
   if (action === "comparison") {
     const comparison = await result.json();
     for (const candidate of comparison.candidates) {
-      candidate.review_documents = hasPrimary() ? entry?.reviews?.filter(row => Array.isArray(row) && row[0] === candidate.id).length ?? 0 : 0;
+      candidate.review_documents = hasPrimary() ? entry?.reviews?.filter(row => Array.isArray(row) && row[0] === candidate.id
+        && typeof row[1] === "object" && row[1] !== null && (row[1] as {kind?: string}).kind === "review").length ?? 0 : 0;
     }
     return Response.json(comparison);
   }

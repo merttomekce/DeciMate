@@ -289,7 +289,7 @@ def normalize_attribute_value(key: str, raw_value: str) -> tuple[str, float | st
                 elif key == "storage" and raw_unit == "tb":
                     num = num * Decimal(1000)
                     unit = "GB"
-                elif key == "width" and raw_unit == "mm":
+                elif key in {"width", "height", "depth"} and raw_unit == "mm":
                     num = num / Decimal(10)
                     unit = "cm"
                 elif key == "screen_inches" and raw_unit == "cm" and "/" not in cleaned:

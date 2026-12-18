@@ -132,6 +132,24 @@ class RetrievalTest(TestCase):
         self.assertEqual(context["retrieved_sources"][0]["passage_id"], latest[0].id)
         self.assertEqual(context["retrieved_sources"][0]["source_url"], str(latest[0].source_url))
 
+    def test_latest_source_keeps_distinct_facts_checked_in_one_scan(self):
+        path = Path(self.enterContext(TemporaryDirectory())) / "same-scan.db"
+        store = ResearchStore(path)
+        self.addCleanup(store.close)
+        store.start()
+        candidate = Candidate(id="tv", name="TV", model_code="TV-55", note="", evidence=[])
+        state = Research(request="TV", confirmed=True, brief=Brief(category="television"), candidates=[candidate])
+        store.create(state)
+        checked = now()
+        url = "https://example.com/tv"
+        docs = [("tv", SourceDocument(model_code="TV-55", kind="specification", mode="live",
+                                      checked_at=checked, source_url=url, text=text))
+                for text in ("Screen size: 55 inch", "Height: 76 cm")]
+        self.assertTrue(store.save(state, 1, sources=docs))
+        retriever = EvidenceRetriever(store)
+        hits = retriever.search(state.id, "", "TV-55", "Screen size", kinds={"specification"}, latest=True)
+        self.assertEqual([p.text for p in hits], ["Screen size: 55 inch"])
+
     def test_price_and_screen_specialists_use_attributable_passages_without_verifying_claims(self):
         path = Path(self.enterContext(TemporaryDirectory())) / "specialists.db"
         store = ResearchStore(path)

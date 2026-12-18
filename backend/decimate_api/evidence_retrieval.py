@@ -30,9 +30,8 @@ class EvidenceRetriever:
             newest = {}
             for p in records:
                 key = (p.candidate_id, p.kind, str(p.source_url))
-                newest[key] = max(newest.get(key, (p.checked_at, p.document_id)),
-                                  (p.checked_at, p.document_id))
-            records = [p for p in records if (p.checked_at, p.document_id) ==
+                newest[key] = max(newest.get(key, p.checked_at), p.checked_at)
+            records = [p for p in records if p.checked_at ==
                        newest[(p.candidate_id, p.kind, str(p.source_url))]]
         if method == "semantic":
             if self.semantic is None:

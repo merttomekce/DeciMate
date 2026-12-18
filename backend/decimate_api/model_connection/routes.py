@@ -13,6 +13,7 @@ from starlette.concurrency import run_in_threadpool
 from ..agents.contracts import SpecialistAdapters, SpecialistUnavailable, WorkflowReport
 from ..agents.workflow import build_research_graph
 from ..chat_controls import apply_control, respond_to_source, source_choice
+from ..compatibility import resolve_observation
 from ..decisions import apply_choice, complete_research, enrich_known_products, record_specialist_evidence, select_candidate
 from ..evidence_retrieval import EvidenceRetriever
 from ..local_accounts import AccountSession, LocalAccounts, require_local_request, workspace_owner
@@ -148,7 +149,11 @@ def agent_model_router(
         found = []
         for candidate in candidates:
             for kind in requested_kinds or [None]:
-                hits = retriever.search(research.id, owner, candidate.model_code or candidate.id, query, 2,
+                search_query = query
+                if kind == "offer":
+                    price = resolve_observation(candidate, "price_try", at=now()).value
+                    search_query += f" {price:,.0f} TL" if isinstance(price, (int, float)) else " TL"
+                hits = retriever.search(research.id, owner, candidate.model_code or candidate.id, search_query, 2,
                                         kinds={kind} if kind else None, candidate_id=candidate.id,
                                         latest=True, method="semantic" if semantic_search else "bm25") or []
                 found.extend(p for p in hits if p.id not in {item.id for item in found})

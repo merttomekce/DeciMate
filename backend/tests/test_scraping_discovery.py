@@ -575,6 +575,10 @@ class AdapterPlannerNormalizationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(disp, "120 Hz")
         self.assertEqual(scalar, 120.0)
         self.assertEqual(unit, "Hz")
+        for key, raw, expected in (("width", "1224 mm", "122.4 cm"),
+                                   ("height", "763 mm", "76.3 cm"),
+                                   ("depth", "274 mm", "27.4 cm")):
+            self.assertEqual(normalize_attribute_value(key, raw)[0], expected)
 
         for cat, req_text in (
             ("television", "55 inç OLED TV"),

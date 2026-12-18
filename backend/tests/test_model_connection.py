@@ -18,7 +18,7 @@ from decimate_api.model_connection.routes import agent_model_router
 from decimate_api.model_connection.sessions import COOKIE_NAME, VISION_COOKIE, ModelSessions
 from decimate_api.model_connection.vision import challenge
 from decimate_api.research_adapters import DemoBriefInterpreter, FixtureCatalog
-from decimate_api.research_models import Brief, Candidate, Research, SourceDocument, now
+from decimate_api.research_models import Brief, Candidate, Evidence, Research, SourceDocument, now
 from decimate_api.research_routes import research_router
 from decimate_api.research_store import ResearchStore
 
@@ -27,6 +27,40 @@ TEST_KEY = "dummy-key-never-persist"
 
 
 class ModelConnectionTest(TestCase):
+    def test_chat_receives_price_and_screen_sources_from_live_scan(self) -> None:
+        checked = now()
+        candidate = Candidate(id="tcl", name="TCL 55P7L", model_code="55P7L", note="", evidence=[
+            Evidence(id="price", field="price_try", value=29093, verification="verified",
+                     source_label="Amazon", source_url="https://shop.example/amazon",
+                     checked_at=checked, mode="live"),
+        ])
+        state = Research(request="TCL TV", mode="model", confirmed=True, researched=True,
+                         brief=Brief(category="television"), candidates=[candidate])
+        self.store.create(state)
+        docs = [("tcl", SourceDocument(source_url=url, model_code="55P7L", kind=kind,
+                                        mode="live", checked_at=checked, text=text))
+                for kind, url, text in (
+                    ("offer", "https://shop.example/amazon", "29,093 TL"),
+                    ("offer", "https://shop.example/other", "31,476 TL"),
+                    ("specification", "https://shop.example/spec", "Screen size: 55 inch"),
+                    ("specification", "https://shop.example/spec", "Bluetooth: Yes"),
+                )]
+        self.assertTrue(self.store.save(state, 1, sources=docs))
+        self.client.post(f"{BASE}/session", json={
+            "mode": "local", "base_url": "http://localhost:8001/v1", "model": "test-model",
+        })
+        self.model_responses["Act as DeciMate"] = json.dumps({
+            "intent": "advice", "response": "The price is 29,093 TL and the screen is 55 inches.",
+        })
+        response = self.client.post(f"{BASE}/research/{state.id}/needs-reply", json={
+            "turn_count": 0, "answer": "TCL 55P7L price and screen size sources?",
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        context = json.loads(self.local_calls[-1][2]["messages"][1]["content"])
+        sources = context["retrieved_sources"]
+        self.assertIn("https://shop.example/amazon", [p["source_url"] for p in sources])
+        self.assertIn("Screen size: 55 inch", [p["text"] for p in sources])
+
     def test_named_product_retrieval_excludes_other_products_and_deduplicates_source(self) -> None:
         state = Research(request="TCL TV", mode="model", confirmed=True, researched=True,
                          brief=Brief(category="television"), candidates=[

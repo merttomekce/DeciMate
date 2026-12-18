@@ -13,9 +13,9 @@ from urllib.parse import urljoin, urlparse
 
 from ...research_models import Brief
 from ..html_parse import extract_jsonld_objects, extract_next_data, extract_product_cards, parse_price_try
-from ..http import RequestBudget, ScrapingHttpClient
+from ..http import AccessRestrictedError, BudgetExceededError, NetworkFetchError, RequestBudget, RobotsDisallowedError, ScrapingHttpClient
 from ..models import RawOffer, RawProductListing, RawSpec, SourcePlanStep
-from .base import AdapterMetadata, SourceConfigRecord, listings_from_itemlist
+from .base import AdapterMetadata, SourceConfigRecord, listing_from_product_jsonld, listings_from_itemlist, rank_listings_for_brief
 
 DEFAULT_CATEGORY_PATHS: dict[str, str] = {
     "television": "/televizyon",
@@ -142,6 +142,7 @@ class CimriAdapter:
             category=brief.category,
             paths=[path],
             queries=queries[:2],
+            filters={"budget_try": brief.budget_try, "min_screen_inches": brief.min_screen_inches},
             max_pages=1,
             detail_limit=min(detail_limit, int(cfg.get("detail_limit", 4))),
         )
@@ -162,7 +163,32 @@ class CimriAdapter:
             res = await client.get(url, allowed_hosts=self.allowed_hosts(source), min_interval=min_interval, budget=budget)
             listings.extend(_extract_cimri(res.text, base=base, page_url=res.final_url, source=source, retrieved_at=res.retrieved_at))
         notes = [] if listings else ["Category page returned HTTP 200 without extractable product cards."]
-        return listings, notes
+        by_url = {item.url: item for item in listings}
+        top = rank_listings_for_brief(listings, step.filters.get("budget_try"),
+                                      step.filters.get("min_screen_inches"), step.queries,
+                                      step.detail_limit)
+        for item in top:
+            if not item.url or item.url == item.page_url:
+                continue
+            try:
+                detail = await client.get(item.url, allowed_hosts=self.allowed_hosts(source),
+                                          min_interval=min_interval, budget=budget)
+            except (BudgetExceededError, RobotsDisallowedError, AccessRestrictedError) as exc:
+                notes.append(f"Stopped detail fetches: {exc}")
+                break
+            except NetworkFetchError as exc:
+                notes.append(f"Skipped detail page ({item.url}): {exc}")
+                continue
+            product = listing_from_product_jsonld(extract_jsonld_objects(detail.text),
+                source_key=source.key, source_name=source.name, page_url=detail.final_url,
+                retrieved_at=detail.retrieved_at, aggregator=True)
+            if product:
+                if not product.offers:
+                    product.offers = item.offers
+                if not product.image_url:
+                    product.image_url = item.image_url
+                by_url[item.url] = product
+        return list(by_url.values()), notes
 
     async def enrich_url(
         self,
@@ -171,7 +197,12 @@ class CimriAdapter:
         product_url: str,
         budget: RequestBudget,
     ) -> RawProductListing | None:
-        return None
+        cfg = source.config or {}
+        res = await client.get(product_url, allowed_hosts=self.allowed_hosts(source),
+                               min_interval=max(float(cfg.get("min_interval", 3.5)), 2.5), budget=budget)
+        return listing_from_product_jsonld(extract_jsonld_objects(res.text), source_key=source.key,
+                                           source_name=source.name, page_url=res.final_url,
+                                           retrieved_at=res.retrieved_at, aggregator=True)
 
     async def test_connection(
         self,

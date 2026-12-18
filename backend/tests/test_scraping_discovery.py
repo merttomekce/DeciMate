@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -19,7 +20,7 @@ from decimate_api.local_accounts import LocalAccounts
 from decimate_api.main import create_app
 from decimate_api.model_connection.config import CloudConnection
 from decimate_api.model_connection.gateway import ModelGateway
-from decimate_api.research_models import Brief, Requirement
+from decimate_api.research_models import Brief, Candidate, Evidence, Requirement
 from decimate_api.scraping.adapters import get_adapter
 from decimate_api.scraping.adapters.base import SourceConfigRecord, listing_from_product_jsonld
 from decimate_api.scraping.attributes import canonical_attribute_key, normalize_attribute_value, parse_bool_text
@@ -34,8 +35,9 @@ from decimate_api.scraping.http import (
     ScrapingHttpClient,
     validate_public_url,
 )
+from decimate_api.scraping.engine import _merge_into_existing
 from decimate_api.scraping.matching import merge_normalized_candidates, same_normalized_product
-from decimate_api.scraping.models import RawOffer, RawProductListing, RawSpec
+from decimate_api.scraping.models import RawOffer, RawProductListing, RawSpec, SourcePlanStep
 from decimate_api.scraping.normalize import normalize_listing
 from decimate_api.scraping.planner import build_category_queries, plan_discovery
 from decimate_api.scraping.registry import utcnow
@@ -409,6 +411,45 @@ class RobotsAndHttpTests(unittest.IsolatedAsyncioTestCase):
 
 
 class AdapterPlannerNormalizationTests(unittest.IsolatedAsyncioTestCase):
+    def test_unparsed_detail_does_not_retire_existing_source_evidence(self) -> None:
+        from decimate_api.scraping.adapters.akakce import AkakceAdapter
+        item = RawProductListing(source_key="akakce", source_name="Akakçe", name="TV",
+                                 url="https://www.akakce.com/tv", page_url="https://www.akakce.com/list",
+                                 retrieved_at=utcnow())
+        source = SourceConfigRecord(id="akakce", key="akakce", name="Akakçe",
+                                    base_url="https://www.akakce.com", adapter="akakce")
+        merged = AkakceAdapter()._merge_detail(item, "<html>Challenge</html>", item.url, utcnow(), source)
+        self.assertEqual(merged.detail_level, "listing")
+
+    def test_refreshed_detail_replaces_old_price_evidence(self) -> None:
+        def price(identifier: str, value: int, host: str) -> Evidence:
+            return Evidence(id=identifier, field="price_try", value=value, mode="live",
+                            verification="verified", source_label="Shop",
+                            source_url=f"https://{host}/tv", quote=f"{value} TL", checked_at=utcnow())
+        existing = Candidate(id="tv", name="TV", model_code="TV-55", note="",
+                             evidence=[price("old", 10000, "a.example")])
+        incoming = Candidate(id="tv", name="TV", model_code="TV-55", note="",
+                             evidence=[price("new", 12000, "a.example")])
+        _merge_into_existing(existing, incoming, ["a.example"])
+        self.assertEqual([(item.id, item.value) for item in existing.evidence], [("new", 12000)])
+
+    async def test_cimri_detail_reviews_are_collected(self) -> None:
+        source = SourceConfigRecord(id="cimri", key="cimri", name="Cimri",
+                                    base_url="https://www.cimri.com", adapter="cimri")
+        step = SourcePlanStep(source_key="cimri", adapter="cimri", method="category_listing",
+                              category="television", paths=["/televizyon"], detail_limit=1)
+        product = {"@type": "Product", "name": "LG OLED55C4 55 inç 4K OLED TV",
+                   "model": "OLED55C4", "url": "https://www.cimri.com/televizyon/lg-oled55c4",
+                   "review": [{"reviewBody": "Görüntüsü iyi.", "url": "#review-1"}]}
+        async def get(url, **_kwargs):
+            html = (_cimri_next_data_html() if url.endswith("/televizyon") else
+                    f"<script type='application/ld+json'>{json.dumps(product)}</script>")
+            return SimpleNamespace(text=html, final_url=url, retrieved_at=utcnow())
+        client = SimpleNamespace(get=get)
+        listings, _notes = await get_adapter("cimri").discover(client, source, step, RequestBudget(3))
+        self.assertEqual(len(listings), 1)
+        self.assertEqual([review.text for review in listings[0].reviews], ["Görüntüsü iyi."])
+
     def test_product_page_reviews_become_attributable_live_documents(self) -> None:
         listing = listing_from_product_jsonld([{
             "@type": "Product", "name": "TCL 55P7L TV", "brand": {"name": "TCL"},
@@ -426,6 +467,21 @@ class AdapterPlannerNormalizationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(doc.mode == "live" for doc in normalized.reviews))
         self.assertEqual(str(normalized.reviews[0].source_url), "https://shop.example/reviews/one")
         self.assertIn("#review-2", str(normalized.reviews[1].source_url))
+
+    def test_product_page_reviews_exclude_other_variants(self) -> None:
+        listing = listing_from_product_jsonld([{
+            "@type": "Product", "@id": "https://shop.example/tv#55", "name": "TV 55",
+            "model": "TV-55", "url": "https://shop.example/tv",
+            "review": [
+                {"reviewBody": "Wrong size", "itemReviewed": {"model": "TV-65"}},
+                {"reviewBody": "Right size", "itemReviewed": {"model": "TV-55"}},
+                {"reviewBody": "Wrong product", "itemReviewed": {"@id": "https://shop.example/tv#65"}},
+                {"reviewBody": "Right product", "itemReviewed": {"@id": "https://shop.example/tv#55"}},
+            ],
+        }], source_key="shop", source_name="Shop", page_url="https://shop.example/tv",
+        retrieved_at=utcnow())
+        assert listing is not None
+        self.assertEqual([review.text for review in listing.reviews], ["Right size", "Right product"])
 
     def test_numeric_aggregator_sku_is_not_the_manufacturer_model(self) -> None:
         for title, brand, sku, expected in (

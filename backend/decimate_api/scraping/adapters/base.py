@@ -225,6 +225,15 @@ def listing_from_product_dict(
         for index, review in enumerate(raw_reviews, 1):
             if not isinstance(review, dict):
                 continue
+            if reviewed := review.get("itemReviewed"):
+                if not isinstance(reviewed, dict):
+                    continue
+                reviewed_model = reviewed.get("model") or reviewed.get("mpn") or reviewed.get("sku")
+                if reviewed_model:
+                    if not model or str(reviewed_model).strip().casefold() != model.casefold():
+                        continue
+                elif not obj.get("@id") or reviewed.get("@id") != obj["@id"]:
+                    continue
             body = review.get("reviewBody")
             if not isinstance(body, str) or not body.strip():
                 continue

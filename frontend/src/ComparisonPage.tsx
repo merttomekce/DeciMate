@@ -1,7 +1,7 @@
 import { WorkspaceSelect } from "./WorkspaceSelect";
 import { useEffect, useState } from "react";
 
-import { analyzeResearch, type AgentAnalysis } from "./agentModel";
+import { analyzeResearch, type AgentAnalysis, type AgentAnalysisResult } from "./agentModel";
 import { categoryLabel, fetchComparison, type ComparisonData, type Research, type ResearchSummary } from "./research";
 
 export function ComparisonPage({
@@ -20,6 +20,7 @@ export function ComparisonPage({
   onOpen: (id: string) => void;
 }) {
   const [report, setReport] = useState<AgentAnalysis | null>(null);
+  const [reviewSummaries, setReviewSummaries] = useState<AgentAnalysisResult["review_summaries"]>({});
   const [reviewError, setReviewError] = useState("");
   const [data, setData] = useState<ComparisonData | null>(null);
   const [onlyDifferences, setOnlyDifferences] = useState(false);
@@ -41,6 +42,7 @@ export function ComparisonPage({
     }
     const controller = new AbortController();
     setReport(null);
+    setReviewSummaries({});
     setData(null);
     setLoading(true);
     setError("");
@@ -61,7 +63,10 @@ export function ComparisonPage({
       if (!modelResearch || !comparison.candidates.some(c => c.review_documents > 0)) return;
       try {
         const result = await analyzeResearch(id, false, signal);
-        if (!signal.aborted) setReport(result.report);
+        if (!signal.aborted) {
+          setReport(result.report);
+          setReviewSummaries(result.review_summaries ?? {});
+        }
       } catch (problem) {
         if (!signal.aborted) setReviewError(problem instanceof Error ? problem.message : "Review analysis failed.");
       }
@@ -156,14 +161,24 @@ export function ComparisonPage({
                   {data.candidates.map(c => {
                     const findings = report?.advice?.preference_findings.filter(f => f.candidate_id === c.id) ?? [];
                     const analyzed = experienceRun?.candidate_ids.includes(c.id);
+                    const summary = reviewSummaries?.[c.id];
                     return <td key={c.id}>
+                      {summary && <div className="comparison-finding">
+                        <strong>Review themes · {summary.review_count} reviews</strong>
+                        {summary.themes.map(theme => <div key={theme.label}>
+                          <strong>{theme.label} · {theme.sentiment}</strong>
+                          {([theme.positive, theme.negative] as const).map((side, index) => side.summary &&
+                            <p key={index}>{side.summary} {side.citations[0] &&
+                              <a href={side.citations[0].source_url} target="_blank" rel="noreferrer">Open review</a>}</p>) }
+                        </div>)}
+                      </div>}
                       {findings.map(f => <div key={f.id} className="comparison-finding">
                         <strong>{f.preference}</strong><p>{f.summary}</p>
                         <small><a href={f.source_url} target="_blank" rel="noreferrer">Open review</a> · {new Date(f.checked_at).toLocaleDateString()}</small>
                       </div>)}
                       {findings.length > 0 && experienceRun?.missing_review_evidence?.filter(m => m.candidate_id === c.id).map(m =>
                         <p key={m.preference} className="muted">{m.preference} · No supporting review</p>)}
-                      {!findings.length && <span className="muted">{!c.review_documents ? "No sourced reviews for this product."
+                      {!findings.length && !summary && <span className="muted">{!c.review_documents ? "No sourced reviews for this product."
                         : research?.mode === "demo" ? "Sample reviews. Preference analysis uses model research."
                         : reviewError ? "Review analysis unavailable."
                         : !report ? "Analyzing reviews…"

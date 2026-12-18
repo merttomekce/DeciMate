@@ -171,7 +171,7 @@ class AkakceAdapter:
         if detail and detail.description:
             desc_specs.extend(extract_key_value_text_specs(detail.description))
 
-        merged = detail or item.model_copy(update={"detail_level": "detail", "page_url": final_url, "retrieved_at": retrieved_at})
+        merged = detail or item.model_copy(update={"page_url": final_url, "retrieved_at": retrieved_at})
         merged_specs: list[RawSpec] = []
         seen_sp: set[tuple[str, str]] = set()
         for sp in [*merged.specs, *item.specs, *desc_specs]:

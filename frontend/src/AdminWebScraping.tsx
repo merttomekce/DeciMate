@@ -974,6 +974,10 @@ export function AdminWebScraping() {
                       <dt>Extraction failures</dt>
                       <dd>{run.extraction_failures}</dd>
                     </div>
+                    <div>
+                      <dt>Review coverage</dt>
+                      <dd>{Number(run.validation_summary.products_with_reviews ?? 0)} / {run.products_extracted} products · {Number(run.validation_summary.reviews_extracted ?? 0)} reviews</dd>
+                    </div>
                   </dl>
                   {run.error && (
                     <details className="scraping-diagnostics">

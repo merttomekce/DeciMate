@@ -85,6 +85,17 @@ export interface AgentAnalysis {
 export interface AgentAnalysisResult {
   research: Research;
   report: AgentAnalysis;
+  review_summaries?: Record<string, {
+    model_code: string;
+    review_count: number;
+    themes: {
+      label: string;
+      sentiment: "positive" | "negative" | "mixed";
+      review_count: number;
+      positive: {summary: string | null; citations: {source_url: string}[]};
+      negative: {summary: string | null; citations: {source_url: string}[]};
+    }[];
+  }>;
   explanation: string | null;
   explanation_error: string | null;
 }

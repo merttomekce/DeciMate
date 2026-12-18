@@ -125,6 +125,7 @@ class NormalizedCandidate(BaseModel):
     source_urls: list[str] = Field(default_factory=list)
     offers: list[NormalizedOffer] = Field(default_factory=list)
     reviews: list[SourceDocument] = Field(default_factory=list)
+    detail_checked_hosts: list[str] = Field(default_factory=list)
     specs: list[NormalizedSpec] = Field(default_factory=list)
     unmapped: list[UnmappedSpec] = Field(default_factory=list)
     conflicts: list[str] = Field(default_factory=list)

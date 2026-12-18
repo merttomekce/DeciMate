@@ -114,6 +114,8 @@ def merge_normalized_candidates(items: list[NormalizedCandidate]) -> tuple[list[
 
         target.source_ids = list(dict.fromkeys([*target.source_ids, *item.source_ids]))
         target.source_urls = list(dict.fromkeys([*target.source_urls, *item.source_urls]))
+        target.detail_checked_hosts = list(dict.fromkeys([*target.detail_checked_hosts,
+                                                          *item.detail_checked_hosts]))
         target.unmapped.extend(item.unmapped)
         existing_reviews = {(str(r.source_url), r.text) for r in target.reviews}
         for review in item.reviews:

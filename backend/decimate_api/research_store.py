@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from sqlalchemy import JSON, URL, create_engine, inspect, func, select, update
+from sqlalchemy import JSON, URL, create_engine, inspect, func, select, update, delete
 from sqlalchemy import ForeignKey, ForeignKeyConstraint, Index
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import Connection
@@ -11,7 +11,8 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from .listings import listing_library, listings, refresh_availability
 from .research_models import Research, ResearchSummary, SourceDocument, SourcePassage, now
-from .source_store import evidence_documents, read_passages, record_documents, source_tables
+from .source_store import (current_source, evidence_documents, prune_expired_live_documents,
+                           read_passages, record_documents, replace_live_source_documents, source_tables)
 
 
 class Base(DeclarativeBase):
@@ -90,6 +91,11 @@ def _write_brief_revisions(connection: Connection | Session, research: Research)
 
 def _write_shared_rows(connection: Connection | Session, research: Research) -> None:
     _write_brief_revisions(connection, research)
+    current_evidence = {item.id for candidate in research.candidates for item in candidate.evidence}
+    stale = delete(EvidenceRow).where(EvidenceRow.research_id == research.id)
+    if current_evidence:
+        stale = stale.where(EvidenceRow.evidence_id.not_in(current_evidence))
+    connection.execute(stale)
     for candidate in research.candidates:
         row = insert(CandidateRow).values(
             research_id=research.id, candidate_id=candidate.id, model_code=candidate.model_code,
@@ -170,11 +176,14 @@ class ResearchStore:
     def document_counts(self, research_id: str) -> dict[str, dict[str, int]]:
         counts = {}
         with Session(self.engine) as session:
-            rows = session.execute(select(documents.c.candidate_id, documents.c.kind, func.count())
+            rows = session.execute(select(documents.c.candidate_id, documents.c.kind,
+                                          documents.c.mode, documents.c.checked_at)
                                    .where(documents.c.research_id == research_id)
-                                   .group_by(documents.c.candidate_id, documents.c.kind))
-            for candidate_id, kind, count in rows:
-                counts.setdefault(candidate_id, {})[kind] = count
+                                   )
+            for candidate_id, kind, mode, checked_at in rows:
+                if current_source(kind, mode, checked_at):
+                    by_kind = counts.setdefault(candidate_id, {})
+                    by_kind[kind] = by_kind.get(kind, 0) + 1
         return counts
 
     def list_passages(self, research_id: str, owner: str, model_code: str) -> list[SourcePassage] | None:
@@ -198,6 +207,7 @@ class ResearchStore:
             session.flush()
             _write_shared_rows(session, research)
             record_documents(session, research, evidence_documents(research), documents, passages)
+            prune_expired_live_documents(session, research.id, documents, passages)
             session.commit()
 
     def get(self, research_id: str, owner: str = "") -> tuple[Research, int] | None:
@@ -246,7 +256,8 @@ class ResearchStore:
             return (Research.model_validate(row.snapshot), row.owner) if row else None
 
     def save(self, research: Research, revision: int, owner: str = "", *,
-             sources: list[tuple[str, SourceDocument]] | None = None) -> bool:
+             sources: list[tuple[str, SourceDocument]] | None = None,
+             refreshed_source_hosts: set[tuple[str, str]] | None = None) -> bool:
         with Session(self.engine) as session:
             result = session.execute(
                 update(ResearchRow)
@@ -256,6 +267,8 @@ class ResearchStore:
             if result.rowcount != 1:
                 return False
             _write_shared_rows(session, research)
+            replace_live_source_documents(session, research.id, refreshed_source_hosts or set(), documents, passages)
             record_documents(session, research, evidence_documents(research) + (sources or []), documents, passages)
+            prune_expired_live_documents(session, research.id, documents, passages)
             session.commit()
             return True

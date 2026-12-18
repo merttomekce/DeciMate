@@ -1,14 +1,30 @@
 import json
 import re
+from datetime import datetime, timedelta
 from hashlib import sha256
+from urllib.parse import urlparse
 
-from sqlalchemy import Column, ForeignKey, Index, Integer, MetaData, String, Table, select
+from sqlalchemy import Column, ForeignKey, Index, Integer, MetaData, String, Table, select, delete
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Session
 from pydantic import ValidationError
 
-from .research_models import Research, SourceDocument, SourcePassage
+from .research_models import Research, SourceDocument, SourcePassage, now
+
+LIVE_MAX_AGE = {"offer": timedelta(days=1), "specification": timedelta(days=30),
+                "review": timedelta(days=30)}
+
+
+def current_source(kind: str, mode: str, checked_at: datetime | str) -> bool:
+    if mode != "live":
+        return True
+    try:
+        observed = (datetime.fromisoformat(checked_at.replace("Z", "+00:00"))
+                    if isinstance(checked_at, str) else checked_at)
+        return observed >= now() - LIVE_MAX_AGE[kind]
+    except (TypeError, ValueError, KeyError):
+        return False
 
 
 def source_tables(metadata: MetaData) -> tuple[Table, Table]:
@@ -56,6 +72,35 @@ def record_documents(session: Session | Connection, research: Research, sources:
             ).on_conflict_do_nothing())
 
 
+def replace_live_source_documents(session: Session | Connection, research_id: str,
+                                  refreshed: set[tuple[str, str]], documents: Table, passages: Table) -> None:
+    """Retire live documents only for product detail hosts successfully checked again."""
+    if not refreshed:
+        return
+    candidates = {candidate_id for candidate_id, _ in refreshed}
+    rows = session.execute(select(documents.c.id, documents.c.candidate_id, documents.c.source_url)
+                           .where(documents.c.research_id == research_id,
+                                  documents.c.candidate_id.in_(candidates),
+                                  documents.c.mode == "live")).all()
+    stale_ids = [identifier for identifier, candidate_id, url in rows
+                 if (candidate_id, urlparse(url).hostname or "") in refreshed]
+    if stale_ids:
+        session.execute(delete(passages).where(passages.c.document_id.in_(stale_ids)))
+        session.execute(delete(documents).where(documents.c.id.in_(stale_ids)))
+
+
+def prune_expired_live_documents(session: Session | Connection, research_id: str,
+                                 documents: Table, passages: Table) -> None:
+    rows = session.execute(select(documents.c.id, documents.c.kind, documents.c.mode,
+                                  documents.c.checked_at).where(documents.c.research_id == research_id,
+                                                                documents.c.mode == "live")).all()
+    expired = [identifier for identifier, kind, mode, checked_at in rows
+               if not current_source(kind, mode, checked_at)]
+    if expired:
+        session.execute(delete(passages).where(passages.c.document_id.in_(expired)))
+        session.execute(delete(documents).where(documents.c.id.in_(expired)))
+
+
 def read_passages(session: Session, research_id: str, model_code: str,
                   documents: Table, passages: Table) -> list[SourcePassage]:
     statement = select(
@@ -64,7 +109,9 @@ def read_passages(session: Session, research_id: str, model_code: str,
     ).join_from(passages, documents).where(
         documents.c.research_id == research_id, documents.c.model_code == model_code,
     ).order_by(documents.c.id, passages.c.position)
-    return [SourcePassage.model_validate(row) for row in session.execute(statement).mappings()]
+    return [passage for row in session.execute(statement).mappings()
+            if current_source(row["kind"], row["mode"], row["checked_at"])
+            for passage in [SourcePassage.model_validate(row)]]
 
 
 def evidence_documents(research: Research) -> list[tuple[str, SourceDocument]]:

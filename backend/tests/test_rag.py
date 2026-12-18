@@ -12,12 +12,75 @@ from decimate_api.main import create_app
 from decimate_api.evidence_retrieval import EvidenceRetriever
 from decimate_api.listings import listing_passages
 from decimate_api.model_connection.shopping_chat import shopping_context
-from decimate_api.research_models import Brief, Candidate, Evidence, Research, SourceDocument, now
+from decimate_api.research_models import AttributeEvidence, Brief, Candidate, Evidence, Research, SourceDocument, now
 from decimate_api.research_store import ResearchStore
 from decimate_api.structured_passages import passage_specialist
 
 
 class RetrievalTest(TestCase):
+    def test_expired_live_sources_are_pruned_without_removing_manual_sources(self):
+        path = Path(self.enterContext(TemporaryDirectory())) / "expiry.db"
+        store = ResearchStore(path)
+        self.addCleanup(store.close)
+        store.start()
+        candidate = Candidate(id="tv", name="TV", model_code="TV-55", note="", evidence=[])
+        state = Research(request="TV", confirmed=True, brief=Brief(category="television"),
+                         candidates=[candidate])
+        store.create(state)
+        docs = [("tv", SourceDocument(model_code="TV-55", kind=kind, mode=mode,
+                                      checked_at=now() - timedelta(days=age),
+                                      source_url=f"https://shop.example/{kind}/{mode}", text=text))
+                for kind, mode, age, text in (("offer", "live", 8, "Old price"),
+                                              ("review", "live", 31, "Old review"),
+                                              ("review", "manual", 31, "Manual review"))]
+        self.assertTrue(store.save(state, 1, sources=docs))
+        self.assertEqual([p.text for p in store.list_passages(state.id, "", "TV-55")], ["Manual review"])
+        self.assertEqual(store.document_counts(state.id)["tv"], {"review": 1})
+
+    def test_successful_detail_refresh_retires_only_matching_live_reviews(self):
+        path = Path(self.enterContext(TemporaryDirectory())) / "review-refresh.db"
+        store = ResearchStore(path)
+        self.addCleanup(store.close)
+        store.start()
+        candidate = Candidate(id="tv", name="TV", model_code="TV-55", note="", evidence=[])
+        state = Research(request="TV", confirmed=True, brief=Brief(category="television"),
+                         candidates=[candidate])
+        store.create(state)
+        docs = [("tv", SourceDocument(model_code="TV-55", kind="review", mode=mode,
+                                      checked_at=now(), source_url=url, text=text))
+                for mode, url, text in (("live", "https://a.example/review/1", "Old review"),
+                                        ("live", "https://b.example/review/2", "Other source"),
+                                        ("manual", "https://a.example/review/3", "Manual review"))]
+        docs.append(("tv", SourceDocument(model_code="TV-55", kind="offer", mode="live",
+                                           checked_at=now(), source_url="https://a.example/offer",
+                                           text="Old price 30000 TL")))
+        self.assertTrue(store.save(state, 1, sources=docs))
+        self.assertTrue(store.save(state, 2, refreshed_source_hosts={("tv", "a.example")}))
+        reviews = [p.text for p in store.list_passages(state.id, "", "TV-55") if p.kind == "review"]
+        self.assertCountEqual(reviews, ["Other source", "Manual review"])
+        self.assertFalse(any(p.kind == "offer" for p in store.list_passages(state.id, "", "TV-55")))
+
+    def test_secondhand_attributes_survive_latest_retrieval(self):
+        path = Path(self.enterContext(TemporaryDirectory())) / "attributes.db"
+        store = ResearchStore(path)
+        self.addCleanup(store.close)
+        store.start()
+        attributes = [AttributeEvidence(id=key, name=key, value=value, verification="unverified",
+                                        source_label="Seller")
+                      for key, value in (("screen", "55 inch"), ("condition", "No scratches"))]
+        candidate = Candidate(id="used-tv", listing_id="abc", name="Used TV", note="",
+                              attributes=attributes, evidence=[])
+        state = Research(request="Used TV", confirmed=True, brief=Brief(category="television"),
+                         candidates=[candidate])
+        store.create(state)
+        self.assertTrue(store.save(state, 1, sources=listing_passages(state, "https://decimate.example")))
+        retriever = EvidenceRetriever(store)
+        for query, expected in (("screen", "55 inch"), ("condition", "No scratches")):
+            hits = retriever.search(state.id, "", candidate.id, query, kinds={"specification"},
+                                    candidate_id=candidate.id, latest=True)
+            self.assertEqual(len(hits), 1)
+            self.assertIn(expected, hits[0].text)
+
     def test_secondhand_offer_without_model_code_is_retrievable_and_owner_scoped(self):
         path = Path(self.enterContext(TemporaryDirectory())) / "used.db"
         store = ResearchStore(path)
@@ -45,7 +108,7 @@ class RetrievalTest(TestCase):
                       for id_ in ("first", "second")]
         state = Research(brief=Brief(category="television"), request="TV", confirmed=True, candidates=candidates)
         store.create(state, owner="alice")
-        older = now() - timedelta(days=1)
+        older = now() - timedelta(hours=12)
         docs = [
             ("first", SourceDocument(source_url="https://example.com/offer", model_code="TV-55",
                                      kind="offer", mode="live", checked_at=older, text="Fiyat 20 bin lira")),

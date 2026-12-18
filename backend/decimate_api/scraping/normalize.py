@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from urllib.parse import urlparse
 
 from .attributes import attribute_display_label, canonical_attribute_key, normalize_attribute_value
 from ..research_models import SourceDocument
@@ -119,6 +120,8 @@ def normalize_listing(raw: RawProductListing, source_id: str) -> NormalizedCandi
         source_urls=urls,
         offers=offers,
         reviews=reviews,
+        detail_checked_hosts=[urlparse(raw.page_url).hostname] if raw.detail_level == "detail"
+                             and urlparse(raw.page_url).hostname else [],
         specs=specs,
         unmapped=unmapped,
     )

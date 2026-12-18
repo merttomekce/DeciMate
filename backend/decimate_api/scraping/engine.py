@@ -139,9 +139,21 @@ def _candidate_to_domain(item: NormalizedCandidate) -> Candidate:
     )
 
 
-def _merge_into_existing(existing: Candidate, incoming: Candidate) -> int:
+def _merge_into_existing(existing: Candidate, incoming: Candidate,
+                         refreshed_hosts: list[str] | None = None) -> int:
     """Merge newly discovered metadata/evidence/attributes into an existing Candidate without losing history."""
     added = 0
+    if refreshed_hosts:
+        hosts = set(refreshed_hosts)
+        old_evidence = len(existing.evidence)
+        old_attributes = len(existing.attributes)
+        existing.evidence = [item for item in existing.evidence
+                             if (urlparse(item.source_url).hostname if item.source_url else None) not in hosts
+                             or item.mode != "live"]
+        existing.attributes = [item for item in existing.attributes
+                               if (urlparse(item.source_url).hostname if item.source_url else None) not in hosts
+                               or not item.source_id]
+        added += old_evidence - len(existing.evidence) + old_attributes - len(existing.attributes)
     if not existing.brand and incoming.brand:
         existing.brand = incoming.brand
     if not existing.model_code and incoming.model_code:
@@ -395,6 +407,8 @@ class DiscoveryCoordinator:
                 s_end = utcnow()
                 ext_failures = 0 if listings else (1 if status == "error" else 0)
                 spec_count = sum(len(l.specs) for l in listings)
+                review_count = sum(len(l.reviews) for l in listings)
+                products_with_reviews = sum(bool(l.reviews) for l in listings)
 
                 self.scraping_store.record_source_run(
                     src.id,
@@ -407,7 +421,9 @@ class DiscoveryCoordinator:
                     products_discovered=len(listings),
                     products_extracted=len(listings),
                     extraction_failures=ext_failures,
-                    validation_summary={"specs_extracted": spec_count, "notes": notes},
+                    validation_summary={"specs_extracted": spec_count, "reviews_extracted": review_count,
+                                        "products_with_reviews": products_with_reviews,
+                                        "products_discovered": len(listings), "notes": notes},
                     detail={"queries": step.queries, "paths": step.paths, "notes": notes},
                     error=error_msg,
                     cooldown_minutes=self.cooldown_minutes,
@@ -488,17 +504,19 @@ class DiscoveryCoordinator:
             created_cands: list[Candidate] = []
             updated_count = 0
             sources_to_save = []
+            refreshed_source_hosts: set[tuple[str, str]] = set()
             for norm in merged:
                 existing = next((c for c in latest_state.candidates if _matches_existing_domain_candidate(c, norm)), None)
                 domain_cand = _candidate_to_domain(norm)
                 if existing is not None:
-                    if _merge_into_existing(existing, domain_cand) > 0:
+                    if _merge_into_existing(existing, domain_cand, norm.detail_checked_hosts) > 0:
                         updated_count += 1
                         _record_evaluation(latest_state, existing)
                 else:
                     created_cands.append(domain_cand)
 
                 target = existing or domain_cand
+                refreshed_source_hosts.update((target.id, host) for host in norm.detail_checked_hosts)
                 for doc in norm.reviews:
                     if target.model_code:
                         sources_to_save.append((target.id, doc.model_copy(update={"model_code": target.model_code})))
@@ -530,7 +548,8 @@ class DiscoveryCoordinator:
                 progress_msg = f"Evaluated {len(latest_state.candidates)} product(s) from configured sources."
 
             latest_state.discovery_job_id = job_id
-            if not self.store.save(latest_state, latest_rev, owner, sources=sources_to_save):
+            if not self.store.save(latest_state, latest_rev, owner, sources=sources_to_save,
+                                   refreshed_source_hosts=refreshed_source_hosts):
                 raise RuntimeError("Concurrent update during discovery persistence.")
 
             self.scraping_store.record_agent_event(

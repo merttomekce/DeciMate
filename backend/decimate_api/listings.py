@@ -120,10 +120,13 @@ def listing_passages(research: Research, origin: str) -> list[tuple[str, SourceD
             out.append((candidate.id, SourceDocument(source_url=url, model_code=model_scope,
                 kind="offer", mode="live", checked_at=price.checked_at,
                 text=f"{candidate.name}: {price.value:g} TL. Seller reported condition: {candidate.note[:400]}")))
-        for fact in candidate.attributes[:12]:
+        facts = candidate.attributes[:12]
+        if facts:
             out.append((candidate.id, SourceDocument(source_url=url,
                 model_code=model_scope, kind="specification", mode="live",
-                checked_at=fact.checked_at or now(), text=f"Seller statement for {candidate.name}: {fact.name}: {fact.value}")))
+                checked_at=now(),
+                text="\n".join(f"Seller statement for {candidate.name}: {fact.name}: {fact.value}"
+                               for fact in facts))))
     return out
 
 

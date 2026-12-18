@@ -7,7 +7,7 @@ from typing import Annotated
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from ..agents.contracts import SpecialistAdapters, SpecialistUnavailable, WorkflowReport
@@ -19,6 +19,7 @@ from ..local_accounts import AccountSession, LocalAccounts, require_local_reques
 from ..listings import listing_passages, matching_offers, refresh_offers
 from ..needs_analysis import initialize_needs, pending_field, record_advice, record_reply
 from ..research_models import Brief, DecisionRequest, NeedsAnswer, Research, ResearchRequest, SourceDocument, SourcePassage, now
+from ..review_agent import Draft, MODEL_REVIEW_PROMPT, ReviewAgentError, ReviewSummary, latest_reviews, summarize
 from ..preference_reviews import REVIEW_PROMPT, SemanticRetriever, preference_reviews
 from ..research_store import ResearchStore
 from ..structured_passages import passage_specialist
@@ -47,6 +48,7 @@ class AnalysisResult(BaseModel):
     report: WorkflowReport
     explanation: str | None = None
     explanation_error: str | None = None
+    review_summaries: dict[str, ReviewSummary] = Field(default_factory=dict)
 
 
 def _require_safe_request(request: Request) -> None:
@@ -446,7 +448,8 @@ def agent_model_router(
         except ValidationError:
             raise HTTPException(502, "The model could not read the product sources. Try again.") from None
         excerpt_label = "Supplied source excerpt" if payload else "Product search excerpt"
-        candidates = ground_candidates(extracted, sources, source_label=excerpt_label)
+        candidates = ground_candidates(extracted, sources, source_label=excerpt_label,
+                                       mode="manual" if payload else "live")
         seen = {item.id for item in research.candidates}
         additions = {}
         for candidate in candidates:
@@ -468,8 +471,11 @@ def agent_model_router(
                 continue
             excerpt = next((source for source in sources if str(source.url) == source_url), None)
             if excerpt:
+                has_price = any(item.field == "price_try" and item.value is not None
+                                and item.source_url == source_url for item in candidate.evidence)
                 docs.append((candidate.id, SourceDocument(source_url=excerpt.url,
-                    model_code=candidate.model_code, kind="offer", mode="manual" if payload else "live", checked_at=now(),
+                    model_code=candidate.model_code, kind="offer" if has_price else "specification",
+                    mode="manual" if payload else "live", checked_at=now(),
                     text=excerpt.text)))
         if not await run_in_threadpool(store.save, research, revision, owner, sources=docs):
             raise HTTPException(409, "Research changed in another request. Reload and retry.")
@@ -652,6 +658,23 @@ def agent_model_router(
 
         result = await run_in_threadpool(analyze, research_id, workspace_owner(account),
                                          collect_evidence=True, select_reviews=select_reviews)
+        session = registry.get(token, owner_session)
+        if session and result.report.status == "ready":
+            for candidate in result.research.candidates:
+                if not candidate.model_code or candidate.status == "eliminated" or candidate.withdrawn:
+                    continue
+                records = store.list_passages(research_id, workspace_owner(account), candidate.model_code) or []
+                passages = [p for p in latest_reviews(candidate.model_code, records)
+                            if p.candidate_id == candidate.id and p.mode != "fixture"][:20]
+                if not passages:
+                    continue
+                prompt = json.dumps({i: p.text for i, p in enumerate(passages, 1)}, ensure_ascii=False)
+                try:
+                    reply = await call_model(session.connection, MODEL_REVIEW_PROMPT, prompt, tokens=900)
+                    draft = Draft.model_validate_json(model_json(reply))
+                    result.review_summaries[candidate.id] = summarize(candidate.model_code, passages, lambda _: draft)
+                except (HTTPException, ValidationError, ReviewAgentError):
+                    continue
         if payload and payload.explain and result.report.status == "ready":
             try:
                 result.explanation = await explain_report(connected_session(request, account), result,

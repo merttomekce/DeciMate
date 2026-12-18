@@ -1,11 +1,12 @@
 import json
+import os
 import unittest
 from unittest.mock import patch
 
 import httpx
 from fastapi.testclient import TestClient
 
-from api.hosted import app, CLOUD_ENDPOINTS
+from api.hosted import app, CLOUD_ENDPOINTS, source_signature, evidence_signature
 from api.demo import FixtureCatalog, complete_research, Research, Brief
 
 KEY = "test-only-key-123456789"
@@ -13,7 +14,41 @@ KEY = "test-only-key-123456789"
 
 class HostedTest(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ, {"DECIMATE_HOSTED_SOURCE_SECRET": "test-only-secret-with-at-least-32-chars"}))
         self.client = TestClient(app, headers={"x-decimate-client": "workspace"})
+
+    def test_hosted_sources_preserve_over_100_documents_and_reject_tampering(self):
+        from backend.decimate_api.research_models import Candidate, Evidence, SourceDocument, now
+
+        state = Research(request="TV", mode="model", confirmed=True, brief=Brief(category="television"),
+                         candidates=[Candidate(id="tv", name="TV", model_code="TV-55", note="", evidence=[])])
+        docs = [("tv", SourceDocument(model_code="TV-55", kind="review", mode="live",
+                                      checked_at=now(), source_url=f"https://shop.example/review/{i}",
+                                      text=f"Review number {i}")) for i in range(105)]
+
+        async def no_discovery(*_args):
+            return None
+
+        with patch("api.hosted.DiscoveryCoordinator._execute_job", new=no_discovery):
+            response = self.send("discover", research=state.model_dump(mode="json"),
+                                 reviews=[(cid, doc.model_dump(mode="json")) for cid, doc in docs],
+                                 reviews_signature=source_signature(state.id, docs))
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(len(response.json()["reviews"]), 105)
+        self.assertEqual(response.json()["reviews_signature"],
+                         source_signature(state.id, [(cid, SourceDocument.model_validate(doc))
+                                                     for cid, doc in response.json()["reviews"]]))
+        tampered = self.send("analysis", research=state.model_dump(mode="json"),
+                             reviews=[("tv", docs[0][1].model_copy(update={"text": "Invented"}).model_dump(mode="json"))],
+                             reviews_signature=source_signature(state.id, docs))
+        self.assertEqual(tampered.status_code, 422)
+        forged = state.model_copy(deep=True)
+        forged.candidates[0].evidence.append(Evidence(
+            id="fake", field="price_try", value=1, mode="live", verification="verified",
+            source_label="Shop", source_url="https://shop.example/fake", checked_at=now()))
+        forged_response = self.send("analysis", research=forged.model_dump(mode="json"),
+                                    state_signature=response.json()["state_signature"])
+        self.assertEqual(forged_response.status_code, 422)
 
     def send(self, action, **kwargs):
         response = self.client.post("/api/hosted", json={"action": action, **kwargs})
@@ -56,7 +91,8 @@ class HostedTest(unittest.TestCase):
         state = Research(request="Laptop under 35000 TL", mode="model", confirmed=True,
                          brief=Brief(category="laptop", budget_try=35000))
         complete_research(state, FixtureCatalog().discover(state.brief))
-        response = self.send("analysis", research=state.model_dump(mode="json"))
+        response = self.send("analysis", research=state.model_dump(mode="json"),
+                             state_signature=evidence_signature(state))
         self.assertEqual(response.status_code, 200, response.text[:100])
         self.assertEqual(response.json()["value"]["report"]["status"], "ready")
 
@@ -83,6 +119,20 @@ class HostedTest(unittest.TestCase):
         self.assertEqual(response.json()["value"]["candidates"][0]["model_code"], "55P7L")
         self.assertEqual(response.json()["reviews"][0][1]["kind"], "offer")
         self.assertEqual(response.json()["reviews"][0][1]["source_url"], "https://shop.example/tcl-55p7l")
+        self.assertTrue(all(doc[1]["mode"] == "live" for doc in response.json()["reviews"]))
+        self.assertEqual(response.json()["value"]["candidates"][0]["evidence"][0]["mode"], "live")
+
+        async def specs_search(_brief, _source_mode):
+            return [Source(url="https://shop.example/tcl-specs", text="TCL 55P7L ekran 55 inç")]
+
+        specs = json.dumps({"candidates": [{"source_index": 0, "name": "TCL 55P7L",
+                                    "model_code": "55P7L", "screen_inches": {"value": 55, "quote": "55 inç"}}]})
+        with patch("api.hosted.DiscoveryCoordinator._execute_job", new=failed_scrape), \
+             patch("api.hosted.build_discovery", return_value=specs_search):
+            spec_response = self.send("discover", research=state.model_dump(mode="json"), answers=[specs])
+        self.assertEqual(spec_response.status_code, 200, spec_response.text)
+        self.assertTrue(spec_response.json()["reviews"])
+        self.assertEqual({doc[1]["kind"] for doc in spec_response.json()["reviews"]}, {"specification"})
 
     @patch("backend.decimate_api.scraping.engine.get_adapter")
     def test_discovery(self, adapter):

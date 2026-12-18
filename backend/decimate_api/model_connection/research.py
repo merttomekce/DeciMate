@@ -142,6 +142,7 @@ def _attributes(item: ExtractedCandidate, source: Source, candidate_id: str, sou
 
 def ground_candidates(
     extracted: ExtractedResearch, sources: list[Source], *, source_label: str = "Supplied source excerpt",
+    mode: Literal["manual", "live"] = "manual",
 ) -> list[Candidate]:
     candidates = []
     for item in extracted.candidates:
@@ -170,7 +171,7 @@ def ground_candidates(
                 source_url=source_url,
                 quote=grounded.quote if grounded else None,
                 checked_at=now(),
-                mode="manual",
+                mode=mode,
             ))
         candidates.append(Candidate(
             id=candidate_id,

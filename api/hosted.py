@@ -1,5 +1,8 @@
 """Per-request model access for the public build. No persistent server sessions."""
 import asyncio
+import hmac
+import json
+import os
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -46,13 +49,37 @@ class Command(BaseModel):
                     "discover", "analysis", "run"]
     cloud: CloudConnection | CloudCatalogRequest | None = None
     research: Research | None = None
-    reviews: list[tuple[str, SourceDocument]] = Field(default_factory=list, max_length=100)
+    reviews: list[tuple[str, SourceDocument]] = Field(default_factory=list)
+    reviews_signature: str | None = None
+    state_signature: str | None = None
     payload: dict = Field(default_factory=dict)
     answers: list[str] = Field(default_factory=list, max_length=24)
 
 
 class BrowserCall(Exception):
     pass
+
+
+def _signature(body: dict) -> str:
+    secret = os.environ.get("DECIMATE_HOSTED_SOURCE_SECRET")
+    if not secret or len(secret) < 32:
+        raise HTTPException(503, "Configure DECIMATE_HOSTED_SOURCE_SECRET to preserve hosted research sources.")
+    canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    return hmac.new(secret.encode(), canonical, sha256).hexdigest()
+
+
+def source_signature(research_id: str, reviews: list[tuple[str, SourceDocument]]) -> str:
+    return _signature({"research_id": research_id,
+                       "reviews": [[candidate_id, doc.model_dump(mode="json")] for candidate_id, doc in reviews]})
+
+
+def evidence_signature(research: Research) -> str:
+    return _signature({"research_id": research.id, "candidates": [
+        {"id": candidate.id, "name": candidate.name, "note": candidate.note,
+         "listing_id": candidate.listing_id, "model_code": candidate.model_code,
+         "evidence": [item.model_dump(mode="json") for item in candidate.evidence],
+         "attributes": [item.model_dump(mode="json") for item in candidate.attributes]}
+        for candidate in research.candidates]})
 
 
 class Gateway(ModelGateway):
@@ -147,8 +174,17 @@ async def workflow(command, gateway, connection, directory, public_origin="https
         if state:
             if state.test or len(state.candidates) > 150:
                 raise HTTPException(422, "Invalid hosted research.")
+            has_evidence = any(candidate.evidence or candidate.attributes for candidate in state.candidates)
+            if has_evidence and (not command.state_signature or not hmac.compare_digest(
+                command.state_signature, evidence_signature(state)
+            )):
+                raise HTTPException(422, "Hosted research evidence could not be verified.")
             store.create(state)
             if command.reviews:
+                if not command.reviews_signature or not hmac.compare_digest(
+                    command.reviews_signature, source_signature(state.id, command.reviews)
+                ):
+                    raise HTTPException(422, "Hosted research sources could not be verified.")
                 store.save(state, 1, sources=command.reviews)
         coordinator = DiscoveryCoordinator(store, sources, gateway=gateway)
         if command.action == "discover":
@@ -172,23 +208,29 @@ async def workflow(command, gateway, connection, directory, public_origin="https
                     raise HTTPException(502, "Live product sources and web search returned no products.")
                 sessions = ModelSessions()
                 token, _ = sessions.connect(connection, None)
+                async def discovered_sources(_brief):
+                    return web_sources
+
                 router = agent_model_router(store, LocalAccounts(directory / "accounts.db"), gateway=gateway,
-                                            sessions=sessions, public_origin=public_origin)
+                                            sessions=sessions, public_origin=public_origin,
+                                            discover_sources=discovered_sources)
                 search_api = FastAPI()
                 search_api.include_router(router)
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=search_api),
                                              base_url="https://workspace.invalid", cookies={COOKIE_NAME: token}) as web_client:
-                    web_response = await web_client.post(f"/api/agent-model/research/{state.id}/run",
-                                                         json={"sources": [s.model_dump(mode="json") for s in web_sources]})
+                    web_response = await web_client.post(f"/api/agent-model/research/{state.id}/run")
                 if gateway.pending:
                     raise BrowserCall()
                 if web_response.is_error:
                     raise HTTPException(web_response.status_code, "Web search results could not be analyzed.")
                 result = Research.model_validate(web_response.json())
             with store.engine.connect() as db:
-                rows = db.execute(select(documents).limit(100)).mappings()
+                rows = db.execute(select(documents).order_by(documents.c.candidate_id,
+                                                             documents.c.checked_at, documents.c.id)).mappings()
                 reviews = [(row["candidate_id"], SourceDocument.model_validate(dict(row))) for row in rows]
-            return {"value": result, "reviews": reviews, "steps": [
+            signature = source_signature(result.id, reviews) if reviews else None
+            return {"value": result, "reviews": reviews, "reviews_signature": signature,
+                    "state_signature": evidence_signature(result), "steps": [
                 {"name": event["agent_name"], "status": event["status"]}
                 for event in reversed(sources.list_agent_events(job_id=job_id))
             ]}
@@ -213,7 +255,9 @@ async def workflow(command, gateway, connection, directory, public_origin="https
         if response.is_error:
             detail = response.json().get("detail")
             raise HTTPException(response.status_code, detail if isinstance(detail, str) else "Check your research input.")
-        return {"value": response.json()}
+        value = response.json()
+        returned_research = Research.model_validate(value["research"] if command.action == "analysis" else value)
+        return {"value": value, "state_signature": evidence_signature(returned_research)}
     finally:
         store.close()
 

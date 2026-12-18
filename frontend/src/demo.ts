@@ -72,23 +72,29 @@ async function demoFetch(path: string, options: RequestInit = {}) {
   if (area === "agent-model" && parts[3] !== "research") return modelRequest(url, options);
   if (area === "listings") return parts[3] === "analyze" ? photoRequest(url, options) : listings(url, options);
   const [id, operation, target, command] = parts.slice(area === "agent-model" ? 4 : 3);
-  type Saved = Research & { reviews?: unknown[] };
+  type Saved = Research & { reviews?: unknown[]; reviews_signature?: string | null; state_signature?: string | null };
   const history = read<Saved[]>("history", []);
   const entry = history.find(item => item.id === id);
-  const research = entry ? {...entry, reviews: undefined} : undefined;
-  const persist = (next: Research, reviews = entry?.reviews) =>
-    save("history", [{...next, reviews}, ...read<Saved[]>("history", []).filter(item => item.id !== next.id)].slice(0, 20));
+  const research = entry ? {...entry, reviews: undefined, reviews_signature: undefined, state_signature: undefined} : undefined;
+  const persist = (next: Research, reviews = entry?.reviews, reviewsSignature = entry?.reviews_signature,
+    stateSignature = entry?.state_signature) =>
+    save("history", [{...next, reviews, reviews_signature: reviewsSignature, state_signature: stateSignature},
+      ...read<Saved[]>("history", []).filter(item => item.id !== next.id)].slice(0, 20));
   if (area === "agent-model" || (operation === "discover" && research?.mode === "model")) {
     const action = operation ?? "draft";
-    const result = await agentRequest(action, options, research, entry?.reviews);
+    const result = await agentRequest(action, options, research, entry?.reviews, entry?.reviews_signature,
+      entry?.state_signature);
     if (action === "analysis") return Response.json(result.value);
     let next = result.value as Research;
+    let nextStateSignature = result.state_signature;
     if (action === "discover") {
       const steps = result.steps ?? [];
       try {
-        const analysis = await agentRequest("analysis", {}, next, result.reviews);
+        const analysis = await agentRequest("analysis", {}, next, result.reviews, result.reviews_signature,
+          result.state_signature);
         const {report, research: analyzed} = analysis.value as import("./agentModel").AgentAnalysisResult;
         next = analyzed;
+        nextStateSignature = analysis.state_signature;
         steps.push(...report.specialists.map(({name, status}) => ({name, status})));
         if (report.status === "ready") steps.push({name: "Compatibility", status: "completed"},
           {name: "Decision support", status: "completed"});
@@ -98,7 +104,7 @@ async function demoFetch(path: string, options: RequestInit = {}) {
       next.agent_steps = steps;
     }
     next.agent_steps ??= entry?.agent_steps;
-    persist(next, result.reviews);
+    persist(next, result.reviews, result.reviews_signature, nextStateSignature);
     return Response.json(action === "discover" ? {job: {status: next.discovery_status}, research: next} : next);
   }
   if (!options.method || options.method === "GET") {

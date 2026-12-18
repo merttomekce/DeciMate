@@ -8,6 +8,16 @@ Hosted keys expire after 30 minutes, disconnect or page reload. Cloud keys and s
 
 Vercel follows GitHub `main` for production and builds previews for development branches. The root `vercel.json` selects Vite demo mode and packages `api/demo.py` and `api/hosted.py`. Normal development and production builds without demo mode use the full FastAPI backend.
 
+### Hosted source signing setup
+
+Before deploying model research, generate a unique random secret for each Vercel environment. For example, `python -c "import secrets; print(secrets.token_urlsafe(48))"` generates a suitable value. Do not put it in Git, `vercel.json`, or a public frontend variable.
+
+In the Vercel project, open **Settings → Environment Variables**. Add `DECIMATE_HOSTED_SOURCE_SECRET` as a **Secret** for **Production**; add a different value for **Preview** if preview deployments run model research. Use at least 32 characters and keep each environment's value unchanged across deployments. Save the variables, then deploy the code so the new deployment receives them. [Vercel environment variable instructions](https://vercel.com/docs/environment-variables/managing-environment-variables).
+
+The server signs the browser's source bundle and candidate evidence with this value. If it is missing, hosted model research returns HTTP 503. After deployment, start a new research, discover products, reload the page, and confirm that the saved sources still appear. Existing browser research with unsigned evidence cannot be resumed; start a new research for it. Changing the secret later invalidates previously signed browser research.
+
+Successfully refreshed product detail pages replace that host's live RAG evidence for the same candidate. Live offers expire after 1 day, matching the decision engine's price freshness rule; live reviews and specifications expire after 30 days. Manual and fixture documents do not expire. Re-run discovery to refresh expired evidence.
+
 DeciMate is a proposed agent-powered product research web prototype for people who compare products but struggle to choose. It turns a conversation into a confirmed needs brief, gathers evidence, and keeps a decision map that explains why each candidate is shortlisted, pending, or eliminated.
 
 The first demonstration targets 6–10 candidates and Turkey-focused offers. A TV for PS5 and movies is the example scenario. The flow should adapt to other product categories and accept user-supplied links.

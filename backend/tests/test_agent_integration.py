@@ -10,11 +10,23 @@ from decimate_api.agents.contracts import PreferenceFinding
 from decimate_api.decisions import complete_research
 from decimate_api.main import create_app
 from decimate_api.model_connection.gateway import ModelUnavailable
+from decimate_api.preference_reviews import diverse_reviews
 from decimate_api.research_models import Brief, Candidate, Evidence, Research, SourceDocument, now
 from decimate_api.research_store import ResearchStore
 
 
 class AgentIntegrationTest(TestCase):
+    def test_review_selection_preserves_conflicting_sources(self) -> None:
+        texts = ["Kurulum kolay ve iyi.", "Kurulum hızlı.", "Kurulum zor ve yavaş."]
+        passages = [SourceDocument(model_code="TV-55", kind="review", mode="live",
+                                   checked_at=now(), source_url=f"https://reviews.example/{i}", text=value)
+                    for i, value in enumerate(texts)]
+        from decimate_api.research_models import SourcePassage
+        hits = [SourcePassage(id=str(i), document_id=str(i), candidate_id="tv-55", position=1,
+                              **p.model_dump()) for i, p in enumerate(passages)]
+        selected = diverse_reviews(hits, limit=2)
+        self.assertEqual([p.text for p in selected], [texts[0], texts[2]])
+
     def setUp(self) -> None:
         directory = self.enterContext(TemporaryDirectory())
         self.database = Path(directory) / "research.sqlite3"
@@ -113,9 +125,20 @@ class AgentIntegrationTest(TestCase):
         passage, = [p for p in self.store.list_passages(rid, "", "TV-55") if p.kind == "review"]
         self.assertEqual((finding["passage_id"], finding["source_url"], finding["summary"], finding["preference"]),
                          (passage.id, str(review.source_url), quote, pref))
-        connection, _, prompt = self.gateway.return_value.complete.await_args.args
+        connection, _, prompt = next(call.args for call in self.gateway.return_value.complete.await_args_list
+                                     if '"preference"' in call.args[2])
         self.assertEqual(connection.provider, "gemini")
         self.assertEqual(json.loads(prompt), {"preference": pref, "reviews": {"1": quote}})
+        async def review_model(_connection, system, _prompt, **_kwargs):
+            if system.startswith("Group the product experiences"):
+                return json.dumps({"themes": [{"label": "Karanlık sahneler", "positive": [1],
+                                              "negative": [], "positive_summary": quote,
+                                              "negative_summary": None}]})
+            return json.dumps({"selections": [{"number": 1, "quote": quote}]})
+        self.gateway.return_value.complete.side_effect = review_model
+        summary = client.post(path).json()["review_summaries"]["tv-55"]
+        self.assertEqual(summary["themes"][0]["positive"]["citations"][0]["id"], passage.id)
+        self.gateway.return_value.complete.side_effect = None
         for selection in ({"number": 2, "quote": quote}, {"number": 1, "quote": "Invented"}):
             self.gateway.return_value.complete.return_value = json.dumps({"selections": [selection]})
             report = client.post(path).json()["report"]

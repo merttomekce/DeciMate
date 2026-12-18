@@ -4,7 +4,7 @@ import type { Research } from "./research";
 type Session = { input: ModelInput; status: ModelStatus; deadline: number };
 type Call = { system: string; prompt: string; max_tokens: number };
 export type AgentStep = { name: string; status: string };
-type Step = { steps?: AgentStep[]; value?: unknown; call?: Call; reviews?: unknown[]; detail?: string };
+type Step = { steps?: AgentStep[]; value?: unknown; call?: Call; reviews?: unknown[]; reviews_signature?: string | null; state_signature?: string | null; detail?: string };
 
 // This module is scoped to one tab. Never serialize the session with research or listings.
 const sessions: Partial<Record<ModelRole, Session>> = {};
@@ -74,14 +74,17 @@ async function send(body: object, signal?: AbortSignal): Promise<Step> {
 }
 
 async function run(input: ModelInput, action: string, payload: Record<string, unknown>, signal?: AbortSignal,
-  research?: Research, reviews?: unknown[], session?: Session) {
+  research?: Research, reviews?: unknown[], session?: Session, reviewsSignature?: string | null,
+  stateSignature?: string | null) {
   const photo = typeof payload.photo === "string" ? payload.photo : undefined;
   const answers: string[] = [];
   for (;;) {
     if (session && (session.deadline <= Date.now() || !Object.values(sessions).includes(session))) {
       throw new Error("The model session ended. Reconnect in Settings.");
     }
-    const step = await send({action, research, reviews, answers, payload: photo && input.mode === "local" ? {} : payload,
+    const step = await send({action, research, reviews, reviews_signature: reviewsSignature,
+      state_signature: stateSignature, answers,
+      payload: photo && input.mode === "local" ? {} : payload,
       cloud: input.mode === "cloud" ? input : undefined}, signal);
     if (!step.call) return step;
     if (input.mode !== "local" || answers.length >= 24) throw new Error("The model call limit was reached.");
@@ -167,9 +170,10 @@ export async function photoRequest(url: URL, options: RequestInit) {
   return Response.json(result.value);
 }
 
-export async function agentRequest(action: string, options: RequestInit, state?: Research, reviews?: unknown[]) {
+export async function agentRequest(action: string, options: RequestInit, state?: Research,
+  reviews?: unknown[], reviewsSignature?: string | null, stateSignature?: string | null) {
   const session = active("primary");
   if (!session) throw new Error("Reconnect the primary model in Settings.");
   return run(session.input, action, options.body ? JSON.parse(String(options.body)) : {}, options.signal ?? undefined,
-    state, reviews, session);
+    state, reviews, session, reviewsSignature, stateSignature);
 }

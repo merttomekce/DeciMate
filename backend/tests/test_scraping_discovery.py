@@ -1032,6 +1032,11 @@ class DiscoveryE2EAndAdminTests(unittest.TestCase):
         disc = self.customer.post(f"/api/research/{rid}/discover")
         self.assertEqual(disc.status_code, 202)
         done = self._poll_discovery(rid)
+        self.assertEqual(done["research"]["discovery_turn_count"], len(done["research"]["needs_turns"]))
+        steps = done["job"]["steps"]
+        self.assertEqual(steps[0]["name"], "ResearchPlanner")
+        self.assertEqual(steps[-1]["name"], "DecisionEngine")
+        self.assertTrue(all(set(step) == {"name", "status"} for step in steps))
         research = done["research"]
         self.assertEqual(research["discovery_status"], "completed")
 

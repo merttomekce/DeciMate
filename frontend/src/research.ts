@@ -1,4 +1,5 @@
-import { apiFetch } from "./demo";
+import { apiFetch, demo } from "./demo";
+import type { AgentStep, Progress, ProgressHandler } from "./hostedModels";
 export const categories = [
   ["television", "Television"],
   ["laptop", "Laptop"],
@@ -100,8 +101,11 @@ export interface ResearchSummary {
 export type NeedsReply = { turn_count: number; answer: string | null; brief_version?: number };
 export type NeedsField = "category" | "budget" | "screen" | "model" | "revision";
 
+export type Activity = Progress & { turn?: number; started: number; finished?: number; failed?: boolean; count?: number };
+
 export interface Research {
-  agent_steps?: import("./hostedModels").AgentStep[];
+  activity?: Activity;
+  agent_steps?: AgentStep[];
   id: string;
   request: string;
   title?: string;
@@ -120,6 +124,7 @@ export interface Research {
   refresh_pending: boolean;
   discovery_status?: "idle" | "running" | "completed" | "failed";
   discovery_job_id?: string | null;
+  discovery_turn_count?: number | null;
   discovery_error?: string | null;
   candidates: Candidate[];
   history: {
@@ -220,8 +225,10 @@ function json(method: "POST" | "PUT", payload: object): RequestInit {
 }
 
 export const listResearch = (signal: AbortSignal) => request<ResearchSummary[]>("", { signal });
-export const openResearch = (id: string, signal?: AbortSignal) =>
-  request<Research>("/" + encodeURIComponent(id), { signal });
+export async function openResearch(id: string, signal?: AbortSignal) {
+  if (!demo) return discoveryState(id, signal);
+  return request<Research>("/" + encodeURIComponent(id), { signal });
+}
 export const draftResearch = (message: string, test = false) => request<Research>("", json("POST", { request: message, test }));
 export const replyToNeeds = (id: string, payload: NeedsReply) =>
   request<Research>("/" + encodeURIComponent(id) + "/needs-reply", json("POST", payload));
@@ -245,26 +252,46 @@ export const fetchComparison = (id: string, signal?: AbortSignal) =>
 export const evidenceLink = (id: string, evidenceId: string) =>
   base + "/" + id + "/evidence/" + encodeURIComponent(evidenceId);
 
-export async function discoverProducts(id: string, onProgress: (message: string) => void): Promise<Research> {
-  const started = await request<{
-    job: { status: string; progress_message?: string };
-    research?: Research;
-  }>("/" + encodeURIComponent(id) + "/discover", { method: "POST" });
-  if (started.job?.progress_message) onProgress(started.job.progress_message);
+async function discoveryState(id: string, signal?: AbortSignal) {
+  const {job, research} = await request<{
+    job: { id: string; status: string; progress_message: string; steps: AgentStep[];
+           started_at: string; finished_at: string | null } | null;
+    research: Research;
+  }>("/" + encodeURIComponent(id) + "/discovery", {signal});
+  if (job && job.id === research.discovery_job_id) {
+    research.activity = {
+      turn: research.discovery_turn_count ?? research.needs_turns.length,
+      steps: job.steps ?? [], current: job.progress_message, started: Date.parse(job.started_at),
+      finished: job.finished_at ? Date.parse(job.finished_at) : undefined,
+      failed: job.status === "failed", count: research.candidates.length,
+    };
+  }
+  return research;
+}
 
-  for (let i = 0; i < 180; i++) {
-    const state = await request<{
-      job: { status: string; progress_message?: string } | null;
-      research: Research;
-    }>("/" + encodeURIComponent(id) + "/discovery");
-    if (state.job?.progress_message) onProgress(state.job.progress_message);
-    if (!state.job || state.job.status !== "running") {
-      if (state.job?.status === "failed" && !state.research.candidates.length) {
-        throw new Error(state.research.discovery_error || "Product discovery did not find results.");
-      }
+export async function discoverProducts(current: Research, onProgress: (activity: Activity) => void,
+  resume = false, signal?: AbortSignal): Promise<Research> {
+  const started = Date.now();
+  const onActivity: ProgressHandler = progress => onProgress({...progress, started, turn: current.needs_turns.length});
+  if (!resume) {
+    onActivity({steps: [], current: demo && current.mode === "demo" ? "Checking sample products" : "Starting search"});
+    const options = {method: "POST", signal, onActivity};
+    const state = await request<{research: Research}>("/" + encodeURIComponent(current.id) + "/discover", options);
+    if (demo) {
+      if (state.research.activity) onProgress(state.research.activity);
       return state.research;
     }
-    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  for (let i = 0; i < 180; i++) {
+    const state = await discoveryState(current.id, signal);
+    if (state.activity) onProgress(state.activity);
+    if (!state.activity || state.activity.finished !== undefined) {
+      if (state.activity?.failed && !state.candidates.length) {
+        throw new Error("No products found from the available sources. Please retry.");
+      }
+      return state;
+    }
+    await new Promise(resolve => setTimeout(resolve, 500));
   }
   throw new Error("Product discovery is still running. Reopen this session shortly to view results.");
 }

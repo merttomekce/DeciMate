@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import { agentRequest, hasPrimary, modelRequest, photoRequest } from "./hostedModels";
+import { type ProgressHandler, agentRequest, hasPrimary, modelRequest, photoRequest } from "./hostedModels";
 import type { Research } from "./research";
 import type { Listing } from "./SecondhandPage";
 
@@ -64,7 +64,7 @@ function listings(url: URL, options: RequestInit) {
   return Response.json({items: items.slice(start, start + 24), more: items.length > start + 24});
 }
 
-async function demoFetch(path: string, options: RequestInit = {}) {
+async function demoFetch(path: string, options: RequestInit & {onActivity?: ProgressHandler} = {}) {
   const url = new URL(path, location.origin);
   const parts = url.pathname.split("/");
   const area = parts[2];
@@ -75,7 +75,12 @@ async function demoFetch(path: string, options: RequestInit = {}) {
   type Saved = Research & { reviews?: unknown[]; reviews_signature?: string | null; state_signature?: string | null };
   const history = read<Saved[]>("history", []);
   const entry = history.find(item => item.id === id);
-  const research = entry ? {...entry, reviews: undefined, reviews_signature: undefined, state_signature: undefined} : undefined;
+  const research = entry ? {...entry, agent_steps: undefined, activity: undefined, reviews: undefined, reviews_signature: undefined, state_signature: undefined} : undefined;
+  // Older browser saves only have the final list, with no timestamps.
+  const savedActivity = entry?.activity ?? (entry?.agent_steps?.length ? {
+    steps: entry.agent_steps, current: "", started: 0, finished: 0,
+  } : undefined);
+  const started = Date.now();
   const persist = (next: Research, reviews = entry?.reviews, reviewsSignature = entry?.reviews_signature,
     stateSignature = entry?.state_signature) =>
     save("history", [{...next, reviews, reviews_signature: reviewsSignature, state_signature: stateSignature},
@@ -83,12 +88,13 @@ async function demoFetch(path: string, options: RequestInit = {}) {
   if (area === "agent-model" || (operation === "discover" && research?.mode === "model")) {
     const action = operation ?? "draft";
     const result = await agentRequest(action, options, research, entry?.reviews, entry?.reviews_signature,
-      entry?.state_signature);
+      entry?.state_signature, action === "discover" ? options.onActivity : undefined);
     if (action === "analysis") return Response.json(result.value);
     let next = result.value as Research;
     let nextStateSignature = result.state_signature;
     if (action === "discover") {
       const steps = result.steps ?? [];
+      options.onActivity?.({steps: [...steps], current: "Reviewing product evidence"});
       try {
         const analysis = await agentRequest("analysis", {}, next, result.reviews, result.reviews_signature,
           result.state_signature);
@@ -101,9 +107,10 @@ async function demoFetch(path: string, options: RequestInit = {}) {
       } catch {
         steps.push({name: "Analysis", status: "unavailable"});
       }
-      next.agent_steps = steps;
+      next.activity = {steps, started, turn: next.needs_turns.length, finished: Date.now(), count: next.candidates.length,
+        failed: next.discovery_status === "failed", current: ""};
     }
-    next.agent_steps ??= entry?.agent_steps;
+    next.activity ??= savedActivity;
     persist(next, result.reviews, result.reviews_signature, nextStateSignature);
     return Response.json(action === "discover" ? {job: {status: next.discovery_status}, research: next} : next);
   }
@@ -113,7 +120,7 @@ async function demoFetch(path: string, options: RequestInit = {}) {
       shortlisted: item.candidates.filter(product => product.on_shortlist).length,
     })));
     if (!research) return Response.json({detail: "Search unavailable in this browser."}, {status: 404});
-    if (!operation) return Response.json(research);
+    if (!operation) return Response.json({...research, activity: savedActivity});
     if (operation === "discovery") return Response.json({job: null, research});
   }
   const action = !id ? "draft" : command ?? operation;
@@ -134,7 +141,7 @@ async function demoFetch(path: string, options: RequestInit = {}) {
     return Response.json(comparison);
   }
   const next: Research = await result.json();
-  next.agent_steps = entry?.agent_steps;
+  next.activity = savedActivity;
   persist(next);
   return Response.json(action === "discover" ? {job: {status: "completed"}, research: next} : next);
 }

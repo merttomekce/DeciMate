@@ -22,6 +22,12 @@ The proposal puts React with TypeScript and React Flow in the browser, connected
 
 The application reads candidate state from SQLite and retrieves passage evidence from Qdrant. Link evidence and decisions by stable identifiers so a vector index refresh leaves the decision history intact. Keep agent suggestions behind the application rules and user confirmation gates. These boundaries are a kickoff design derived from the deck.[^proposal]
 
+## Search activity
+
+Conversation shows the latest product search alongside the turn that triggered it. Local discovery polls the owner-scoped job endpoint every half second and resumes an existing job after reload. Public steps contain only names and statuses. Tool arguments and raw agent logs remain private.
+
+For hosted model searches the client requests newline-delimited JSON. The HTTP response carries progress snapshots followed by a result, a browser model request or an error. The browser records the final timeline with the saved search. Specialist outcomes appear when analysis returns. Reloading during a hosted request cannot resume the temporary server job. The sample catalog does not simulate agents.
+
 See [decision model](decision-model.md), [evidence](evidence.md), and [model sessions](model-sessions.md).
 
 [^proposal]: DeciMate Project Proposal, slides 5–9.

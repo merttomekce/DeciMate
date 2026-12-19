@@ -14,7 +14,7 @@ import { WorkspaceIcon } from "./WorkspaceIcon";
 import { useModelConnection } from "./useModelConnection";
 import {
   categoryLabel, chooseResultSource, discoverProducts, draftResearch, listResearch, openResearch, provideCandidateEvidence,
-  recheckCandidate, replyToNeeds, saveBrief, saveDecision, saveSelection, type Brief, type ProductAction,
+  recheckCandidate, replyToNeeds, saveBrief, saveDecision, saveSelection, type Activity, type Brief, type ProductAction,
   type ProvideEvidencePayload, type Research, type ResearchSummary,
 } from "./research";
 import { changePage, stopPageMotion } from "./workspaceMotion";
@@ -22,6 +22,7 @@ import "./styles.css";
 import "./motion.css";
 
 const loadingSaved = "Loading saved research…";
+const searching = "Searching…";
 const savingProduct = "Saving product…";
 const phoneLayout = "(max-width: 740px)";
 const AdminWorkspace = lazy(() => import("./AdminWorkspace"));
@@ -158,7 +159,7 @@ function Workspace({ account, onAccountChange }: {
   const [research, setResearch] = useState<Research | null>(null);
   const [busy, setBusy] = useState<string | null>(loadingSaved);
   const [error, setError] = useState("");
-  const [progress, setProgress] = useState<string | null>(null);
+  const [activity, setActivity] = useState<Activity | null>(null);
   const modelConnection = useModelConnection();
   const visionConnection = useModelConnection("vision");
   const separate = visionConnection.model?.selected;
@@ -233,7 +234,7 @@ function Workspace({ account, onAccountChange }: {
     setResearch(next);
     if (opening) {
       if (window.matchMedia(phoneLayout).matches) setSavedExpanded(false);
-      setProgress(null);
+      setActivity(next.activity ?? null);
     }
     setSessions((previous) => [
       { id: next.id, request: next.request, category: next.brief.category,
@@ -291,12 +292,31 @@ function Workspace({ account, onAccountChange }: {
     }
   }
 
+  // Reattach to an existing local job without submitting a second search.
+  useEffect(() => {
+    if (demo || !research?.activity || research.activity.finished !== undefined) return;
+    const controller = new AbortController();
+    const {signal} = controller;
+    setBusy(searching);
+    void discoverProducts(research, setActivity, true, signal).then(next => {
+      if (!signal.aborted) present(next);
+    }).catch(error => {
+      if (signal.aborted) return;
+      setError(error.message);
+      setActivity(previous => previous && {...previous, failed: true, finished: Date.now()});
+    }).finally(() => {
+      if (!signal.aborted) setBusy(null);
+    });
+    return () => controller.abort();
+  }, [research, present]);
+
   async function findProducts(current: Research) {
-    setProgress(null);
-    await perform("Checking stores and DeciMate second-hand listings…", () =>
-      discoverProducts(current.id, (message) => setProgress(message)),
-    );
-    setProgress(null);
+    const next = await perform(searching, () => discoverProducts(current, setActivity));
+    if (!next) {
+      setActivity(previous => previous && {...previous, failed: true, finished: previous.finished ?? Date.now()});
+    } else {
+      setActivity(next.activity ?? null);
+    }
   }
 
   async function confirmAndFind(current: Research, brief: Brief, version = current.brief_version) {
@@ -328,7 +348,7 @@ function Workspace({ account, onAccountChange }: {
   function clearResearch() {
     if (window.matchMedia(phoneLayout).matches) setSavedExpanded(false);
     setResearch(null);
-    setProgress(null);
+    setActivity(null);
     setError("");
     setLocation(null);
   }
@@ -506,7 +526,7 @@ function Workspace({ account, onAccountChange }: {
               }, true).then(advance)} />}
 
             {research && <ShoppingConversation key={research.id} research={research} modelConnected={connected} {...productActions}
-              status={progress ?? (busy === savingProduct ? null : busy)} error={error} shortlistUrl={shortlistUrl} compareUrl={compareUrl}
+              activity={activity} status={busy === savingProduct || busy === searching ? null : busy} error={error} shortlistUrl={shortlistUrl} compareUrl={compareUrl}
               onReply={async (answer) => {
                 const payload = { answer, turn_count: research.needs_turns.length, brief_version: research.brief_version };
                 const next = await perform("I’m working on your reply…", async () => {

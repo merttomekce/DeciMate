@@ -1,0 +1,51 @@
+.agent-activity {
+  font-size: 0.88rem;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+.agent-activity button {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  width: 100%;
+  gap: 0.35rem;
+  text-align: left;
+  padding: 0.4rem 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text);
+}
+.agent-activity button[aria-expanded="true"] svg { rotate: 90deg; }
+.agent-activity time {
+  margin-inline-start: auto;
+  font-weight: 450;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.agent-activity ol { margin: 0 0 0.5rem 0.6rem; padding: 0; list-style: none; }
+.agent-activity li {
+  display: grid;
+  grid-template-columns: 0.85rem minmax(0, 1fr) auto;
+  gap: 0.5rem;
+  padding: 0.27rem 0;
+  align-items: baseline;
+}
+.agent-activity li::before { content: "–"; }
+.agent-activity li[data-state="completed"]::before { content: "✓"; color: var(--brand); }
+.agent-activity li:is([data-state="unavailable"], [data-state="failed"])::before { content: "!"; }
+.agent-activity li:is([data-state="unavailable"], [data-state="failed"]), .activity-warning { color: var(--pending); }
+.agent-activity li[data-state="running"] { color: var(--text); }
+.agent-activity li[data-state="running"]::before {
+  content: "";
+  width: 0.55rem;
+  height: 0.55rem;
+  border: 2px solid var(--brand);
+  border-right-color: transparent;
+  border-radius: 50%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .agent-activity button svg { transition: rotate 200ms ease; }
+  .agent-activity li { animation: surface-in 220ms ease-out; }
+  .agent-activity li[data-state="running"]::before { animation: activity-spin 850ms linear infinite; }
+  @keyframes activity-spin { to { rotate: 360deg; } }
+}

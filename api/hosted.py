@@ -11,7 +11,8 @@ from typing import Literal
 import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 
@@ -161,7 +162,7 @@ def evidence_specialist(field):
     return collect
 
 
-async def workflow(command, gateway, connection, directory, public_origin="https://decimate-eight.vercel.app"):
+async def workflow(command, gateway, connection, directory, public_origin="https://decimate-eight.vercel.app", emit=None):
     # Reuse the local route handlers and decision graph with an isolated, short-lived store.
     state = command.research
     if command.action != "draft" and (not state or not state.id.isalnum()):
@@ -191,12 +192,19 @@ async def workflow(command, gateway, connection, directory, public_origin="https
             if not state.confirmed:
                 raise HTTPException(409, "Confirm your requirements first.")
             job_id = sources.create_job(state.id, state.brief.category)
+
+            def progress(message):
+                if emit and not gateway.pending:
+                    emit({"current": message, "steps": sources.activity_steps(job_id)})
+
             # Finish before returning. Vercel need not keep a background process alive.
-            await coordinator._execute_job(job_id, state.id, "", connection)
+            await coordinator._execute_job(job_id, state.id, "", connection, on_progress=progress)
             if gateway.pending:
                 raise BrowserCall()
             result = store.get(state.id)[0]
+            steps = sources.activity_steps(job_id)
             if result.discovery_status == "failed" and not result.candidates:
+                progress("Checking for other web sources")
                 discover = build_discovery()
                 if discover is None:
                     raise HTTPException(503, "Live product sources returned no products and web search is not configured.")
@@ -206,6 +214,9 @@ async def workflow(command, gateway, connection, directory, public_origin="https
                     raise HTTPException(502, "Live product sources and web search are temporarily unavailable.") from None
                 if not web_sources:
                     raise HTTPException(502, "Live product sources and web search returned no products.")
+                steps.append({"name": "Web search", "status": "completed"})
+                if emit:
+                    emit({"current": "Checking web results", "steps": steps.copy()})
                 sessions = ModelSessions()
                 token, _ = sessions.connect(connection, None)
                 async def discovered_sources(_brief):
@@ -224,16 +235,18 @@ async def workflow(command, gateway, connection, directory, public_origin="https
                 if web_response.is_error:
                     raise HTTPException(web_response.status_code, "Web search results could not be analyzed.")
                 result = Research.model_validate(web_response.json())
+                result.discovery_status = "completed"
+                result.discovery_error = None
+                steps.append({"name": "Web results", "status": "completed"})
+            if emit:
+                emit({"current": "Preparing product results", "steps": steps})
             with store.engine.connect() as db:
                 rows = db.execute(select(documents).order_by(documents.c.candidate_id,
                                                              documents.c.checked_at, documents.c.id)).mappings()
                 reviews = [(row["candidate_id"], SourceDocument.model_validate(dict(row))) for row in rows]
             signature = source_signature(result.id, reviews) if reviews else None
             return {"value": result, "reviews": reviews, "reviews_signature": signature,
-                    "state_signature": evidence_signature(result), "steps": [
-                {"name": event["agent_name"], "status": event["status"]}
-                for event in reversed(sources.list_agent_events(job_id=job_id))
-            ]}
+                    "state_signature": evidence_signature(result), "steps": steps}
 
         sessions = ModelSessions()
         token, _ = sessions.connect(connection, None)
@@ -262,10 +275,42 @@ async def workflow(command, gateway, connection, directory, public_origin="https
         store.close()
 
 
+async def discovery_stream(command, request):
+    # One queue per HTTP request. Disconnecting also cancels outstanding work.
+    queue = asyncio.Queue()
+
+    async def produce():
+        try:
+            result = await execute(command, request, queue.put_nowait)
+            queue.put_nowait({"result": jsonable_encoder(result)})
+        except HTTPException as exc:
+            queue.put_nowait({"detail": exc.detail})
+        except Exception:
+            queue.put_nowait({"detail": "Search interrupted. Please try again."})
+
+    task = asyncio.create_task(produce())
+    try:
+        while True:
+            event = await queue.get()
+            yield json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n"
+            if "current" not in event:
+                break
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
 @app.post("/api/hosted")
 async def hosted(command: Command, request: Request):
     if request.headers.get("x-decimate-client") != "workspace":
         raise HTTPException(403, "Open the workspace to use a model.")
+    if command.action == "discover" and request.headers.get("accept") == "application/x-ndjson":
+        return StreamingResponse(discovery_stream(command, request), media_type="application/x-ndjson",
+                                 headers={"Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no"})
+    return await execute(command, request)
+
+
+async def execute(command, request, emit=None):
     gateway = Gateway(command.answers)
     try:
         if command.action == "catalog":
@@ -296,7 +341,7 @@ async def hosted(command: Command, request: Request):
 
         with TemporaryDirectory() as directory:
             async with asyncio.timeout(100):
-                return await workflow(command, gateway, connection, Path(directory), str(request.base_url).rstrip("/"))
+                return await workflow(command, gateway, connection, Path(directory), str(request.base_url).rstrip("/"), emit)
     except BrowserCall:
         return {"call": gateway.pending}
     except ImageUnsupported:

@@ -4,6 +4,8 @@ import type { Research } from "./research";
 type Session = { input: ModelInput; status: ModelStatus; deadline: number };
 type Call = { system: string; prompt: string; max_tokens: number };
 export type AgentStep = { name: string; status: string };
+export type Progress = { current: string; steps: AgentStep[] };
+export type ProgressHandler = (progress: Progress) => void;
 type Step = { steps?: AgentStep[]; value?: unknown; call?: Call; reviews?: unknown[]; reviews_signature?: string | null; state_signature?: string | null; detail?: string };
 
 // This module is scoped to one tab. Never serialize the session with research or listings.
@@ -63,11 +65,40 @@ async function local(input: Extract<ModelInput, {mode: "local"}>, call?: Call, p
   return text;
 }
 
-async function send(body: object, signal?: AbortSignal): Promise<Step> {
+async function readDiscovery(stream: ReadableStream<Uint8Array>, report: ProgressHandler): Promise<Step> {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    for (;;) {
+      const {value, done} = await reader.read();
+      if (done) throw new Error("Search stopped before the results arrived. Please retry.");
+      buffer += decoder.decode(value, {stream: true});
+      let end;
+      while ((end = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, end).trim();
+        buffer = buffer.slice(end + 1);
+        if (!line) continue;
+        const event = JSON.parse(line);
+        if (event.detail) throw new Error(event.detail);
+        if (event.result) return event.result;
+        report({current: event.current, steps: event.steps});
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+async function send(body: object, signal?: AbortSignal, report?: ProgressHandler): Promise<Step> {
   const response = await fetch("/api/hosted", {
-    method: "POST", headers: {"Content-Type": "application/json", "X-Decimate-Client": "workspace"},
+    method: "POST", headers: {"Content-Type": "application/json", "X-Decimate-Client": "workspace",
+      Accept: report ? "application/x-ndjson" : "application/json"},
     redirect: "error", cache: "no-store", body: JSON.stringify(body), signal,
   });
+  if (report && response.ok && response.body && response.headers.get("content-type")?.includes("application/x-ndjson")) {
+    return readDiscovery(response.body, report);
+  }
   const answer = await response.json().catch(() => null);
   if (!response.ok || !answer) throw new Error(answer?.detail || "Model request failed. Try again.");
   return answer;
@@ -75,9 +106,14 @@ async function send(body: object, signal?: AbortSignal): Promise<Step> {
 
 async function run(input: ModelInput, action: string, payload: Record<string, unknown>, signal?: AbortSignal,
   research?: Research, reviews?: unknown[], session?: Session, reviewsSignature?: string | null,
-  stateSignature?: string | null) {
+  stateSignature?: string | null, report?: ProgressHandler) {
   const photo = typeof payload.photo === "string" ? payload.photo : undefined;
   const answers: string[] = [];
+  let steps: AgentStep[] = [];
+  const stream = report && ((progress: Progress) => {
+    steps = progress.steps;
+    report(progress);
+  });
   for (;;) {
     if (session && (session.deadline <= Date.now() || !Object.values(sessions).includes(session))) {
       throw new Error("The model session ended. Reconnect in Settings.");
@@ -85,9 +121,10 @@ async function run(input: ModelInput, action: string, payload: Record<string, un
     const step = await send({action, research, reviews, reviews_signature: reviewsSignature,
       state_signature: stateSignature, answers,
       payload: photo && input.mode === "local" ? {} : payload,
-      cloud: input.mode === "cloud" ? input : undefined}, signal);
+      cloud: input.mode === "cloud" ? input : undefined}, signal, stream);
     if (!step.call) return step;
     if (input.mode !== "local" || answers.length >= 24) throw new Error("The model call limit was reached.");
+    report?.({current: "Waiting for your local model", steps});
     const reply = await local(input, step.call, photo, signal);
     if (typeof reply !== "string") throw new Error("No completion returned.");
     answers.push(reply);
@@ -171,9 +208,9 @@ export async function photoRequest(url: URL, options: RequestInit) {
 }
 
 export async function agentRequest(action: string, options: RequestInit, state?: Research,
-  reviews?: unknown[], reviewsSignature?: string | null, stateSignature?: string | null) {
+  reviews?: unknown[], reviewsSignature?: string | null, stateSignature?: string | null, report?: ProgressHandler) {
   const session = active("primary");
   if (!session) throw new Error("Reconnect the primary model in Settings.");
   return run(session.input, action, options.body ? JSON.parse(String(options.body)) : {}, options.signal ?? undefined,
-    state, reviews, session, reviewsSignature, stateSignature);
+    state, reviews, session, reviewsSignature, stateSignature, report);
 }

@@ -292,6 +292,7 @@ class DiscoveryCoordinator:
         job_id = self.scraping_store.create_job(research_id, state.brief.category)
         state.discovery_status = "running"
         state.discovery_job_id = job_id
+        state.discovery_turn_count = len(state.needs_turns)
         state.discovery_error = None
         if not self.store.save(state, revision, owner):
             raise RuntimeError("Research changed concurrently; reload and retry.")
@@ -306,7 +307,13 @@ class DiscoveryCoordinator:
         research_id: str,
         owner: str,
         connection: ModelConnection | None,
+        on_progress: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
+        def progress(message: str) -> None:
+            self.scraping_store.update_job(job_id, progress_message=message)
+            if on_progress:
+                on_progress(message)
+
         seq = 0
         try:
             loaded = self.store.get(research_id, owner)
@@ -314,6 +321,7 @@ class DiscoveryCoordinator:
                 raise RuntimeError("Research session disappeared.")
             state, _ = loaded
 
+            progress("Planning the search")
             # Step 1: Research Planner
             seq += 1
             t0 = utcnow()
@@ -367,6 +375,7 @@ class DiscoveryCoordinator:
                 if adapter is None:
                     continue
                 seq += 1
+                progress(f"Checking {adapter.meta.name}")
                 s_start = utcnow()
                 req_start = client.requests_made
                 budget = RequestBudget(step.max_pages + step.detail_limit + 2)
@@ -465,6 +474,7 @@ class DiscoveryCoordinator:
 
             # Step 3: AI-assisted classification of unmapped fields (strictly guarded)
             seq += 1
+            progress("Organizing product specifications")
             ai_t0 = utcnow()
             ai_used, ai_meta = await classify_unmapped_specs(
                 self.gateway,
@@ -493,6 +503,7 @@ class DiscoveryCoordinator:
 
             # Step 4: Cross-source product matching, deduplication, and deterministic evaluation
             seq += 1
+            progress("Matching products to your requirements")
             eval_t0 = utcnow()
             merged, dupes_merged, conflicts_flagged = merge_normalized_candidates(all_normalized)
 

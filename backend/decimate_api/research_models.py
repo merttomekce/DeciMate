@@ -199,6 +199,7 @@ class Research(BaseModel):
     title: str = ""
     discovery_status: Literal["idle", "running", "completed", "failed"] = "idle"
     discovery_job_id: str | None = None
+    discovery_turn_count: int | None = Field(default=None, ge=0)
     discovery_error: str | None = None
 
     @computed_field

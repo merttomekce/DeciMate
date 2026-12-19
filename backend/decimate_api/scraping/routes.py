@@ -65,6 +65,7 @@ def discovery_user_router(
         job = coordinator.scraping_store.latest_job_for_research(research_id)
         safe_job = None if job is None else {
             "id": job["id"],
+            "steps": coordinator.scraping_store.activity_steps(job["id"]),
             "status": job["status"],
             "progress_message": job["progress_message"],
             "candidates_created": job["candidates_created"],

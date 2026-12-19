@@ -1,16 +1,18 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 
+import { AgentActivity } from "./AgentActivity";
 import { NeedsEditor } from "./NeedsEditor";
 import { SearchSummary } from "./SearchSummary";
 import { ProductOption, type ProductActions } from "./ProductOption";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 import { WorkspaceSelect } from "./WorkspaceSelect";
-import type { Brief, Research } from "./research";
+import type { Activity, Brief, Research } from "./research";
 
 const skipped = { budget: "No maximum", screen: "Any screen size", model: "Skipped", category: "Skipped", revision: "Skipped" };
 
 export function ShoppingConversation({
   research,
+  activity,
   status,
   error,
   modelConnected,
@@ -24,6 +26,7 @@ export function ShoppingConversation({
   ...actions
 }: ProductActions & {
   research: Research;
+  activity: Activity | null;
   status: string | null;
   error: string;
   modelConnected: boolean;
@@ -43,6 +46,8 @@ export function ShoppingConversation({
   const transcript = useRef<HTMLDivElement>(null);
   const editButton = useRef<HTMLButtonElement>(null);
   const { busy } = actions;
+  const activityTurn = Math.min(activity?.turn ?? research.needs_turns.length, research.needs_turns.length);
+  const timeline = activity && <li><AgentActivity key={activity.started} activity={activity} /></li>;
   const pending = Boolean(research.follow_up && !research.needs_exhausted);
   const canSend = !research.needs_exhausted && (modelConnected || pending || research.confirmed);
   const ready = !pending && !research.needs_exhausted && research.brief.category !== "other";
@@ -53,7 +58,7 @@ export function ShoppingConversation({
   useEffect(() => {
     const scrollbox = transcript.current;
     if (scrollbox && stickToLatest.current) scrollbox.scrollTop = scrollbox.scrollHeight;
-  }, [research.needs_turns.length, research.follow_up, status, waiting]);
+  }, [research.needs_turns.length, research.follow_up, status, waiting, activity?.current, activity?.finished]);
 
   async function send(message: string | null) {
     if (message === null) {
@@ -96,16 +101,20 @@ export function ShoppingConversation({
           }}>
           <ol className="chat-transcript">
             <li className="chat-message chat-user"><strong>You</strong><p>{research.request}</p></li>
+            {activityTurn === 0 && timeline}
             {research.needs_turns.map((turn, index) => (
-              <li className="chat-turn" key={index}>
-                {turn.question && <div className="chat-message chat-assistant"><strong>DeciMate</strong><p>{turn.question}</p></div>}
-                <div className="chat-message chat-user"><strong>You</strong><p>{turn.answer ?? skipped[turn.field]}</p></div>
-                {turn.response && (
-                  <div className={index >= openingTurnCount.current ? "chat-message chat-assistant chat-arrival" : "chat-message chat-assistant"}>
-                    <strong>DeciMate</strong><p>{turn.response}</p>
-                  </div>
-                )}
-              </li>
+              <Fragment key={index}>
+                <li className="chat-turn">
+                  {turn.question && <div className="chat-message chat-assistant"><strong>DeciMate</strong><p>{turn.question}</p></div>}
+                  <div className="chat-message chat-user"><strong>You</strong><p>{turn.answer ?? skipped[turn.field]}</p></div>
+                  {turn.response && (
+                    <div className={index >= openingTurnCount.current ? "chat-message chat-assistant chat-arrival" : "chat-message chat-assistant"}>
+                      <strong>DeciMate</strong><p>{turn.response}</p>
+                    </div>
+                  )}
+                </li>
+                {activityTurn === index + 1 && timeline}
+              </Fragment>
             ))}
             {pending && (
               <li className="chat-message chat-assistant" aria-live="polite">
@@ -253,10 +262,6 @@ function ProductResults({
         </div>
       </header>
 
-      {!!research.agent_steps?.length && <details className="agent-steps">
-        <summary>Last search · Agent activity</summary>
-        <ul>{research.agent_steps.map((step, i) => <li key={i}>{step.name} · {step.status}</li>)}</ul>
-      </details>}
       {!research.confirmed && <p className="empty">Products appear here after your requirements are confirmed.</p>}
       {research.confirmed && !research.researched && research.discovery_status !== "running" && (
         <p className="empty">Your requirements are ready for automated product discovery.</p>

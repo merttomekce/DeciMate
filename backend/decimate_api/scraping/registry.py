@@ -579,6 +579,13 @@ class ScrapingStore:
             db.commit()
         return eid
 
+    def activity_steps(self, job_id: str) -> list[dict[str, str]]:
+        """Public timeline. Never serialize admin event payloads, errors or tool arguments."""
+        with Session(self.engine) as db:
+            rows = db.execute(select(AgentEventRow.agent_name, AgentEventRow.status)
+                              .where(AgentEventRow.job_id == job_id).order_by(AgentEventRow.seq))
+            return [{"name": name, "status": status} for name, status in rows]
+
     def list_agent_events(self, *, research_id: str | None = None, job_id: str | None = None, limit: int = 80) -> list[dict[str, Any]]:
         with Session(self.engine) as db:
             q = select(AgentEventRow).order_by(AgentEventRow.started_at.desc(), AgentEventRow.seq.desc()).limit(limit)

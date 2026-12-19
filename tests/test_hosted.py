@@ -26,7 +26,7 @@ class HostedTest(unittest.TestCase):
                                       checked_at=now(), source_url=f"https://shop.example/review/{i}",
                                       text=f"Review number {i}")) for i in range(105)]
 
-        async def no_discovery(*_args):
+        async def no_discovery(*_args, on_progress=None):
             return None
 
         with patch("api.hosted.DiscoveryCoordinator._execute_job", new=no_discovery):
@@ -100,7 +100,7 @@ class HostedTest(unittest.TestCase):
         from unittest.mock import AsyncMock
         from backend.decimate_api.model_connection.research import Source
 
-        async def failed_scrape(coordinator, job_id, research_id, owner, connection):
+        async def failed_scrape(coordinator, job_id, research_id, owner, connection, on_progress=None):
             state, revision = coordinator.store.get(research_id, owner)
             state.discovery_status = "failed"
             coordinator.store.save(state, revision, owner)
@@ -117,6 +117,8 @@ class HostedTest(unittest.TestCase):
             response = self.send("discover", research=state.model_dump(mode="json"), answers=[extraction])
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["value"]["candidates"][0]["model_code"], "55P7L")
+        self.assertEqual(response.json()["value"]["discovery_status"], "completed")
+        self.assertEqual(response.json()["steps"][-1]["name"], "Web results")
         self.assertEqual(response.json()["reviews"][0][1]["kind"], "offer")
         self.assertEqual(response.json()["reviews"][0][1]["source_url"], "https://shop.example/tcl-55p7l")
         self.assertTrue(all(doc[1]["mode"] == "live" for doc in response.json()["reviews"]))
@@ -153,3 +155,21 @@ class HostedTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text[:100])
         self.assertTrue(response.json()["value"]["candidates"])
         self.assertIn("ResearchPlanner", [s["name"] for s in response.json()["steps"]])
+
+        stream = self.client.post("/api/hosted", headers={"Accept": "application/x-ndjson"},
+                                  json={"action": "discover", "research": state.model_dump(mode="json"),
+                                        "answers": ['{"mappings":[]}']})
+        self.assertTrue(stream.headers["content-type"].startswith("application/x-ndjson"))
+        *events, final = [json.loads(line) for line in stream.iter_lines()]
+        self.assertEqual(events[0]["current"], "Planning the search")
+        self.assertTrue(any(e["current"].startswith("Checking ") for e in events))
+        self.assertEqual(final["result"]["steps"], response.json()["steps"])
+        for event in events:
+            self.assertEqual(set(event), {"current", "steps"})
+            for step in event["steps"]:
+                self.assertEqual(set(step), {"name", "status"})
+
+    def test_stream_respects_confirmation(self):
+        result = self.client.post("/api/hosted", headers={"Accept": "application/x-ndjson"},
+                                  json={"action": "discover"})
+        self.assertEqual(list(result.json()), ["detail"])

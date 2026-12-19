@@ -17,6 +17,7 @@ Each decision event should keep the candidate ID, brief revision, relevant condi
 
 | Brief edit or action | Expected map behavior |
 | --- | --- |
+| A single brand is required | Match verified catalog brands exactly, ignoring case. Exclude verified mismatches. Keep missing or conflicting brands in a separate pending group and out of shopping recommendations. Recheck candidates when the brand changes or is cleared. |
 | Budget increases | Recheck eliminations affected by the budget. |
 | Screen size stays fixed | Retain eliminations with a current verified screen-size failure. |
 | A hard condition stays unresolved | Keep the candidate pending until evidence supports a decision. |

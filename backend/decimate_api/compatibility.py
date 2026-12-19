@@ -1,3 +1,4 @@
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from math import isfinite
@@ -96,13 +97,14 @@ def _match_fact_value(need: Requirement, observed_value: str) -> bool | None:
 def _requirement_check(need: Requirement, candidate: Candidate) -> ConstraintCheck:
     facts = _attribute_observations(need, candidate)
     label = need_text(need)
-    if any(fact.verification == "conflicting" for fact in facts):
+    verified = [fact for fact in facts if fact.verification == "verified"]
+    brand_conflict = attribute_key(need.name) == "brand" and len({normalized(f.value) for f in verified}) > 1
+    if brand_conflict or any(fact.verification == "conflicting" for fact in facts):
         return ConstraintCheck(
             constraint="requirements", requirement=need.name, outcome="pending",
             reason=f"{label} has conflicting evidence across sources.",
             evidence_ids=[fact.id for fact in facts],
         )
-    verified = [fact for fact in facts if fact.verification == "verified"]
     outcomes = {_match_fact_value(need, fact.value) for fact in verified}
     observed = ", ".join(dict.fromkeys(fact.value for fact in verified))
     outcome: Literal["pass", "fail", "pending"]
@@ -214,6 +216,20 @@ def resolve_observation(candidate: Candidate, field: EvidenceField, *, at: datet
     return Observation(None, tuple(item.id for item in observations), f"{label} needs verification.")
 
 
+def _repeats_bound(need: Requirement, brief: Brief) -> bool:
+    """Do not require a second feature observation for an identical structured limit."""
+    name = normalized(need.name).replace("_", " ")
+    value = normalized(need.value)
+    if name in {"screen", "screen inches", "min screen inches", "screen size", "display size"}:
+        inches = re.fullmatch(r'(\d+(?:\.\d+)?)\s*(?:inches|inch|in|inç|"|″)?', value)
+        return bool(inches and need.comparison == "at_least" and float(inches[1]) == brief.min_screen_inches)
+    if name in {"budget", "budget try", "price", "price try", "min budget", "max budget"}:
+        amount = re.fullmatch(r"₺?\s*(\d+(?:[,. ]\d{3})*)\s*(?:try|tl|₺)?", value)
+        limit = {"at_most": brief.budget_try, "at_least": brief.min_budget_try}.get(need.comparison)
+        return bool(amount and limit is not None and int(re.sub(r"\D", "", amount[1])) == limit)
+    return False
+
+
 def assess_compatibility(
     brief: Brief, candidate: Candidate, *, at: datetime | None = None,
 ) -> CompatibilityAssessment:
@@ -251,7 +267,8 @@ def assess_compatibility(
         checks.append(ConstraintCheck(
             constraint="screen", outcome=outcome, reason=reason, evidence_ids=list(screen.evidence_ids),
         ))
-    checks.extend(_requirement_check(need, candidate) for need in brief.requirements if need.required)
+    checks.extend(_requirement_check(need, candidate) for need in brief.requirements
+                  if need.required and not _repeats_bound(need, brief))
     outcomes = {check.outcome for check in checks}
     status = "incompatible" if "fail" in outcomes else "pending" if "pending" in outcomes else "eligible"
     return CompatibilityAssessment(candidate_id=candidate.id, status=status, checks=checks)

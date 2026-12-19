@@ -236,7 +236,15 @@ function ProductResults({
   const matches = filtered
     .filter((item) => item.status === "active" || item.status === "shortlisted")
     .sort((first, second) => second.preference_matches.length - first.preference_matches.length);
-  const awaitingEvidence = filtered.filter((item) => item.status === "pending");
+  const unknownBrand: Research["candidates"] = [];
+  const awaitingEvidence: Research["candidates"] = [];
+  for (const item of filtered) {
+    if (item.status !== "pending") continue;
+    const missingBrand = item.evaluations?.some(check =>
+      check.kind === "hard" && check.requirement === "Brand" && check.outcome === "pending");
+    if (missingBrand) unknownBrand.push(item);
+    else awaitingEvidence.push(item);
+  }
   const excluded = filtered.filter((item) => item.status === "eliminated" && !item.dismissed);
   const hidden = filtered.filter((item) => item.dismissed);
   const savedCount = research.candidates.filter((item) => item.on_shortlist).length;
@@ -293,14 +301,17 @@ function ProductResults({
             )}
           </section>
 
-          <section className="results-group" aria-label="Needs checking">
+          {awaitingEvidence.length > 0 && <section className="results-group" aria-label="Needs checking">
             <h3>Needs checking <span className="muted">({awaitingEvidence.length})</span></h3>
-            {awaitingEvidence.length ? (
-              <div className="shopping-products">{awaitingEvidence.map(option)}</div>
-            ) : (
-              <p className="muted">Nothing left to check.</p>
-            )}
-          </section>
+            <div className="shopping-products">{awaitingEvidence.map(option)}</div>
+          </section>}
+
+          {unknownBrand.length > 0 && (
+            <details className="shopping-excluded">
+              <summary>Brand not verified ({unknownBrand.length})</summary>
+              <div className="shopping-products">{unknownBrand.map(option)}</div>
+            </details>
+          )}
 
           {excluded.length > 0 && (
             <details className="shopping-excluded">

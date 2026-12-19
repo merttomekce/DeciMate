@@ -4,6 +4,7 @@ from typing import Literal
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, ValidationError
 
+from backend.decimate_api.chat_controls import apply_brand_control
 from backend.decimate_api.decisions import apply_choice, complete_research, confirm_brief, select_candidate
 from backend.decimate_api.needs_analysis import initialize_needs, pending_field, record_reply
 from backend.decimate_api.research_adapters import FixtureCatalog, extract_demo_brief
@@ -35,6 +36,8 @@ def demo(command: DemoAction):
         if command.action == "needs-reply":
             answer = NeedsAnswer.model_validate(payload)
             field = pending_field(state, answer)
+            if answer.answer and apply_brand_control(state, answer.answer):
+                return state
             reading = extract_demo_brief(answer.answer or "", budget_reply=field == "budget", screen_reply=field == "screen")
             record_reply(state, answer, field, reading)
         elif command.action == "brief":

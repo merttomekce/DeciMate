@@ -78,7 +78,7 @@ export function ProductOption({
   const pending = [...new Set(checks.filter(c => c.kind === "hard" && c.outcome === "pending")
     .map(c => checkName(c.requirement)))];
   const sources = [...new Set(item.source_urls)];
-  const features = item.attributes.filter(a => a.key !== "seller_offer" && a.verification === "verified" && a.value.length < 35)
+  const features = item.attributes.filter(a => a.key !== "seller_offer" && a.key !== "brand" && a.verification === "verified" && a.value.length < 35)
     .map(a => /^(resolution|panel technology|operating system)$/i.test(readable(a.name))
       ? a.value : `${readable(a.name)} ${a.value}`);
   const highlights = [...new Set(features)].slice(0, 3);

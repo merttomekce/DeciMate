@@ -5,6 +5,7 @@ from .budget_intent import normalized
 from .research_models import Brief, Requirement
 
 _NAMES = {
+    "brand": ("marka", "markası"),
     "color": ("colour", "renk", "rengi"),
     "width": ("genişlik", "genişliği", "genislik", "en", "wide"),
     "height": ("yükseklik", "yüksekliği", "yukseklik", "boy", "tall"),

@@ -9,6 +9,7 @@ from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
+from .decisions import refresh_brand_checks
 from .listings import listing_library, listings, refresh_availability
 from .research_models import Research, ResearchSummary, SourceDocument, SourcePassage, now
 from .source_store import (current_source, evidence_documents, prune_expired_live_documents,
@@ -217,6 +218,7 @@ class ResearchStore:
                 return None
             state = Research.model_validate(_buyer_snapshot(row.snapshot))
             refresh_availability(session, state)
+            refresh_brand_checks(state)
             return state, row.revision
 
     def list(self, owner: str = "") -> list[ResearchSummary]:

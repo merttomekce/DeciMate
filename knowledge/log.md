@@ -2,6 +2,8 @@
 
 ## 2026-12-19
 
+- Fixed [brand filtering](concepts/decision-model.md) for explicit single-brand requests and saved catalog results. Repeated price and screen bounds no longer cause duplicate pending checks. Tested brand changes, clearing the restriction and conflicting sources.
+
 - Added [live search activity](concepts/architecture.md#search-activity) to Conversation. Local HTTP tests with delayed simulated sources checked streaming before completion. Browser checks covered progress, resuming a local job, collapse and narrow screens.
 
 - Simplified [product cards](../DESIGN.md#application) in results and the shortlist. Grouped checks and sources in a disclosure and distinguished matches from saved products. Chromium checks used simulated candidate data and action handlers at four widths.

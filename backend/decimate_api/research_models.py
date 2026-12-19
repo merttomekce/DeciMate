@@ -53,6 +53,14 @@ class Requirement(BaseModel):
     required: bool = False
     comparison: Literal["match", "at_most", "at_least"] = "match"
 
+    @model_validator(mode="after")
+    def categorical_brand(self):
+        # Brand identity never has a minimum or maximum, even on older model replies.
+        if self.name.casefold() in {"brand", "marka", "markası"}:
+            self.name = "Brand"
+            self.comparison = "match"
+        return self
+
 
 class Brief(BaseModel):
     category: Category = "other"

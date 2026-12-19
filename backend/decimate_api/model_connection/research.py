@@ -14,6 +14,8 @@ BRIEF_FIELDS = (
     "min_screen_inches (number or null), and preferences (list of strings). "
     "Use use_cases (list of strings) for intended activities. Use requirements (up to 20 objects "
     "with name, value, required, comparison) for color, size, dimensions, memory, materials, or any other stated attribute. "
+    "For a single exclusive brand use name Brand, its exact name as value, required true and comparison match. "
+    "A preferred brand is optional. Do not repeat budget or minimum screen size as attributes. "
     "Keep measurement units in value. Use comparison match, at_most, or at_least. Set required true only for explicit must-haves; "
     "treat unspecified and optional attributes as nonblocking and omit them if not provided. "
     "A minimum price is a lower bound only. Keep the maximum null unless the user states a maximum or a range. "

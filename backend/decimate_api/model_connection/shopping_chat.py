@@ -71,7 +71,13 @@ def shopping_context(research: Research, answer: str, advice: DecisionAdvice | N
                 not item.on_shortlist,
                 item.status == "eliminated", -len(item.preference_matches))
 
-    ranked = sorted((c for c in research.candidates if not c.withdrawn and (
+    only_brand = any(r.name == "Brand" and r.required for r in research.brief.requirements)
+
+    def matches_brand(item: Candidate) -> bool:
+        return not only_brand or any(check.requirement == "Brand" and check.kind == "hard"
+                                     and check.outcome == "pass" for check in item.evaluations)
+
+    ranked = sorted((c for c in research.candidates if not c.withdrawn and matches_brand(c) and (
         research.result_source == "all" or bool(c.listing_id) == (research.result_source == "used")
     )), key=product_order)
     selected = ranked[:8]

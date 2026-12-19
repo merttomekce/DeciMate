@@ -1,14 +1,15 @@
-"""Conversation controls that do not change the product requirements."""
+"""Explicit shopping controls that can be resolved without a model call."""
 import re
 from typing import Literal
 
 from sqlalchemy.engine import Engine
 
 from .budget_intent import normalized
+from .decisions import confirm_brief
 from .listings import refresh_offers
 from .needs_analysis import asks_for_advice, record_advice
 from .research_adapters import extract_demo_brief
-from .research_models import Research
+from .research_models import Requirement, Research
 
 _USED_TR = re.compile(r"\b(?:(?:ikinci|2(?:nci)?)\s*\.?\s*el(?:den|lere|leri|e|ini|in|de|i)?|kullanilmis\w*|az kullanilmis)\b")
 _USED_EN = re.compile(r"\b(?:second[\s-]*hand|pre[\s-]*(?:owned|loved)|previously owned|used(?!\s+(?:to|for|by|in)\b))\b")
@@ -64,7 +65,48 @@ def source_choice(message: str) -> Literal["used", "other", "all"] | None:
     return None
 
 
+def apply_brand_control(research: Research, message: str) -> bool:
+    """Only intercept standalone directives naming a brand from the current results."""
+    if not research.confirmed or research.pending_brief or research.follow_up:
+        return False
+    text = _plain(message).rstrip("! .")
+    if text in {"marka fark etmez", "marka onemli degil", "tum markalari goster", "any brand", "show all brands"}:
+        brand = None
+    else:
+        names = {_plain(c.brand): c.brand for c in research.candidates if c.brand}
+        for candidate in research.candidates:
+            for fact in candidate.attributes:
+                if fact.verification == "verified" and (fact.key == "brand" or _plain(fact.name) in {"brand", "marka"}):
+                    names[_plain(fact.value)] = fact.value
+        match = re.fullmatch(
+            r"(?:(?:sadece|yalnizca|only|show only|show me only) (.+?)(?: marka)?(?: olsun| kalsin| goster| istiyorum)?"
+            r"|(.+?)(?: marka)? (?:disindaki|haricindeki) (?:tum |butun )?(?:secenekleri|markalari|urunleri) (?:ele|eleyelim|kaldir)"
+            r"|(.+?) only)", text,
+        )
+        if not match:
+            return False
+        brand = names.get(next(group for group in match.groups() if group))
+        if not brand:
+            return False
+
+    requirements = [r for r in research.brief.requirements if r.name != "Brand"]
+    if brand:
+        if len(requirements) >= 20:
+            return False
+        requirements.append(Requirement(name="Brand", value=brand, required=True))
+    tr = not re.search(r"\b(?:only|show|any)\b", text)
+    confirm_brief(research, research.brief.model_copy(update={"requirements": requirements}))
+    if brand:
+        reply = f"Yalnızca {brand} ürünlerini gösteriyorum." if tr else f"Showing only {brand} products."
+    else:
+        reply = "Marka sınırını kaldırdım." if tr else "I removed the brand filter."
+    record_advice(research, message, reply)
+    return True
+
+
 def apply_control(engine: Engine, research: Research, owner: str, message: str) -> bool:
+    if apply_brand_control(research, message):
+        return True
     text = _plain(message)
     tr = bool(_USED_TR.search(text) or re.search(r"\b(?:ikinci|2\s*\.?\s*el|sifir|sadece|degis\w*|ayni|boyle|vazgectim|hayir|tum|hepsini|ikisini)\b", text))
     source = source_choice(message)

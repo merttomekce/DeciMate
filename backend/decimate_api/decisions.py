@@ -1,6 +1,6 @@
 from .compatibility import assess_compatibility, build_requirement_evaluations, matching_preferences
 from .research_models import (
-    Brief, Candidate, CandidateStatus, Constraint, DecisionEvent, DecisionRequest,
+    AttributeEvidence, Brief, Candidate, CandidateStatus, Constraint, DecisionEvent, DecisionRequest,
     Evidence, EvidenceField, ManualCandidateRequest, Research, new_id, now,
 )
 
@@ -23,6 +23,8 @@ def is_user_excluded(research: Research, candidate: Candidate) -> bool:
 
 def _evaluate(research: Research, candidate: Candidate) -> None:
     choice = _latest_choice(research, candidate)
+    if any(r.name == "Brand" for r in research.brief.requirements):
+        _restore_catalog_brand(candidate)
     assessment = assess_compatibility(research.brief, candidate)
     failed = [check for check in assessment.checks if check.outcome == "fail"]
     pending = [check for check in assessment.checks if check.outcome == "pending"]
@@ -72,6 +74,37 @@ def _record_evaluation(research: Research, candidate: Candidate) -> None:
             status=candidate.status,
             evidence_ids=_evidence_ids(candidate),
         ))
+
+
+def _restore_catalog_brand(candidate: Candidate) -> None:
+    # Older scraped products stored the structured brand outside attributes.
+    # Require the matching catalog title and an observation on that exact page.
+    brand = candidate.brand
+    if (not brand or not candidate.id.startswith("disc-") or candidate.listing_id
+            or not candidate.product_url or candidate.product_url not in candidate.source_urls
+            or not candidate.name.casefold().startswith(brand.casefold() + " ")
+            or any(a.key == "brand" or a.name.casefold() in {"brand", "marka"} for a in candidate.attributes)):
+        return
+    source = next((a for a in [*candidate.attributes, *candidate.evidence]
+                   if (not isinstance(a, Evidence) or a.mode == "live")
+                   and a.source_url == candidate.product_url and a.source_id
+                   and a.checked_at and a.verification == "verified"), None)
+    if source:
+        candidate.attributes.append(AttributeEvidence(
+            id=candidate.id + "-catalog-brand", key="brand", name="Brand", value=brand,
+            verification="verified", quote=candidate.name[:240], source_id=source.source_id,
+            source_label=source.source_label, source_url=source.source_url, checked_at=source.checked_at,
+        ))
+
+
+def refresh_brand_checks(research: Research) -> None:
+    """Repair old brand evaluations in memory without writing to the database on read."""
+    if not research.confirmed or not any(r.name == "Brand" for r in research.brief.requirements):
+        return
+    for candidate in research.candidates:
+        if not any(e.requirement == "Brand" and e.outcome != "pending" for e in candidate.evaluations):
+            _record_evaluation(research, candidate)
+    _clear_ineligible_selection(research)
 
 
 def confirm_brief(research: Research, brief: Brief) -> None:

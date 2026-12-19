@@ -7,7 +7,7 @@ from urllib.parse import urlparse
 
 from .attributes import attribute_display_label, canonical_attribute_key, normalize_attribute_value
 from ..research_models import SourceDocument
-from .models import NormalizedCandidate, NormalizedOffer, NormalizedSpec, RawProductListing, UnmappedSpec
+from .models import NormalizedCandidate, NormalizedOffer, NormalizedSpec, RawProductListing, RawSpec, UnmappedSpec
 
 
 def normalize_listing(raw: RawProductListing, source_id: str) -> NormalizedCandidate:
@@ -15,7 +15,12 @@ def normalize_listing(raw: RawProductListing, source_id: str) -> NormalizedCandi
     unmapped: list[UnmappedSpec] = []
     seen_specs: set[tuple[str, str, str]] = set()
 
-    for sp in raw.specs:
+    # Adapters extract the catalog brand separately from the specification table.
+    # Retain the original page and observation time for the same evidence rules.
+    specs_to_read = list(raw.specs)
+    if raw.brand and raw.brand.strip():
+        specs_to_read.append(RawSpec(label="Brand", value=raw.brand.strip()))
+    for sp in specs_to_read:
         ckey = canonical_attribute_key(sp.label)
         if ckey and ckey != "price_try":
             display_val, scalar, unit = normalize_attribute_value(ckey, sp.value)

@@ -10,6 +10,8 @@ This document records shared design guidance for the landing page and the applic
 
 ## Application
 
+- In **Your search**, show one value per line with plain labels. Collapse repeated budget and screen limits, preserve different targets, and distinguish must-haves from optional preferences. Keep raw fields available in the admin audit.
+
 - Keep the first request and assistant questions in the left conversation pane after submission. Put editable requirements above interactive recommendations on the right. Keep the composer available for revisions, stack both panes on phones, and leave the opening composer layout in place. Use the decision map in the operator test and audit view.
 - Give the shortlist a dedicated navigation destination. Removing a shortlist item keeps it in chat results. Hide and restore products in the results view. Show evidence and uncertainty beside each result and keep detailed sources in a disclosure.
 - Keep Model settings in the shared workspace shell. Use centered, equally sized controls and compact labels in the collapsed rail. On narrow phones, use icons with accessible names for toolbar actions.

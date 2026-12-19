@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { NeedsEditor } from "./NeedsEditor";
-import { NeedsSummary } from "./NeedsSummary";
+import { SearchSummary } from "./SearchSummary";
 import { ProductOption, type ProductActions } from "./ProductOption";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 import { WorkspaceSelect } from "./WorkspaceSelect";
@@ -170,8 +170,8 @@ export function ShoppingConversation({
       <div className="research-content">
         <section className="panel research-needs" id="research-needs" aria-labelledby="research-needs-title">
           <div className="section-head">
-            <h2 id="research-needs-title">Requirements summary</h2>
-            <button ref={editButton} type="button" disabled={busy || editing} onClick={() => setEditing(true)}>Edit needs</button>
+            <h2 id="research-needs-title">Your search</h2>
+            <button ref={editButton} type="button" disabled={busy || editing} onClick={() => setEditing(true)}>Edit search</button>
           </div>
           {editing ? (
             <>
@@ -190,7 +190,7 @@ export function ShoppingConversation({
             </>
           ) : (
             <>
-              <NeedsSummary brief={research.brief} />
+              <SearchSummary brief={research.brief} />
               {research.budget_conversion && <p className="muted">{research.budget_conversion}</p>}
             </>
           )}

@@ -2,6 +2,8 @@
 
 ## 2026-12-19
 
+- Replaced the shopping summary with [plain search details](../DESIGN.md#application). Matching budget and screen limits appear once. The display leaves the underlying brief and scoring rules unchanged.
+
 - Kept [sidebar icons](../DESIGN.md#workspace-theme) stationary when switching between Research and Second Hand. The history list retains its transition.
 
 ## 2026-12-17

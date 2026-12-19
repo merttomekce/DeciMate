@@ -23,8 +23,8 @@ export function CandidateEvidence({ candidate, researchId }: { candidate: Pick<C
       ))}
       {candidate.attributes.map((item) => <li key={item.id}>
         <div className="evidence-value">
-          <strong>{item.name}</strong>
-          <span>{item.value}{item.verification === "unverified" && " · Unverified"}</span>
+          <strong>{item.name.replaceAll("_", " ")}</strong>
+          <span>{item.value}{item.verification !== "verified" && ` · ${item.verification}`}</span>
         </div>
         <small>{demo ? item.source_label : <a href={item.source_url ?? evidenceLink(researchId, item.id)} target="_blank" rel="noreferrer">{item.source_label}</a>}</small>
         {item.quote && <p className="muted">“{item.quote}”</p>}

@@ -2,6 +2,8 @@
 
 ## 2026-12-19
 
+- Simplified [product cards](../DESIGN.md#application) in results and the shortlist. Grouped checks and sources in a disclosure and distinguished matches from saved products. Chromium checks used simulated candidate data and action handlers at four widths.
+
 - Replaced the shopping summary with [plain search details](../DESIGN.md#application). Matching budget and screen limits appear once. The display leaves the underlying brief and scoring rules unchanged.
 
 - Kept [sidebar icons](../DESIGN.md#workspace-theme) stationary when switching between Research and Second Hand. The history list retains its transition.

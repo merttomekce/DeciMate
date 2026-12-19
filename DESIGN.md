@@ -10,6 +10,8 @@ This document records shared design guidance for the landing page and the applic
 
 ## Application
 
+- In product results, distinguish matches from products the user saved. Lead with the product, price and verified highlights. Show missing or conflicting information beside the result. Keep the checks, correction tools and source links under **Details & sources**.
+
 - In **Your search**, show one value per line with plain labels. Collapse repeated budget and screen limits, preserve different targets, and distinguish must-haves from optional preferences. Keep raw fields available in the admin audit.
 
 - Keep the first request and assistant questions in the left conversation pane after submission. Put editable requirements above interactive recommendations on the right. Keep the composer available for revisions, stack both panes on phones, and leave the opening composer layout in place. Use the decision map in the operator test and audit view.

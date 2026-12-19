@@ -1,9 +1,44 @@
 import { demo } from "./demo";
 import { WorkspaceSelect } from "./WorkspaceSelect";
+import { WorkspaceIcon } from "./WorkspaceIcon";
 import { useState } from "react";
 
 import { CandidateEvidence } from "./CandidateDetails";
-import { evidenceValue, type Candidate, type ProductAction, type ProvideEvidencePayload, type Research } from "./research";
+import { evidenceValue, type Candidate, type ProductAction, type ProvideEvidencePayload, type RequirementEvaluation, type Research } from "./research";
+
+function readable(text: string) {
+  return text.replaceAll("_", " ").replace(/\s+/g, " ").trim();
+}
+
+function checkName(name: string) {
+  const text = readable(name);
+  if (/^(budget|budget try|price try|price)$/i.test(text)) return "Price";
+  if (/^(screen size|screen inches|min screen inches)$/i.test(text)) return "Screen size";
+  return text.replace(/^./, c => c.toUpperCase());
+}
+
+function groupChecks(checks: RequirementEvaluation[]) {
+  const groups = new Map<string, RequirementEvaluation[]>();
+  for (const check of checks) {
+    const name = checkName(check.requirement) + (check.kind === "preference" ? " (optional)" : "");
+    const group = groups.get(name) ?? [];
+    group.push(check);
+    groups.set(name, group);
+  }
+  return groups;
+}
+
+function checkExplanation(check: RequirementEvaluation) {
+  const reason = readable(check.missing_information || check.explanation);
+  return reason.replace(/ needs comparable, verified evidence\.$/, " hasn’t been confirmed by a source.")
+    .replace(/\bat most /gi, "up to ")
+    .replace(/\b(\d+) TRY\b/g, (_, price) => Number(price).toLocaleString("en-US") + " TL");
+}
+
+function sourceName(url: string) {
+  try { return new URL(url).hostname.replace(/^www\./, ""); }
+  catch { return "Source"; }
+}
 
 export interface ProductActions {
   busy: boolean;
@@ -39,19 +74,25 @@ export function ProductOption({
   const canChoose = item.status === "active" || item.status === "shortlisted";
   const price = item.evidence.find((fact) => fact.field === "price_try");
   const screen = item.evidence.find((fact) => fact.field === "screen_inches");
-  const status = item.dismissed
-    ? "Excluded by you"
-    : {
-        active: "Shortlisted (Matches)",
-        pending: "Pending Verification",
-        eliminated: "Excluded",
-        shortlisted: "Shortlisted",
-      }[item.status];
-  const reason = item.status === "active" || item.status === "shortlisted" ? item.note : item.reason;
-  const specChips = item.attributes.filter((a) => a.key !== "seller_offer").slice(0, 5);
-  const pendingEvals = (item.evaluations ?? []).filter((e) => e.outcome === "pending");
-  const hardEvals = (item.evaluations ?? []).filter((e) => e.kind === "hard");
-  const hardPassed = hardEvals.filter((e) => e.outcome === "pass").length;
+  const checks = item.evaluations ?? [];
+  const pending = [...new Set(checks.filter(c => c.kind === "hard" && c.outcome === "pending")
+    .map(c => checkName(c.requirement)))];
+  const sources = [...new Set(item.source_urls)];
+  const features = item.attributes.filter(a => a.key !== "seller_offer" && a.verification === "verified" && a.value.length < 35)
+    .map(a => /^(resolution|panel technology|operating system)$/i.test(readable(a.name))
+      ? a.value : `${readable(a.name)} ${a.value}`);
+  const highlights = [...new Set(features)].slice(0, 3);
+  const conflicts = [...new Set(item.attributes.filter(a => a.verification === "conflicting").map(a => readable(a.name)))];
+  const identifiers = [item.brand, item.model_code].filter(value =>
+    value && !item.name.toLowerCase().includes(value.toLowerCase()));
+  const detailsId = "details-" + item.id;
+  const status = item.dismissed ? "Excluded by you" : selected ? "Your choice" : {
+    pending: "Needs checking", eliminated: "Not a match", active: "Matches your search", shortlisted: "Shortlisted",
+  }[item.status];
+  const fields = pending.map(name => name === "Price" || name === "Screen size" ? name.toLowerCase() : name);
+  const reason = item.status === "pending" && pending.length
+    ? `Verify ${new Intl.ListFormat("en").format(fields)} before choosing.`
+    : !canChoose ? readable(item.reason) : "";
 
   async function submitEvidence(event: React.FormEvent) {
     event.preventDefault();
@@ -75,165 +116,34 @@ export function ProductOption({
   return (
     <article className="shopping-product" data-saved={item.on_shortlist} data-chosen={selected} id={"product-" + item.id} tabIndex={-1} aria-label={item.name}>
       <div className="product-header-row">
-        {item.image_url && (
-          <img src={item.image_url} alt={item.name} className="product-thumb" loading="lazy" />
-        )}
+        {item.image_url && <img src={item.image_url} alt="" className="product-thumb" loading="lazy" />}
         <div className="product-header-copy">
-          <div className="section-head">
-            <div>
-              <h3>{item.name}</h3>
-              {(item.brand || item.model_code) && (
-                <small className="muted">{[item.brand, item.model_code].filter(Boolean).join(" · ")}</small>
-              )}
-            </div>
-            <span className={"state " + item.status}>{selected ? "Your choice" : status}</span>
+          <h3>{item.name}</h3>
+          <div className="product-specs">
+            {identifiers.length > 0 && <span>{identifiers.join(" · ")}</span>}
+            {screen && <span>{evidenceValue(screen)}</span>}
+            {highlights.map(feature => <span key={feature}>{feature}</span>)}
           </div>
-          <p className="product-specs">
-            <strong>{price?.value != null ? evidenceValue(price) : "Price unavailable"}</strong>
-            {item.listing_id ? item.product_url ?
-              <a href={item.product_url + "&research=" + research.id}>Second-hand listing</a> : <span>Withdrawn</span>
-              : item.seller && <span className="muted">Seller: {item.seller}</span>}
-            {screen?.value != null && <span>{evidenceValue(screen)}</span>}
-            {hardEvals.length > 0 && (
-              <span className="muted">
-                {hardPassed}/{hardEvals.length} mandatory checks matched
-              </span>
-            )}
-          </p>
+        </div>
+        <div className="product-price">
+          <strong>{price ? evidenceValue(price) : "Price unavailable"}</strong>
+          {item.listing_id ? item.product_url ?
+            <a href={item.product_url + "&research=" + research.id}>Second-hand listing</a> : <span>Withdrawn</span>
+            : item.seller && <span>{item.seller}</span>}
         </div>
       </div>
-
       {item.listing_id && !item.withdrawn && <small>Condition and specifications are reported by the seller.</small>}
-      {specChips.length > 0 && (
-        <ul className="spec-chip-list">
-          {specChips.map((sp) => (
-            <li key={sp.id} className={sp.verification === "conflicting" ? "spec-chip-conflict" : undefined}>
-              {sp.name}: {sp.value}
-              {sp.verification === "inferred" ? " (inferred)" : sp.verification === "conflicting" ? " (conflicting)" : ""}
-            </li>
-          ))}
-        </ul>
-      )}
-
-      {reason && <p className="muted">{reason}</p>}
-      {item.preference_matches.length > 0 && (
-        <p className="product-preferences">Matches preferences · {item.preference_matches.join(" · ")}</p>
-      )}
-
-      {!item.listing_id && item.source_urls && item.source_urls.length > 0 && (
-        <p className="product-sources-inline">
-          Sources:{" "}
-          {item.source_urls.slice(0, 3).map((url, idx) => {
-            let label = "Source";
-            try {
-              label = new URL(url).hostname.replace(/^www\./, "");
-            } catch {
-              label = "Source";
-            }
-            return (
-              <span key={url}>
-                {idx > 0 ? " · " : ""}
-                <a href={url} target="_blank" rel="noreferrer">
-                  {label}
-                </a>
-              </span>
-            );
-          })}
-        </p>
-      )}
-
-      <details>
-        <summary className="disclosure-action">Price, specs and sources</summary>
-        <CandidateEvidence candidate={item} researchId={research.id} />
-      </details>
-
-      {!demo && item.status === "pending" && (
-        <details open={inspectOpen} onToggle={(e) => setInspectOpen(e.currentTarget.open)}>
-          <summary className="disclosure-action">Resolve or inspect pending evidence</summary>
-          <div className="pending-inspector">
-            <p><strong>Reason:</strong> {item.reason}</p>
-            {pendingEvals.length > 0 && (
-              <ul>
-                {pendingEvals.map((ev) => (
-                  <li key={ev.requirement}>
-                    <strong>{ev.requirement}:</strong> {ev.missing_information || ev.explanation}
-                    {ev.source_urls.length > 0 && (
-                      <>
-                        {" "}
-                        (
-                        {ev.source_urls.map((u, i) => (
-                          <a key={u} href={u} target="_blank" rel="noreferrer">
-                            {i > 0 ? ", " : ""}source
-                          </a>
-                        ))}
-                        )
-                      </>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            )}
-            <div className="actions">
-              {onRecheck && !item.listing_id && (
-                <button type="button" disabled={busy} onClick={() => onRecheck(item.id)}>
-                  Request additional research
-                </button>
-              )}
-              <button type="button" disabled={busy} onClick={() => setInspectOpen(false)}>
-                Keep Pending
-              </button>
-            </div>
-            {onProvideEvidence && (
-              <form className="pending-evidence-form" onSubmit={submitEvidence}>
-                <p><strong>Provide missing specification or source</strong></p>
-                <div className="pending-evidence-grid">
-                  <label>
-                    Type
-                    <WorkspaceSelect value={evField} onValueChange={(value) => setEvField(value as typeof evField)}>
-                      <option value="attribute">Specification attribute</option>
-                      <option value="price_try">Price (TL)</option>
-                      <option value="screen_inches">Screen size (in)</option>
-                    </WorkspaceSelect>
-                  </label>
-                  {evField === "attribute" && (
-                    <label>
-                      Attribute name
-                      <input value={evAttrName} onChange={(e) => setEvAttrName(e.target.value)} placeholder="e.g. HDMI 2.1, RAM" required />
-                    </label>
-                  )}
-                  <label>
-                    Value
-                    <input value={evValue} onChange={(e) => setEvValue(e.target.value)} placeholder="e.g. Yes, 16 GB, 28500" required />
-                  </label>
-                  <label>
-                    Source URL
-                    <input type="url" value={evUrl} onChange={(e) => setEvUrl(e.target.value)} placeholder="https://..." required />
-                  </label>
-                </div>
-                {evError && <p className="error" role="alert">{evError}</p>}
-                <button type="submit" disabled={busy}>Save and re-evaluate</button>
-              </form>
-            )}
-            <div className="pending-exclude-row">
-              <input
-                value={exclReason}
-                onChange={(e) => setExclReason(e.target.value)}
-                placeholder="Optional reason for exclusion"
-                maxLength={200}
-              />
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => onProductAction(item.id, "eliminate", exclReason.trim() || "Excluded by user from pending.")}
-              >
-                Exclude product
-              </button>
-            </div>
-          </div>
-        </details>
-      )}
-
-      <div className="actions">
+      <div className="product-fit">
+        <strong className={"state " + item.status}>{status}</strong>
+        {reason && <span>{reason}</span>}
+        {conflicts.length > 0 && <span>Sources disagree on {conflicts.join(", ")}.</span>}
+        {item.preference_matches.length > 0 && <span>Matches your preferences for {item.preference_matches.map(readable).join(", ")}.</span>}
+      </div>
+      <div className="product-tools">
+        <button className="product-details-toggle" aria-expanded={inspectOpen} aria-controls={detailsId}
+          onClick={() => setInspectOpen(open => !open)}>
+          Details &amp; sources <WorkspaceIcon name="chevron" />
+        </button>
         {item.dismissed ? (
           <button disabled={busy} onClick={() => onProductAction(item.id, "undo")}>Restore to results</button>
         ) : (
@@ -242,7 +152,7 @@ export function ProductOption({
               <button disabled={busy} onClick={() => onProductAction(item.id, "undo")}>Remove from shortlist</button>
             ) : (
               item.status !== "eliminated" && (
-                <button disabled={busy} onClick={() => onProductAction(item.id, "shortlist")}>Add to shortlist</button>
+                <button disabled={busy} onClick={() => onProductAction(item.id, "shortlist")}><WorkspaceIcon name="bookmark" />Add to shortlist</button>
               )
             )}
             {canChoose && (
@@ -261,6 +171,100 @@ export function ProductOption({
             )}
           </>
         )}
+      </div>
+      <div id={detailsId} className="product-breakdown" hidden={!inspectOpen}>
+        {inspectOpen && <>
+          {item.note && <p>{item.note}</p>}
+          {checks.length > 0 && <section>
+            <h4>How it fits</h4>
+            <ul className="product-checks">
+              {Array.from(groupChecks(checks), ([name, group]) => {
+                const failed = group.some(check => check.outcome === "fail");
+                const unknown = group.some(check => check.outcome === "pending");
+                const urls = [...new Set(group.flatMap(check => check.source_urls))];
+                return (
+                  <li key={name}>
+                    <strong>{name}</strong>
+                    <span>{failed ? "Doesn’t match" : unknown ? "Needs checking" : "Matches"}</span>
+                    {[...new Set(group.map(checkExplanation))].map(text => <small key={text}>{text}</small>)}
+                    {urls.map(url => <a key={url} href={url} target="_blank" rel="noreferrer">{sourceName(url)}</a>)}
+                  </li>
+                );
+              })}
+            </ul>
+          </section>}
+          {!demo && item.status === "pending" && (
+            <div className="pending-inspector">
+              <div className="actions">
+                {onRecheck && !item.listing_id && (
+                  <button type="button" disabled={busy} onClick={() => onRecheck(item.id)}>
+                    Check again
+                  </button>
+                )}
+                <button type="button" disabled={busy} onClick={() => setInspectOpen(false)}>
+                  Close details
+                </button>
+              </div>
+              {onProvideEvidence && (
+                <details>
+                  <summary>Add a missing detail</summary>
+                  <form className="pending-evidence-form" onSubmit={submitEvidence}>
+                    <div className="pending-evidence-grid">
+                      <label>
+                        Type
+                        <WorkspaceSelect value={evField} onValueChange={(value) => setEvField(value as typeof evField)}>
+                          <option value="attribute">Feature</option>
+                          <option value="price_try">Price (TL)</option>
+                          <option value="screen_inches">Screen size (in)</option>
+                        </WorkspaceSelect>
+                      </label>
+                      {evField === "attribute" && (
+                        <label>
+                          Feature name
+                          <input value={evAttrName} onChange={(e) => setEvAttrName(e.target.value)} placeholder="e.g. HDMI 2.1, RAM" required />
+                        </label>
+                      )}
+                      <label>
+                        Value
+                        <input value={evValue} onChange={(e) => setEvValue(e.target.value)} placeholder="e.g. Yes, 16 GB, 28500" required />
+                      </label>
+                      <label>
+                        Source URL
+                        <input type="url" value={evUrl} onChange={(e) => setEvUrl(e.target.value)} placeholder="https://..." required />
+                      </label>
+                    </div>
+                    {evError && <p className="error" role="alert">{evError}</p>}
+                    <button type="submit" disabled={busy}>Save and check again</button>
+                  </form>
+                </details>
+              )}
+              <details>
+                <summary>Exclude with a reason</summary>
+                <div className="pending-exclude-row">
+                  <input
+                    value={exclReason}
+                    onChange={(e) => setExclReason(e.target.value)}
+                    aria-label="Reason for exclusion" placeholder="Optional reason for exclusion"
+                    maxLength={200}
+                  />
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => onProductAction(item.id, "eliminate", exclReason.trim() || "Excluded by user from pending.")}
+                  >
+                    Exclude product
+                  </button>
+                </div>
+              </details>
+            </div>
+          )}
+
+          <h4>Specifications and sources</h4>
+          {!item.listing_id && sources.length > 0 && <div className="product-sources-inline">
+            {sources.map((url, i) => <a key={url} href={url} target="_blank" rel="noreferrer">{sourceName(url)} ({i + 1})</a>)}
+          </div>}
+          <CandidateEvidence candidate={item} researchId={research.id} />
+        </>}
       </div>
     </article>
   );

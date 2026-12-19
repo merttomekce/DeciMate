@@ -224,7 +224,7 @@ function ProductResults({
   const used = research.candidates.filter(item => item.listing_id && !item.withdrawn).length;
   const filtered = research.candidates.filter(item =>
     source === "all" || (source === "used" ? item.listing_id && !item.withdrawn : !item.listing_id));
-  const shortlist = filtered
+  const matches = filtered
     .filter((item) => item.status === "active" || item.status === "shortlisted")
     .sort((first, second) => second.preference_matches.length - first.preference_matches.length);
   const awaitingEvidence = filtered.filter((item) => item.status === "pending");
@@ -279,21 +279,21 @@ function ProductResults({
       </p>}
       {filtered.length > 0 && (
         <>
-          <section className="results-group" aria-label="Shortlist">
-            <h3>Shortlist <span className="muted">({shortlist.length})</span></h3>
-            {shortlist.length ? (
-              <div className="shopping-products">{shortlist.map(option)}</div>
+          <section className="results-group" aria-label="Matches">
+            <h3>Matches <span className="muted">({matches.length})</span></h3>
+            {matches.length ? (
+              <div className="shopping-products">{matches.map(option)}</div>
             ) : (
-              <p className="muted">No products have verified evidence for all hard constraints yet.</p>
+              <p className="muted">No confirmed matches yet.</p>
             )}
           </section>
 
-          <section className="results-group" aria-label="Pending">
-            <h3>Pending <span className="muted">({awaitingEvidence.length})</span></h3>
+          <section className="results-group" aria-label="Needs checking">
+            <h3>Needs checking <span className="muted">({awaitingEvidence.length})</span></h3>
             {awaitingEvidence.length ? (
               <div className="shopping-products">{awaitingEvidence.map(option)}</div>
             ) : (
-              <p className="muted">No products are waiting for missing or conflicting specifications.</p>
+              <p className="muted">Nothing left to check.</p>
             )}
           </section>
 

@@ -384,23 +384,23 @@ function Workspace({ account, onAccountChange }: {
             <span className="brand-tooltip" aria-hidden="true">DeciMate</span>
           </button>
           <button className="new-session" aria-current={onMarket && marketParams.has("sell") ? "page" : undefined} title={newLabel} aria-label={newLabel} disabled={!marketMode && !!busy} onClick={startNew}>
-            <WorkspaceIcon key={mode} name="plus" />
+            <WorkspaceIcon name="plus" />
             <span className="new-session-full">{newLabel}</span>
             <span className="new-session-short">{marketMode ? "Sell" : "New"}</span>
           </button>
           <button className="saved-toggle" aria-label={marketMode ? "Second Hand history" : "Research history"} aria-expanded={savedExpanded}
             aria-controls="saved-research" onClick={() => setSavedExpanded((expanded) => !expanded)}>
-            <WorkspaceIcon key={mode} name="folder" />
+            <WorkspaceIcon name="folder" />
             <span className="history-label">History</span>
             <span className="history-chevron"><WorkspaceIcon name="chevron" /></span>
           </button>
           <a className="rail-shortlist" href={marketMode ? marketLink("view=shortlist") : shortlistUrl} aria-label="Shortlist" title="Shortlist"
             aria-current={((!standalone && onShortlistPage) || (onMarket && marketView === "shortlist")) ? "page" : undefined}>
-            <WorkspaceIcon key={mode} name="bookmark" /><span>Shortlist</span>
+            <WorkspaceIcon name="bookmark" /><span>Shortlist</span>
           </a>
           <a className="rail-shortlist" href={marketMode ? marketLink("view=compare") : compareUrl} aria-label="Feature Comparison" title="Feature Comparison"
             aria-current={((!standalone && onComparePage) || (onMarket && marketView === "compare")) ? "page" : undefined}>
-            <WorkspaceIcon key={mode} name="compare" />
+            <WorkspaceIcon name="compare" />
             <span className="rail-label-full" aria-hidden="true">Feature Comparison</span>
             <span className="rail-label-short" aria-hidden="true">Compare</span>
           </a>

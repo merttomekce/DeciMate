@@ -667,11 +667,7 @@ summary { cursor: pointer; font-weight: 650; border-radius: 4px; }
   .mode-panel { transition: transform var(--mode-duration) var(--mode-ease), visibility 0s; }
   .mode-panel[inert] { transition-delay: 0s, var(--mode-duration); }
   .app-shell[data-mode="market"] { --mode-shift: 10px; }
-  .sidebar-header > :is(.saved-toggle, .new-session, .rail-shortlist) > svg,
   .saved-research-content { animation: mode-arrival 315ms var(--rail-ease) backwards; }
-  .sidebar-header .saved-toggle > svg { animation-delay: 35ms; }
-  .sidebar-header .rail-shortlist > svg { animation-delay: 65ms; }
-  .sidebar-header .rail-shortlist:last-child > svg { animation-delay: 95ms; }
   @keyframes mode-arrival {
     from { opacity: 0; transform: translateX(var(--mode-shift)); }
   }

@@ -1,5 +1,9 @@
 # Update log
 
+## 2026-12-19
+
+- Kept [sidebar icons](../DESIGN.md#workspace-theme) stationary when switching between Research and Second Hand. The history list retains its transition.
+
 ## 2026-12-17
 
 - Added hosted Tavily fallback after empty scraping runs, indexed grounded web excerpts for stateless RAG continuation, and indexed local second-hand asking prices and seller statements within the buyer's research. The deployed fallback requires `DECIMATE_TAVILY_API_KEY` in the Vercel environment.

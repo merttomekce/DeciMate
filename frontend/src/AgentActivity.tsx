@@ -5,7 +5,7 @@ import "./agentActivity.css";
 
 const labels: Record<string, string> = {
   ResearchPlanner: "Search plan",
-  AttributeClassifier: "Product specifications",
+  AttributeClassifier: "Extra product details",
   DecisionEngine: "Product matching",
   specifications: "Specification review",
   experiences: "Customer reviews",
@@ -13,6 +13,7 @@ const labels: Record<string, string> = {
 };
 
 const stepStatus: Record<string, string> = {
+  no_products: "No products",
   completed: "Done", failed: "Failed", unavailable: "Unavailable", skipped: "Skipped",
 };
 
@@ -54,6 +55,11 @@ export function AgentActivity({ activity }: { activity: Activity }) {
           <li key={index + name} data-state={status}>
             <span>{labels[name] ?? name.replace(/^Adapter:/, "")}</span>
             <small>{stepStatus[status] ?? status}</small>
+            {name === "AttributeClassifier" && status === "failed" && (
+              <span className="activity-note">
+                The model couldn’t interpret some fields. Specs already identified are still available.
+              </span>
+            )}
           </li>
         ))}
         {running && <li data-state="running"><span>{current}</span></li>}

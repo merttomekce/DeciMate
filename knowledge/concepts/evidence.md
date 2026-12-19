@@ -9,6 +9,12 @@ sources:
 ---
 # Research evidence
 
+## Product discovery
+
+An item in a structured list needs a product type or supporting product data such as an offer or model identifier. A category name and link alone cannot establish a product. The generic HTML fallback checks for a price or an explicit product marker.
+
+For unrecognized fields, the model returns a short mapping from observed labels to known specification keys. Each mapping is checked separately. Values come from the source, and model-assisted assignments remain inferred. Invalid output can trigger one local retry. Cloud connections make a single attempt. The [activity log](architecture.md#search-activity) distinguishes this optional step from product matching.
+
 ## Budget currency
 
 Explicit foreign amounts in chat are converted to whole TRY for the existing Python comparisons. The input supports USD, EUR, GBP, CHF, CAD, AUD and JPY. The backend reads the [ECB reference feed](https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml) without sending the message and caches rates by hour. The saved summary shows the original amount, rate and observation date. If conversion fails, the conversation requests a retry or a TRY amount. Existing offers and the manual editor use TRY.

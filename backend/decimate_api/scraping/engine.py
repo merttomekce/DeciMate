@@ -381,12 +381,14 @@ class DiscoveryCoordinator:
                 budget = RequestBudget(step.max_pages + step.detail_limit + 2)
                 listings: list[RawProductListing] = []
                 notes: list[str] = []
+                empty_result = False
                 status = "operational"
                 error_msg: str | None = None
 
                 try:
                     listings, notes = await adapter.discover(client, src, step, budget)
                     if not listings:
+                        empty_result = True
                         status = "error"
                         error_msg = "; ".join(notes) if notes else "No valid product records extracted."
                     else:
@@ -446,7 +448,7 @@ class DiscoveryCoordinator:
                     step=f"source_scraping:{src.key}",
                     agent_name=f"Adapter:{adapter.meta.name}",
                     parent_step="research_planner",
-                    status="completed" if listings else "failed",
+                    status="completed" if listings else "no_products" if empty_result else "failed",
                     input_data={"source_key": src.key, "method": step.method, "queries": step.queries, "paths": step.paths},
                     output_data={"products_extracted": len(listings), "specs_extracted": spec_count, "notes": notes},
                     tools_called=[f"http.get:{src.key}" if step.method != "api_search" else f"api.search:{src.key}"],
@@ -474,9 +476,9 @@ class DiscoveryCoordinator:
 
             # Step 3: AI-assisted classification of unmapped fields (strictly guarded)
             seq += 1
-            progress("Organizing product specifications")
+            progress("Checking extra product details")
             ai_t0 = utcnow()
-            ai_used, ai_meta = await classify_unmapped_specs(
+            _, ai_meta = await classify_unmapped_specs(
                 self.gateway,
                 connection,
                 state.brief.category,
@@ -493,7 +495,7 @@ class DiscoveryCoordinator:
                 status=ai_meta.get("status", "skipped"),
                 input_data={"candidate_count": len(all_normalized), "target_attributes": plan.target_attributes},
                 output_data=ai_meta,
-                tools_called=["model_gateway.complete"] if ai_used else [],
+                tools_called=["model_gateway.complete"] * ai_meta.get("model_calls", 0),
                 sources_retrieved=[],
                 validation={"rejected_unobserved": ai_meta.get("rejected_unobserved", 0), "mapped": ai_meta.get("mapped", 0)},
                 error=None if ai_meta.get("status") != "failed" else str(ai_meta.get("reason")),

@@ -15,9 +15,9 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, ValidationError
 
 from ..budget_intent import normalized
-from ..model_connection.config import ModelConnection
-from ..model_connection.gateway import ModelGatewayPort, ModelUnavailable
-from .attributes import CANONICAL_ATTRIBUTES, attribute_display_label, canonical_attribute_key, normalize_attribute_value
+from ..model_connection.config import LocalConnection, ModelConnection
+from ..model_connection.gateway import ModelGatewayPort, ModelUnavailable, model_json
+from .attributes import CANONICAL_ATTRIBUTES, attribute_display_label, normalize_attribute_value
 from .models import NormalizedCandidate, NormalizedSpec, UnmappedSpec
 
 
@@ -28,14 +28,35 @@ class AILabelMapping(BaseModel):
 
 
 class AIClassificationOutput(BaseModel):
-    mappings: list[AILabelMapping] = Field(default_factory=list, max_length=60)
+    mappings: dict[str, Any] | list[Any] = Field(max_length=60)
 
 
-def _strip_fence(text: str) -> str:
-    t = text.strip()
-    if t.startswith("```") and t.endswith("```") and "\n" in t:
-        return t.split("\n", 1)[1][:-3].strip()
-    return t
+def _parse_mappings(reply: str, observed: set[str]) -> tuple[dict[str, AILabelMapping], int, int]:
+    """Validate entries independently so a bad field cannot erase unrelated matches."""
+    rows = AIClassificationOutput.model_validate_json(model_json(reply)).mappings
+    if isinstance(rows, dict):
+        rows = [
+            {"raw_label": label, "classification": "spec", "canonical_key": key}
+            for label, key in rows.items()
+        ]
+    valid = {}
+    invalid = unobserved = 0
+    for row in rows:
+        try:
+            mapping = AILabelMapping.model_validate(row)
+        except ValidationError:
+            invalid += 1
+            continue
+        label = normalized(mapping.raw_label)
+        if label not in observed:
+            unobserved += 1
+            continue
+        key = mapping.canonical_key
+        if key is not None and (key not in CANONICAL_ATTRIBUTES or key == "price_try"):
+            invalid += 1
+            continue
+        valid[label] = mapping
+    return valid, invalid, unobserved
 
 
 async def classify_unmapped_specs(
@@ -63,36 +84,35 @@ async def classify_unmapped_specs(
     if not samples:
         return False, {"status": "skipped", "reason": "no_unmapped_fields", "mapped": 0}
 
-    allowed = list(dict.fromkeys([*target_attributes, *(k for k in CANONICAL_ATTRIBUTES if k != "price_try")]))
+    allowed = [k for k in dict.fromkeys([*target_attributes, *CANONICAL_ATTRIBUTES])
+               if k in CANONICAL_ATTRIBUTES and k != "price_try"]
     system = (
-        "Classify raw product field labels for an e-commerce specification table. "
-        "Return JSON matching {\"mappings\": [{\"raw_label\": str, \"classification\": "
-        "\"spec\"|\"feature\"|\"seller_info\"|\"irrelevant\", \"canonical_key\": str|null}]}. "
-        f"For canonical_key, choose ONLY from: {allowed}, or null. Do not invent values or labels. Return JSON only."
+        'Match product field labels to standard specifications. Return only a JSON object '
+        'of the form {"mappings":{"original label":"canonical_key"}}. '
+        'Copy each raw label exactly. Omit unrelated or uncertain fields. '
+        'Do not return values. Use only these keys: ' + json.dumps(allowed)
     )
-    prompt = json.dumps(
-        {
-            "category": category,
-            "raw_fields": [{"raw_label": k, "sample_value": v} for k, v in samples.items()],
-        },
-        ensure_ascii=False,
-    )
-
-    try:
-        raw_reply = await gateway.complete(connection, system, prompt, max_tokens=1200)
-        parsed = AIClassificationOutput.model_validate_json(_strip_fence(raw_reply))
-    except (ModelUnavailable, TimeoutError, ValidationError, ValueError) as exc:
-        return False, {"status": "failed", "reason": type(exc).__name__, "mapped": 0}
-
-    observed_by_folded = {normalized(k): k for k in samples}
-    decisions: dict[str, AILabelMapping] = {}
-    rejected_hallucinations = 0
-    for mapping in parsed.mappings:
-        mf = normalized(mapping.raw_label)
-        if mf not in observed_by_folded:
-            rejected_hallucinations += 1
-            continue
-        decisions[mf] = mapping
+    prompt = json.dumps({"category": category, "raw_fields": samples}, ensure_ascii=False)
+    observed = {normalized(k) for k in samples}
+    # Retry invalid output once on a local model. Never add a paid provider call.
+    attempts = 2 if isinstance(connection, LocalConnection) else 1
+    for attempt in range(1, attempts + 1):
+        meta = {"labels_evaluated": len(samples), "model_calls": attempt, "mapped": 0}
+        try:
+            raw_reply = await gateway.complete(connection, system, prompt, max_tokens=1200)
+            decisions, invalid, unobserved = _parse_mappings(raw_reply, observed)
+        except ValidationError as exc:
+            reason = "invalid_json" if exc.errors()[0]["type"] == "json_invalid" else "invalid_format"
+        except (ModelUnavailable, TimeoutError, ValueError) as exc:
+            return False, {**meta, "status": "failed", "reason": type(exc).__name__}
+        else:
+            meta.update(rejected_invalid=invalid, rejected_unobserved=unobserved)
+            if decisions or not (invalid or unobserved):
+                break
+            reason = "no_valid_mappings"
+        if attempt == attempts:
+            return False, {**meta, "status": "failed", "reason": reason}
+        system += ' Reply with {"mappings":{}} if no fields match. No prose or markdown.'
 
     mapped_count = 0
     ignored_count = 0
@@ -107,10 +127,8 @@ async def classify_unmapped_specs(
             if dec.classification in ("irrelevant", "seller_info"):
                 ignored_count += 1
                 continue
-            key = canonical_attribute_key(dec.canonical_key or "") or (
-                dec.canonical_key if dec.canonical_key in CANONICAL_ATTRIBUTES else None
-            )
-            if key and key != "price_try":
+            key = dec.canonical_key
+            if key:
                 display_val, scalar, unit = normalize_attribute_value(key, u.raw_value)
                 if display_val:
                     sig = (key, display_val.casefold(), u.source_url)
@@ -139,9 +157,8 @@ async def classify_unmapped_specs(
         cand.unmapped = remaining
 
     return True, {
+        **meta,
         "status": "completed",
-        "labels_evaluated": len(samples),
         "mapped": mapped_count,
         "ignored": ignored_count,
-        "rejected_unobserved": rejected_hallucinations,
     }

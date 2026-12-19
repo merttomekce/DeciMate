@@ -141,24 +141,32 @@ class HostedTest(unittest.TestCase):
         from datetime import datetime, timezone
         from unittest.mock import AsyncMock
         from backend.decimate_api.scraping.adapters.akakce import AkakceAdapter
-        from backend.decimate_api.scraping.models import RawProductListing, RawOffer
+        from backend.decimate_api.scraping.models import RawProductListing, RawOffer, RawSpec
 
         url = "https://www.akakce.com/laptop/example.html"
         listing = RawProductListing(source_key="akakce", source_name="Akakce", name="Example Laptop",
                                     url=url, page_url=url, retrieved_at=datetime.now(timezone.utc),
+                                    specs=[RawSpec(label="Tazeleme Oranı", value="120 Hz")],
                                     offers=[RawOffer(price=24000, url=url)])
         adapter.return_value = AkakceAdapter()
         adapter.return_value.discover = AsyncMock(return_value=([listing], []))
         state = Research(request="Laptop under 35000 TL", mode="model", confirmed=True,
                          brief=Brief(category="laptop", budget_try=35000))
-        response = self.send("discover", research=state.model_dump(mode="json"), answers=['{"mappings":[]}'])
+        retry = self.send("discover", research=state.model_dump(mode="json"), answers=["truncated"])
+        self.assertIn("call", retry.json())
+        answers = ["truncated", '{"mappings":{"Tazeleme Oranı":"refresh_rate"}}']
+        response = self.send("discover", research=state.model_dump(mode="json"), answers=answers)
         self.assertEqual(response.status_code, 200, response.text[:100])
         self.assertTrue(response.json()["value"]["candidates"])
         self.assertIn("ResearchPlanner", [s["name"] for s in response.json()["steps"]])
+        self.assertIn({"name": "AttributeClassifier", "status": "completed"}, response.json()["steps"])
+        failed = self.send("discover", research=state.model_dump(mode="json"), answers=["invalid", "invalid"])
+        self.assertIn({"name": "AttributeClassifier", "status": "failed"}, failed.json()["steps"])
+        self.assertTrue(failed.json()["value"]["candidates"])
 
         stream = self.client.post("/api/hosted", headers={"Accept": "application/x-ndjson"},
                                   json={"action": "discover", "research": state.model_dump(mode="json"),
-                                        "answers": ['{"mappings":[]}']})
+                                        "answers": answers})
         self.assertTrue(stream.headers["content-type"].startswith("application/x-ndjson"))
         *events, final = [json.loads(line) for line in stream.iter_lines()]
         self.assertEqual(events[0]["current"], "Planning the search")

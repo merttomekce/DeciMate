@@ -170,7 +170,10 @@ class _CardParser(HTMLParser):
         )
         if self._card_start_depth is None and is_card:
             self._card_start_depth = self._depth
-            self._card = {"href": None, "title": None, "img": None, "texts": []}
+            self._card = {
+                "href": None, "title": None, "img": None,
+                "product_marker": "data-pr" in attr_map or "product" in attr_map.get("itemtype", "").lower(),
+            }
             self._text_buf = []
         if self._card_start_depth is not None:
             if t == "a" and attr_map.get("href"):
@@ -233,5 +236,6 @@ def extract_product_cards(raw_html: str, page_url: str) -> list[dict[str, Any]]:
         img = card.get("img")
         img_url = ("https:" + img) if isinstance(img, str) and img.startswith("//") else (urljoin(page_url, img) if isinstance(img, str) else None)
         seen.add(abs_url)
-        out.append({"name": title, "url": abs_url, "price": price, "image_url": img_url})
+        out.append({"name": title, "url": abs_url, "price": price, "image_url": img_url,
+                    "product_marker": card["product_marker"]})
     return out

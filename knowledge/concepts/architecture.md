@@ -26,6 +26,8 @@ The application reads candidate state from SQLite and retrieves passage evidence
 
 Conversation shows the latest product search alongside the turn that triggered it. Local discovery polls the owner-scoped job endpoint every half second and resumes an existing job after reload. Public steps contain only names and statuses. Tool arguments and raw agent logs remain private.
 
+A source that returns an empty list shows **No products**. An exception during retrieval still shows **Failed**. **Extra product details** refers to the optional classification of [unrecognized fields](evidence.md#product-discovery). If that step fails, matching can still use the specifications extracted directly from sources.
+
 For hosted model searches the client requests newline-delimited JSON. The HTTP response carries progress snapshots followed by a result, a browser model request or an error. The browser records the final timeline with the saved search. Specialist outcomes appear when analysis returns. Reloading during a hosted request cannot resume the temporary server job. The sample catalog does not simulate agents.
 
 See [decision model](decision-model.md), [evidence](evidence.md), and [model sessions](model-sessions.md).

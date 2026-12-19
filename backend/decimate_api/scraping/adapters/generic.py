@@ -148,6 +148,7 @@ class GenericAdapter:
                         aggregator=aggregator,
                     )
                     for c in extract_product_cards(res.text, res.final_url)
+                    if c["price"] is not None or c["product_marker"]
                 ]
             for item in found:
                 if item.url not in seen:

@@ -2,6 +2,8 @@
 
 ## 2026-12-19
 
+- Hardened [specification classification](concepts/evidence.md#product-discovery) against malformed model responses and filtered menu links from discovery. Simulated tests covered retry limits, preservation of source evidence and hosted browser calls. Chromium checks covered the [activity warning](concepts/architecture.md#search-activity) at desktop and mobile widths.
+
 - Fixed [brand filtering](concepts/decision-model.md) for explicit single-brand requests and saved catalog results. Repeated price and screen bounds no longer cause duplicate pending checks. Tested brand changes, clearing the restriction and conflicting sources.
 
 - Added [live search activity](concepts/architecture.md#search-activity) to Conversation. Local HTTP tests with delayed simulated sources checked streaming before completion. Browser checks covered progress, resuming a local job, collapse and narrow screens.

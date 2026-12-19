@@ -285,7 +285,10 @@ def listings_from_itemlist(
             if not isinstance(prod, dict):
                 continue
             ptypes = _types_of(prod)
-            if ptypes and "product" not in ptypes and not prod.get("name"):
+            # Storefronts also publish menus as ItemLists of named links.
+            if "product" not in ptypes and not any(prod.get(k) for k in (
+                "offers", "sku", "mpn", "model", "gtin", "gtin8", "gtin12", "gtin13", "gtin14", "additionalProperty",
+            )):
                 continue
             item = listing_from_product_dict(
                 prod,

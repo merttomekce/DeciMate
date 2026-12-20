@@ -5,7 +5,12 @@ from __future__ import annotations
 import re
 from urllib.parse import urlparse
 
-from .attributes import attribute_display_label, canonical_attribute_key, normalize_attribute_value
+from .attributes import (
+    attribute_display_label,
+    canonical_attribute_key,
+    extract_structured_text_specs,
+    normalize_attribute_value,
+)
 from ..research_models import SourceDocument
 from .models import NormalizedCandidate, NormalizedOffer, NormalizedSpec, RawProductListing, RawSpec, UnmappedSpec
 
@@ -14,6 +19,7 @@ def normalize_listing(raw: RawProductListing, source_id: str) -> NormalizedCandi
     specs: list[NormalizedSpec] = []
     unmapped: list[UnmappedSpec] = []
     seen_specs: set[tuple[str, str, str]] = set()
+    structured_keys: set[str] = set()
 
     # Adapters extract the catalog brand separately from the specification table.
     # Retain the original page and observation time for the same evidence rules.
@@ -36,6 +42,8 @@ def normalize_listing(raw: RawProductListing, source_id: str) -> NormalizedCandi
                 sig = (ckey, display_val.casefold(), raw.page_url)
                 if sig not in seen_specs:
                     seen_specs.add(sig)
+                    if ver == "verified":
+                        structured_keys.add(ckey)
                     specs.append(
                         NormalizedSpec(
                             key=ckey,
@@ -65,9 +73,42 @@ def normalize_listing(raw: RawProductListing, source_id: str) -> NormalizedCandi
             )
         )
 
+    # Extract explicit cosmetics/peripheral specs from unstructured title/description as inferred (never overriding structured data).
+    for label, value in extract_structured_text_specs(raw.name, raw.description):
+        ckey = canonical_attribute_key(label)
+        if not ckey or ckey in structured_keys:
+            continue
+        display_val, scalar, unit = normalize_attribute_value(ckey, value)
+        if not display_val:
+            continue
+        sig = (ckey, display_val.casefold(), raw.page_url)
+        if sig in seen_specs:
+            continue
+        seen_specs.add(sig)
+        specs.append(
+            NormalizedSpec(
+                key=ckey,
+                display_label=attribute_display_label(ckey),
+                display_value=display_val,
+                normalized_value=scalar,
+                unit=unit,
+                raw_name=label,
+                raw_value=value,
+                source_id=source_id,
+                source_label=raw.source_name or raw.source_key,
+                source_url=raw.page_url,
+                checked_at=raw.retrieved_at,
+                verification="inferred",
+                confidence=0.68,
+            )
+        )
+
     offers: list[NormalizedOffer] = []
     seen_offers: set[tuple[float, str, str]] = set()
+    availability = raw.availability
     for off in raw.offers:
+        if not availability and off.availability:
+            availability = off.availability
         if off.price is None or off.price <= 0:
             continue
         cur = (off.currency or "TRY").upper()
@@ -79,9 +120,15 @@ def normalize_listing(raw: RawProductListing, source_id: str) -> NormalizedCandi
         if sig in seen_offers:
             continue
         seen_offers.add(sig)
+        orig_price = float(off.original_price) if off.original_price and off.original_price > 0 else None
+        disc_pct = float(off.discount_pct) if off.discount_pct and 0 < off.discount_pct < 100 else None
+        if orig_price and orig_price > float(off.price) and disc_pct is None:
+            disc_pct = round((1.0 - float(off.price) / orig_price) * 100.0, 1)
         offers.append(
             NormalizedOffer(
                 price_try=float(off.price),
+                original_price_try=orig_price,
+                discount_pct=disc_pct,
                 raw_value=f"{off.price} {cur}",
                 seller=seller,
                 offer_url=offer_url,
@@ -117,6 +164,9 @@ def normalize_listing(raw: RawProductListing, source_id: str) -> NormalizedCandi
         brand=raw.brand,
         model_code=model_code,
         gtin=raw.gtin,
+        category_hint=raw.category_hint,
+        variants=list(dict.fromkeys(v.strip() for v in raw.variants if v and v.strip()))[:30],
+        availability=availability,
         image_url=raw.image_url,
         product_url=raw.url or raw.page_url,
         seller=best_seller,

@@ -578,13 +578,26 @@ export function AdminWebScraping() {
           <div className="scraping-toolbar">
             <label>
               Test category
-              <WorkspaceSelect value={testCategory} onValueChange={(value) => setTestCategory(value)} aria-label="Test category">
+              <input
+                type="text"
+                list="admin-scrape-categories"
+                value={testCategory}
+                onChange={(event) => setTestCategory(event.target.value)}
+                aria-label="Test category"
+                placeholder="e.g. foundation, mascara, mechanical keyboard"
+              />
+              <datalist id="admin-scrape-categories">
                 {categoryOptions.map(([key, label]) => (
                   <option key={key} value={key}>
                     {label}
                   </option>
                 ))}
-              </WorkspaceSelect>
+                <option value="mechanical keyboard">Mechanical keyboard</option>
+                <option value="foundation">Foundation</option>
+                <option value="mascara">Mascara</option>
+                <option value="lipstick">Lipstick</option>
+                <option value="skincare moisturizer">Skincare moisturizer</option>
+              </datalist>
             </label>
             <button type="button" onClick={() => void loadAll()} disabled={loading}>
               {loading ? "Refreshing…" : "Refresh"}

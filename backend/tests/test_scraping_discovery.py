@@ -327,6 +327,28 @@ def _mock_transport_handler(request: httpx.Request) -> httpx.Response:
             },
         )
 
+    if host == "www.amazon.com.tr" and request.url.path == "/robots.txt":
+        return httpx.Response(200, text="User-agent: *\nAllow: /\n")
+    if host == "www.amazon.com.tr" and request.url.path == "/s":
+        return httpx.Response(
+            200,
+            text=(
+                '<div data-asin="B0AMZTV055" data-component-type="s-search-result">'
+                '<h2><span>LG OLED55C4 55 inç 4K Smart TV</span></h2>'
+                '<a href="/lg-oled55c4/dp/B0AMZTV055">Link</a>'
+                '<img class="s-image" src="https://m.media-amazon.com/images/I/oled.jpg" />'
+                '<span class="a-offscreen">45.500,00 TL</span>'
+                '</div>'
+            ),
+            headers={"content-type": "text/html"},
+        )
+    if host == "www.amazon.com.tr" and "/dp/" in request.url.path:
+        return httpx.Response(
+            200,
+            text='<html><body><div id="availability"><span>Stokta var</span></div></body></html>',
+            headers={"content-type": "text/html"},
+        )
+
     return httpx.Response(404, text="Not Found")
 
 
@@ -527,9 +549,11 @@ class AdapterPlannerNormalizationTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, {}, clear=False):
             for k in ("DECIMATE_AMAZON_CREATORS_CREDENTIAL_ID", "DECIMATE_AMAZON_CREATORS_CREDENTIAL_SECRET", "DECIMATE_AMAZON_PARTNER_TAG"):
                 os.environ.pop(k, None)
-            no_creds = await amazon.test_connection(client, amz_src, category="television")
-            self.assertFalse(no_creds["ok"])
-            self.assertEqual(no_creds["status"], "credentials_required")
+            html_mode = await amazon.test_connection(client, amz_src, category="television")
+            self.assertTrue(html_mode["ok"])
+            self.assertEqual(html_mode["status"], "operational")
+            self.assertEqual(html_mode["mode"], "public_html")
+            self.assertEqual(html_mode["listings_found"], 1)
 
         with patch.dict(
             os.environ,
@@ -598,10 +622,11 @@ class AdapterPlannerNormalizationTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("DECIMATE_AMAZON_CREATORS_CREDENTIAL_ID", None)
             plan = plan_discovery(Brief(category="television", budget_try=50000), sources, now=now_dt)
-        self.assertEqual([s.source_key for s in plan.steps], ["akakce"])
+        self.assertEqual([s.source_key for s in plan.steps], ["akakce", "amazon_tr"])
+        self.assertEqual(plan.steps[1].method, "keyword_search")
+        self.assertEqual(plan.steps[1].scraping_strategy, "site_specific")
         reasons = {s.source_key: s.reason for s in plan.skipped}
         self.assertEqual(reasons["disabled"], "disabled")
-        self.assertIn("credentials not configured", reasons["amazon_tr"])
 
         # Variant guard: 55 inch vs 65 inch with similar names must NOT merge
         tv55 = normalize_listing(
@@ -966,12 +991,13 @@ class DiscoveryE2EAndAdminTests(unittest.TestCase):
         self.assertEqual(test_ok.status_code, 200)
         self.assertEqual(test_ok.json()["source"]["availability"], "operational")
 
-        # Amazon credentials gate check via Admin Test
+        # Amazon public HTML check via Admin Test when Creators API credentials are absent
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("DECIMATE_AMAZON_CREATORS_CREDENTIAL_ID", None)
             amz_test = self.admin.post(f"/api/admin/scraping/sources/{sources['amazon_tr']['id']}/test", json={"category": "television"})
         self.assertEqual(amz_test.status_code, 200)
-        self.assertEqual(amz_test.json()["source"]["availability"], "credentials_required")
+        self.assertEqual(amz_test.json()["source"]["availability"], "operational")
+        self.assertEqual(amz_test.json()["report"]["mode"], "public_html")
 
         # Amazon HTML bot check & HTTP 503 temporary unavailability
         amz_html = self.admin.post(

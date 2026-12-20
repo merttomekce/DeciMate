@@ -18,6 +18,8 @@ class RawSpec(BaseModel):
 
 class RawOffer(BaseModel):
     price: float | None = None
+    original_price: float | None = None
+    discount_pct: float | None = None
     currency: str = "TRY"
     seller: str | None = None
     url: str | None = None
@@ -40,6 +42,9 @@ class RawProductListing(BaseModel):
     brand: str | None = None
     model_code: str | None = None
     gtin: str | None = None
+    category_hint: str | None = None
+    variants: list[str] = Field(default_factory=list)
+    availability: str | None = None
     description: str | None = None
     specs: list[RawSpec] = Field(default_factory=list)
     offers: list[RawOffer] = Field(default_factory=list)
@@ -53,6 +58,7 @@ class SourcePlanStep(BaseModel):
     source_key: str
     adapter: str
     method: Literal["category_listing", "keyword_search", "api_search"]
+    scraping_strategy: Literal["general", "site_specific", "official_api"] = "site_specific"
     category: str
     paths: list[str] = Field(default_factory=list)
     queries: list[str] = Field(default_factory=list)
@@ -92,6 +98,8 @@ class NormalizedSpec(BaseModel):
 
 class NormalizedOffer(BaseModel):
     price_try: float
+    original_price_try: float | None = None
+    discount_pct: float | None = None
     raw_value: str
     seller: str | None = None
     offer_url: str | None = None
@@ -117,6 +125,9 @@ class NormalizedCandidate(BaseModel):
     brand: str | None = None
     model_code: str | None = None
     gtin: str | None = None
+    category_hint: str | None = None
+    variants: list[str] = Field(default_factory=list)
+    availability: str | None = None
     image_url: str | None = None
     product_url: str | None = None
     seller: str | None = None
@@ -135,6 +146,12 @@ class SourceExecutionResult(BaseModel):
     source_key: str
     status: str  # ok | partial | blocked | robots_blocked | credentials_missing | error
     method: str | None = None
+    scraping_strategy: str = "site_specific"
+    stage: str = "completed"
+    error_kind: str | None = None
+    duration_ms: int = 0
+    applied_filters: list[str] = Field(default_factory=list)
+    unsupported_filters: list[str] = Field(default_factory=list)
     requests_made: int = 0
     products_discovered: int = 0
     products_extracted: int = 0

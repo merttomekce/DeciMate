@@ -14,11 +14,21 @@ from .base import (
     register_adapter,
 )
 from .cimri import CimriAdapter
+from .eveshop import EveShopAdapter
 from .generic import GenericAdapter
+from .gratis import GratisAdapter
+from .rossmann import RossmannAdapter
+from .sephora_tr import SephoraTrAdapter
+from .watsons import WatsonsAdapter
 
 register_adapter(AkakceAdapter())
 register_adapter(CimriAdapter())
 register_adapter(AmazonTrAdapter())
+register_adapter(GratisAdapter())
+register_adapter(WatsonsAdapter())
+register_adapter(RossmannAdapter())
+register_adapter(SephoraTrAdapter())
+register_adapter(EveShopAdapter())
 register_adapter(GenericAdapter())
 
 __all__ = [
@@ -27,9 +37,14 @@ __all__ = [
     "AkakceAdapter",
     "AmazonTrAdapter",
     "CimriAdapter",
+    "EveShopAdapter",
     "GenericAdapter",
+    "GratisAdapter",
+    "RossmannAdapter",
+    "SephoraTrAdapter",
     "SourceAdapter",
     "SourceConfigRecord",
+    "WatsonsAdapter",
     "get_adapter",
     "list_adapters",
     "register_adapter",

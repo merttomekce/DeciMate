@@ -105,8 +105,31 @@ Run these checks from the repository root.
 
 ```sh
 uv --directory backend run --locked python -m unittest discover -s tests
+backend\.venv\Scripts\python.exe -m unittest discover -s tests
 npm --prefix frontend run build
 ```
+
+## Scraping architecture & supported websites
+
+DeciMate separates **general web scraping** (`GenericAdapter`, `scraping_strategy="general"`) from **site-specific scraping** (`scraping_strategy="site_specific"` and `official_api`). The research planner (`backend/decimate_api/scraping/planner.py`) sends clean product category queries only and keeps filter values (`Brand`, `Color`, `Connectivity`, `Switch type`, cosmetics attributes, price bounds) out of the initial search query. Site-specific adapters discover available filter controls dynamically (`backend/decimate_api/scraping/filters.py`) and record unmatched requirements as `unsupported_filter` so they remain active for deterministic evaluation in `compatibility.py`.
+
+| Source | Adapter | Strategy | Live Status (2026-12-20) & Compliance Notes |
+| --- | --- | --- | --- |
+| Akakçe | `akakce` | `site_specific` | Operational (`HTTP 200`, category paths + `/arama/?q=` for arbitrary categories). Respects `robots.txt` parameter bans. |
+| Amazon Türkiye | `amazon_tr` | `official_api` / `site_specific` | Operational (`public_html` mode via robots-permitted `/s?k=`, dynamic `#s-refinements` filters, `/dp/<ASIN>` detail specs). Uses Creators API v1 automatically when `DECIMATE_AMAZON_CREATORS_*` secrets are configured. |
+| Gratis Türkiye | `gratis` | `site_specific` | Operational (`HTTP 200`, category `...-c-<id>` pages + Product JSON-LD detail enrichment). Never calls disallowed `/search` or `?query=`/`?brand=` params. |
+| Rossmann Türkiye | `rossmann_tr` | `site_specific` | Operational (`HTTP 200`, category pages + dynamic `?filters[...]` facets with disallowed `dir=`/`categoryId=` stripped + detail JSON-LD). |
+| Eve Shop | `eveshop_tr` | `site_specific` | Operational (`HTTP 200`, Shopify predictive search `/search/suggest.json` with 4s spacing to avoid HTML burst 429 limits). |
+| Cimri | `cimri` | `site_specific` | Access restricted (`HTTP 403` Cloudflare verification challenge; `robots.txt` also disallows `/arama` and `/api/`). Stopped without bypass. |
+| Watsons Türkiye | `watsons_tr` | `site_specific` | Access restricted (`HTTP 403` Akamai WAF on `/robots.txt`). Stopped without bypass; adapter ready if access is permitted. |
+| Sephora Türkiye | `sephora_tr` | `site_specific` | Access restricted (`HTTP 403` Akamai WAF on `/robots.txt`). Stopped without bypass; adapter ready if access is permitted. |
+| Custom sites | `generic` | `general` | Dynamically locates JSON-LD `SearchAction` or HTML `<form>` search endpoints without predefined category restrictions. |
+
+### Normalization, cosmetics attributes & adding new adapters
+
+All adapters emit `RawProductListing` records normalized into `NormalizedCandidate` and backward-compatible `Candidate` fields (`brand`, `currency`, `original_price_try`, `discount_pct`, `product_url`, `source_name`, `category`, `variants`, `availability`). Bilingual aliases in `backend/decimate_api/scraping/attributes.py` support general electronics/peripherals (`switch_type`, `keyboard_layout`, `hot_swappable`, `connectivity`) and cosmetics (`shade`, `skin_type`, `coverage`, `finish`, `product_form`, `volume`, `spf`, `ingredients`, `skin_concerns`). Missing values remain `pending` and are never treated as failures or fabricated.
+
+To add a new website: implement the `SourceAdapter` protocol in `backend/decimate_api/scraping/adapters/<site>.py`, register it in `adapters/__init__.py`, and add it via Admin Web Scraping Management (or `DEFAULT_SOURCES` in `scraping/registry.py`). Errors classify cleanly by stage and kind (`connection_error`, `timeout`, `access_restricted`, `robots_blocked`, `empty_results`, `extraction_failure`) so one blocked site never stops other sources.
 
 ## Start here
 

@@ -100,7 +100,7 @@ class AkakceAdapter:
         name="Akakçe Structured Catalog",
         description="Reads robots-permitted Akakçe category pages and detail JSON-LD/spec metadata.",
         access_method="structured_html",
-        supports_categories=["television", "laptop", "smartphone", "headphones", "monitor", "other"],
+        supports_categories=["*"],
         supports_keyword_search=True,
         requires_credentials=False,
         default_config={

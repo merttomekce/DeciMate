@@ -2,9 +2,55 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from pydantic import AwareDatetime, BaseModel, Field, HttpUrl, StringConstraints, computed_field, model_validator
+from pydantic import AwareDatetime, BaseModel, Field, HttpUrl, StringConstraints, computed_field, field_validator, model_validator
 
-Category = Literal["television", "laptop", "monitor", "headphones", "smartphone", "other"]
+_CANONICAL_CATEGORY_ALIASES = {
+    "tv": "television",
+    "tvs": "television",
+    "television": "television",
+    "televisions": "television",
+    "televizyon": "television",
+    "laptop": "laptop",
+    "laptops": "laptop",
+    "notebook": "laptop",
+    "notebooks": "laptop",
+    "dizüstü": "laptop",
+    "dizustu": "laptop",
+    "dizüstü bilgisayar": "laptop",
+    "dizustu bilgisayar": "laptop",
+    "laptoplar": "laptop",
+    "monitor": "monitor",
+    "monitors": "monitor",
+    "monitör": "monitor",
+    "headphone": "headphones",
+    "headphones": "headphones",
+    "earbud": "headphones",
+    "earbuds": "headphones",
+    "kulaklık": "headphones",
+    "kulaklik": "headphones",
+    "kulaklığı": "headphones",
+    "phone": "smartphone",
+    "phones": "smartphone",
+    "smartphone": "smartphone",
+    "smartphones": "smartphone",
+    "telefon": "smartphone",
+    "cep telefonu": "smartphone",
+    "akıllı telefon": "smartphone",
+    "akilli telefon": "smartphone",
+}
+_EMPTY_CATEGORY_TOKENS = {"", "other", "unknown", "product", "item", "ürün", "urun", "none", "n/a"}
+
+
+def normalize_category_name(value: object) -> str:
+    if value is None:
+        return "other"
+    text = " ".join(str(value).strip().split()).casefold()
+    if not text or text in _EMPTY_CATEGORY_TOKENS:
+        return "other"
+    return _CANONICAL_CATEGORY_ALIASES.get(text, text[:80])
+
+
+Category = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 CandidateStatus = Literal["active", "pending", "eliminated", "shortlisted"]
 Constraint = Literal["budget", "screen", "requirements"]
 EvidenceField = Literal["price_try", "screen_inches"]
@@ -70,6 +116,11 @@ class Brief(BaseModel):
     preferences: list[ShortText] = Field(default_factory=list, max_length=12)
     use_cases: list[ShortText] = Field(default_factory=list, max_length=12)
     requirements: list[Requirement] = Field(default_factory=list, max_length=20)
+
+    @field_validator("category", mode="before")
+    @classmethod
+    def normalize_category(cls, value: object) -> str:
+        return normalize_category_name(value)
 
 
 class NeedsReading(BaseModel):
@@ -157,6 +208,13 @@ class Candidate(BaseModel):
     image_url: str | None = None
     seller: ShortText | None = None
     product_url: str | None = None
+    source_name: ShortText | None = None
+    category: Category | None = None
+    currency: str = "TRY"
+    original_price_try: float | None = None
+    discount_pct: float | None = None
+    variants: list[str] = Field(default_factory=list)
+    availability: ShortText | None = None
     source_urls: list[str] = Field(default_factory=list)
     evidence: list[Evidence]
     attributes: list[AttributeEvidence] = Field(default_factory=list)
@@ -237,6 +295,11 @@ class ResearchSummary(BaseModel):
     request: str
     category: Category
     shortlisted: int = 0
+
+    @field_validator("category", mode="before")
+    @classmethod
+    def normalize_category(cls, value: object) -> str:
+        return normalize_category_name(value)
 
 
 class DecisionRequest(BaseModel):

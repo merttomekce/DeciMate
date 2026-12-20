@@ -9,7 +9,11 @@ from ..product_needs import attribute_key, quantity
 from ..research_models import AttributeEvidence, AttributeName, Brief, Candidate, Evidence, EvidenceField, ShortText, now
 
 BRIEF_FIELDS = (
-    "brief keys: category (television, laptop, monitor, headphones, smartphone, or other), "
+    "brief keys: category (a concise lowercase product category or product noun such as television, laptop, "
+    "monitor, headphones, smartphone, gaming keyboard, mechanical keyboard, foundation, mascara, lipstick, "
+    "skincare moisturizer, coffee machine, or any other product; use other ONLY when the user has not named any product yet. "
+    "Keep filter modifiers like brand, color, connectivity, switch type, finish, skin type, or price out of category "
+    "and put them in requirements instead), "
     "min_budget_try (minimum TRY integer or null), budget_try (maximum TRY integer or null), "
     "min_screen_inches (number or null), and preferences (list of strings). "
     "Use use_cases (list of strings) for intended activities. Use requirements (up to 20 objects "

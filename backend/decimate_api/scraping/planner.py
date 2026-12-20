@@ -12,37 +12,61 @@ from .models import DiscoveryPlan, SkippedSourceInfo, SourcePlanStep
 
 _CAT_TERMS: dict[str, tuple[str, str]] = {
     "television": ("televizyon", "smart TV"),
-    "laptop": ("laptop dizüstü bilgisayar", "laptop"),
+    "laptop": ("laptop", "laptop"),
     "smartphone": ("akıllı telefon", "smartphone"),
-    "headphones": ("bluetooth kulaklık", "wireless headphones"),
+    "headphones": ("kulaklık", "headphones"),
     "monitor": ("monitör", "monitor"),
+    "keyboard": ("klavye", "keyboard"),
+    "mechanical keyboard": ("mekanik klavye", "mechanical keyboard"),
+    "gaming keyboard": ("oyuncu klavyesi", "gaming keyboard"),
+    "mouse": ("mouse", "mouse"),
+    "wireless mouse": ("mouse", "mouse"),
+    "foundation": ("fondöten", "foundation"),
+    "concealer": ("kapatıcı", "concealer"),
+    "mascara": ("maskara", "mascara"),
+    "lipstick": ("ruj", "lipstick"),
+    "blush": ("allık", "blush"),
+    "powder": ("pudra", "powder"),
+    "eyeshadow": ("far paleti", "eyeshadow"),
+    "skincare": ("cilt bakımı", "skincare"),
+    "skincare moisturizer": ("nemlendirici", "moisturizer"),
+    "moisturizer": ("nemlendirici", "moisturizer"),
+    "face cream": ("yüz kremi", "face cream"),
+    "shampoo": ("şampuan", "shampoo"),
+    "conditioner": ("saç kremi", "conditioner"),
+    "hair care": ("saç bakımı", "hair care"),
+    "personal care": ("kişisel bakım", "personal care"),
+    "sunscreen": ("güneş kremi", "sunscreen"),
+    "serum": ("cilt serumu", "serum"),
+    "cleanser": ("yüz temizleme jeli", "cleanser"),
+    "eyeliner": ("eyeliner", "eyeliner"),
+    "lip gloss": ("dudak parlatıcısı", "lip gloss"),
+    "lip pencil": ("dudak kalemi", "lip pencil"),
+    "wireless headphones": ("kulaklık", "headphones"),
+    "perfume": ("parfüm", "perfume"),
+    "makeup": ("makyaj", "makeup"),
+    "coffee machine": ("kahve makinesi", "coffee machine"),
+    "office chair": ("ofis koltuğu", "office chair"),
     "other": ("ürün", "product"),
 }
 
 
 def build_category_queries(brief: Brief, max_queries: int = 3) -> list[str]:
-    tr_cat, en_cat = _CAT_TERMS.get(brief.category, (brief.category, brief.category))
-    use_str = " ".join(brief.use_cases[:2]).strip()
-    extra_terms: list[str] = []
-    for req in brief.requirements:
-        canon = canonical_attribute_key(req.name)
-        if canon in ("ram", "storage", "processor", "gpu", "panel_type", "resolution", "refresh_rate", "noise_cancellation"):
-            extra_terms.append(req.value)
-    spec_hint = " ".join(extra_terms[:2]).strip()
-
-    queries: list[str] = []
-    first = " ".join(part for part in (
-        f"{brief.min_screen_inches:g} inç" if brief.min_screen_inches else "",
-        spec_hint,
-        tr_cat,
-        use_str,
-    ) if part).strip()
-    if first:
-        queries.append(first)
-    if brief.budget_try is not None:
-        queries.append(f"{brief.budget_try} TL altı {tr_cat}".strip())
-    queries.append(f"best {en_cat} {use_str}".strip())
-    return list(dict.fromkeys(q for q in queries if q))[:max_queries]
+    """Return ONLY clean product search queries without mixing filter values (color, brand, price, connectivity)."""
+    key = brief.category.casefold().strip()
+    if key in _CAT_TERMS:
+        tr_cat, en_cat = _CAT_TERMS[key]
+        queries = [tr_cat]
+        if en_cat.casefold() != tr_cat.casefold():
+            queries.append(en_cat)
+    else:
+        queries = [brief.category.strip()]
+        # Translate known English product noun suffixes for Turkish retail catalogs
+        for en_term, (tr_term, _) in _CAT_TERMS.items():
+            if len(en_term) >= 4 and en_term in key and tr_term.casefold() != en_term:
+                queries.insert(0, tr_term)
+                break
+    return list(dict.fromkeys(q for q in queries if q and q.casefold() not in {"other", "product", "ürün"}))[:max_queries] or [brief.category]
 
 
 def plan_discovery(
@@ -84,6 +108,23 @@ def plan_discovery(
         if step is None:
             skipped.append(SkippedSourceInfo(source_key=src.key, reason=f"no_method_for_category:{brief.category}"))
             continue
+        if src.adapter == "generic":
+            step.scraping_strategy = "general"
+            step.filters = {}
+        elif step.method == "api_search":
+            step.scraping_strategy = "official_api"
+        else:
+            step.scraping_strategy = "site_specific"
+            if brief.requirements and "requirements" not in step.filters:
+                step.filters["requirements"] = [
+                    {
+                        "name": req.name,
+                        "value": req.value,
+                        "required": req.required,
+                        "comparison": req.comparison,
+                    }
+                    for req in brief.requirements
+                ]
         steps.append(step)
 
     return DiscoveryPlan(

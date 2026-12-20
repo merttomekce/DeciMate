@@ -38,7 +38,10 @@ def demo(command: DemoAction):
             field = pending_field(state, answer)
             if answer.answer and apply_brand_control(state, answer.answer):
                 return state
-            reading = extract_demo_brief(answer.answer or "", budget_reply=field == "budget", screen_reply=field == "screen")
+            reading = extract_demo_brief(
+                answer.answer or "", budget_reply=field == "budget",
+                screen_reply=field == "screen", category_reply=field == "category",
+            )
             record_reply(state, answer, field, reading)
         elif command.action == "brief":
             confirm_brief(state, Brief.model_validate(payload))

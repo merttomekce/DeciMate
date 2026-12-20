@@ -123,7 +123,7 @@ DEFAULT_SOURCES: list[dict[str, Any]] = [
         "adapter": "akakce",
         "enabled": True,
         "is_default": True,
-        "categories": ["television", "laptop", "smartphone", "headphones", "monitor"],
+        "categories": ["*"],
         "access_method": "structured_html",
         "config": {
             "min_interval": 3.0,
@@ -149,7 +149,7 @@ DEFAULT_SOURCES: list[dict[str, Any]] = [
         "adapter": "cimri",
         "enabled": True,
         "is_default": True,
-        "categories": ["television", "laptop", "smartphone", "headphones", "monitor"],
+        "categories": ["*"],
         "access_method": "structured_html",
         "config": {
             "min_interval": 3.5,
@@ -161,11 +161,23 @@ DEFAULT_SOURCES: list[dict[str, Any]] = [
                 "smartphone": "/cep-telefonlari",
                 "headphones": "/kulaklik",
                 "monitor": "/monitor",
+                "keyboard": "/klavye",
+                "mechanical keyboard": "/klavye",
+                "gaming keyboard": "/oyuncu-klavyesi",
+                "mouse": "/mouse",
+                "foundation": "/fondoten",
+                "mascara": "/maskara",
+                "lipstick": "/ruj",
+                "concealer": "/kapatici",
+                "blush": "/allik",
+                "powder": "/pudra",
+                "skincare": "/cilt-bakimi",
+                "perfume": "/parfum",
             },
         },
         "notes": (
             "robots.txt disallows /arama, filter params, and /api/. Only category paths are configured; "
-            "anti-bot verification challenges are reported honestly without bypass."
+            "Cloudflare security challenges (HTTP 403) are reported honestly without bypass."
         ),
     },
     {
@@ -175,12 +187,88 @@ DEFAULT_SOURCES: list[dict[str, Any]] = [
         "adapter": "amazon_tr",
         "enabled": True,
         "is_default": True,
-        "categories": ["television", "laptop", "smartphone", "headphones", "monitor", "other"],
-        "access_method": "official_api",
-        "config": {"marketplace": "www.amazon.com.tr", "max_queries": 2},
+        "categories": ["*"],
+        "access_method": "structured_html",
+        "config": {"marketplace": "www.amazon.com.tr", "max_queries": 1, "min_interval": 3.5, "detail_limit": 3},
         "notes": (
-            "Official Amazon Creators API v1 (OAuth 2.0 + catalog/v1/searchItems). "
-            "Requires DECIMATE_AMAZON_CREATORS_CREDENTIAL_ID, DECIMATE_AMAZON_CREATORS_CREDENTIAL_SECRET, and DECIMATE_AMAZON_PARTNER_TAG."
+            "Uses official Amazon Creators API v1 when credentials are configured "
+            "(DECIMATE_AMAZON_CREATORS_CREDENTIAL_ID/SECRET and DECIMATE_AMAZON_PARTNER_TAG), "
+            "otherwise uses robots-permitted public HTML search (/s?k=), dynamic #s-refinements filters, and /dp/<ASIN> detail specs."
+        ),
+    },
+    {
+        "key": "gratis",
+        "name": "Gratis Türkiye",
+        "base_url": "https://www.gratis.com",
+        "adapter": "gratis",
+        "enabled": True,
+        "is_default": True,
+        "categories": ["*"],
+        "access_method": "structured_html",
+        "config": {"min_interval": 2.5, "max_pages": 1, "detail_limit": 5},
+        "notes": (
+            "robots.txt disallows /search and filter query params (?query=, ?brand=, ?priceRange=, ?finish=). "
+            "Uses permitted category pages (...-c-<id>) and Product JSON-LD detail pages (...-p-<id>)."
+        ),
+    },
+    {
+        "key": "watsons_tr",
+        "name": "Watsons Türkiye",
+        "base_url": "https://www.watsons.com.tr",
+        "adapter": "watsons_tr",
+        "enabled": True,
+        "is_default": True,
+        "categories": ["*"],
+        "access_method": "structured_html",
+        "config": {"min_interval": 3.5, "detail_limit": 4},
+        "notes": (
+            "Site-specific SAP Commerce cosmetics adapter. Live automated HTTP requests are currently "
+            "blocked by Akamai Bot Manager (HTTP 403) and reported honestly as Access restricted without bypass."
+        ),
+    },
+    {
+        "key": "rossmann_tr",
+        "name": "Rossmann Türkiye",
+        "base_url": "https://www.rossmann.com.tr",
+        "adapter": "rossmann_tr",
+        "enabled": True,
+        "is_default": True,
+        "categories": ["*"],
+        "access_method": "structured_html",
+        "config": {"min_interval": 2.5, "max_pages": 1, "detail_limit": 5},
+        "notes": (
+            "robots.txt disallows /catalogsearch/result/*, ?categoryId=, and ?dir=. "
+            "Uses permitted category paths, dynamic ?filters[...]= facets (with dir/categoryId stripped), and Product JSON-LD detail pages."
+        ),
+    },
+    {
+        "key": "sephora_tr",
+        "name": "Sephora Türkiye",
+        "base_url": "https://www.sephora.com.tr",
+        "adapter": "sephora_tr",
+        "enabled": True,
+        "is_default": True,
+        "categories": ["*"],
+        "access_method": "structured_html",
+        "config": {"min_interval": 3.5, "detail_limit": 4},
+        "notes": (
+            "Site-specific SFCC cosmetics adapter with shade swatch extraction. Live automated HTTP requests "
+            "are currently blocked by Akamai Bot Manager (HTTP 403) and reported honestly as Access restricted without bypass."
+        ),
+    },
+    {
+        "key": "eveshop_tr",
+        "name": "Eve Shop",
+        "base_url": "https://www.eveshop.com.tr",
+        "adapter": "eveshop_tr",
+        "enabled": True,
+        "is_default": True,
+        "categories": ["*"],
+        "access_method": "structured_html",
+        "config": {"min_interval": 4.0, "max_queries": 1, "limit": 10},
+        "notes": (
+            "Uses Shopify's robots-permitted predictive search JSON endpoint (/search/suggest.json?q=...&resources[type]=product) "
+            "with polite spacing (4s) to retrieve structured cosmetics listings and avoid HTML burst 429 limits."
         ),
     },
 ]
@@ -256,8 +344,28 @@ class ScrapingStore:
     def ensure_default_sources(self, db: Session) -> list[SourceConfigRecord]:
         ts = utcnow()
         existing = {s.key: s for s in db.scalars(select(SourceRow))}
+        legacy_cats = {"television", "laptop", "smartphone", "headphones", "monitor", "other"}
         for spec in DEFAULT_SOURCES:
             if spec["key"] in existing:
+                row = existing[spec["key"]]
+                # Repair built-in default sources whose adapter drifted to "generic" or legacy config.
+                if row.is_default and row.adapter != spec["adapter"]:
+                    row.adapter = spec["adapter"]
+                    row.access_method = spec["access_method"]
+                    row.availability = "untested"
+                    row.availability_detail = "Adapter restored to dedicated site-specific scraper."
+                    row.last_error = None
+                    row.blocked_until = None
+                    row.consecutive_failures = 0
+                    row.updated_at = ts
+                # Idempotently widen legacy default 5-category lists to ["*"] without overwriting custom edits.
+                cur_cats = set(row.categories or [])
+                if row.is_default and cur_cats and cur_cats.issubset(legacy_cats) and "*" in spec["categories"]:
+                    row.categories = ["*"]
+                    row.updated_at = ts
+                if row.is_default and row.key == "amazon_tr" and row.access_method == "official_api":
+                    row.access_method = "structured_html"
+                    row.updated_at = ts
                 continue
             db.add(
                 SourceRow(

@@ -42,7 +42,7 @@ def build_discovery() -> DiscoverSources | None:
         return None
 
     async def discover(brief: Brief, source_mode: str = "all") -> list[Source]:
-        product = _PRODUCT.get(brief.category)
+        product = _PRODUCT.get(brief.category) or (None if brief.category == "other" else brief.category)
         if product is None:
             return []
         query = f"{product} Türkiye satın al fiyat ürün modeli"

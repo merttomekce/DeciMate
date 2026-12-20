@@ -1,17 +1,35 @@
-"""Official Amazon Creators API v1 adapter for Amazon Türkiye (www.amazon.com.tr)."""
+"""Amazon Türkiye adapter: official Creators API v1 (when credentials exist) and robots-compliant
+public HTML site-specific search/filter/detail extraction (www.amazon.com.tr)."""
 
 from __future__ import annotations
 
+import html as html_lib
 import os
+import re
 import time
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote_plus, urljoin, urlparse
 
 from ...research_models import Brief
-from ..html_parse import parse_price_try
-from ..http import CredentialsMissingError, RequestBudget, ScrapingHttpClient
+from ..filters import apply_discovered_filters, discover_page_filters
+from ..html_parse import parse_price_try, strip_shipping_and_installment_text
+from ..http import (
+    AccessRestrictedError,
+    BudgetExceededError,
+    CredentialsMissingError,
+    NetworkFetchError,
+    RequestBudget,
+    RobotsDisallowedError,
+    ScrapingHttpClient,
+)
 from ..models import RawOffer, RawProductListing, RawSpec, SourcePlanStep
-from .base import AdapterMetadata, SourceConfigRecord, extract_key_value_text_specs
+from .base import (
+    AdapterMetadata,
+    SourceConfigRecord,
+    extract_html_table_specs,
+    extract_key_value_text_specs,
+    rank_listings_for_brief,
+)
 
 DEFAULT_TOKEN_URL = "https://api.amazon.co.uk/auth/o2/token"
 DEFAULT_API_URL = "https://creatorsapi.amazon/catalog/v1/searchItems"
@@ -107,16 +125,204 @@ def _parse_creators_item(item: dict[str, Any], *, source: SourceConfigRecord, re
     )
 
 
+_AMAZON_BLOCK_RE = re.compile(r"validatecaptcha|api-services-support@amazon|robot check|automated access to amazon data", re.I)
+_ASIN_SPLIT_RE = re.compile(r'<div[^>]+data-asin="([A-Z0-9]{10})"[^>]*data-component-type="s-search-result"[^>]*>', re.I)
+_ASIN_SPLIT_ALT_RE = re.compile(r'<div[^>]+data-component-type="s-search-result"[^>]*data-asin="([A-Z0-9]{10})"[^>]*>', re.I)
+_H2_RE = re.compile(r"<h2[^>]*>(.*?)</h2>", re.I | re.S)
+_OFFSCREEN_PRICE_RE = re.compile(r'<span[^>]+class="[^"]*a-offscreen[^"]*"[^>]*>(.*?)</span>', re.I | re.S)
+_STRIKE_PRICE_RE = re.compile(r'data-a-strike="true"[^>]*>.*?<span[^>]+class="[^"]*a-offscreen[^"]*"[^>]*>(.*?)</span>', re.I | re.S)
+_DP_LINK_RE = re.compile(r'href="([^"]*/dp/([A-Z0-9]{10})[^"]*)"', re.I)
+_S_IMG_RE = re.compile(r'<img[^>]+class="[^"]*s-image[^"]*"[^>]+src="([^"]+)"', re.I)
+_TAG_RE = re.compile(r"<[^>]+>")
+_AVAIL_RE = re.compile(r'id="availability"[^>]*>(.*?)</div>', re.I | re.S)
+_BULLETS_RE = re.compile(r'id="feature-bullets"[^>]*>(.*?)</div>', re.I | re.S)
+_LI_RE = re.compile(r"<li[^>]*>(.*?)</li>", re.I | re.S)
+_PO_ROW_RE = re.compile(r'<tr[^>]+class="[^"]*po-[^"]*"[^>]*>(.*?)</tr>', re.I | re.S)
+_TD_RE = re.compile(r"<td[^>]*>(.*?)</td>", re.I | re.S)
+_DETAIL_BULLET_RE = re.compile(r'id="detailBullets_feature_div"[^>]*>(.*?)</div>', re.I | re.S)
+_VAR_SPAN_RE = re.compile(r'id="variation_(?:color|size|style)_name"[^>]*>.*?<span[^>]+class="[^"]*selection[^"]*"[^>]*>(.*?)</span>', re.I | re.S)
+
+
+def _clean_text(fragment: str) -> str:
+    return " ".join(html_lib.unescape(_TAG_RE.sub(" ", fragment)).split())
+
+
+def _is_amazon_blocked(raw_html: str) -> bool:
+    return bool(_AMAZON_BLOCK_RE.search(raw_html[:30_000])) and "s-search-result" not in raw_html[:200_000]
+
+
+def _extract_amazon_search_cards(raw_html: str, *, page_url: str, source: SourceConfigRecord, retrieved_at: Any) -> list[RawProductListing]:
+    base = "https://www.amazon.com.tr"
+    matches = list(_ASIN_SPLIT_RE.finditer(raw_html))
+    if not matches:
+        matches = list(_ASIN_SPLIT_ALT_RE.finditer(raw_html))
+    out: list[RawProductListing] = []
+    seen: set[str] = set()
+    for idx, m in enumerate(matches):
+        asin = m.group(1).upper()
+        if asin in seen:
+            continue
+        start = m.start()
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else min(len(raw_html), start + 18_000)
+        chunk = raw_html[start:end]
+
+        h2_m = _H2_RE.search(chunk)
+        title = _clean_text(h2_m.group(1)) if h2_m else ""
+        if len(title) < 4:
+            continue
+        link_m = _DP_LINK_RE.search(chunk)
+        raw_href = html_lib.unescape(link_m.group(1)) if link_m else f"/dp/{asin}"
+        # Canonicalize clean /dp/<ASIN> URL without tracking query parameters or sponsored redirect hops.
+        dp_url = f"{base}/dp/{asin}"
+        if "/dp/" in raw_href and "/sspa/click" not in raw_href:
+            path_part = urlparse(urljoin(base, raw_href)).path
+            dp_url = f"{base}{path_part}"
+
+        img_m = _S_IMG_RE.search(chunk)
+        img_url = html_lib.unescape(img_m.group(1)) if img_m else None
+
+        strike_m = _STRIKE_PRICE_RE.search(chunk)
+        original_price = parse_price_try(_clean_text(strike_m.group(1))) if strike_m else None
+
+        prices: list[float] = []
+        for pm in _OFFSCREEN_PRICE_RE.finditer(chunk):
+            txt = strip_shipping_and_installment_text(_clean_text(pm.group(1)))
+            if "TL" in txt or "TRY" in txt or "₺" in txt:
+                p = parse_price_try(txt)
+                if p and p >= 5:
+                    prices.append(p)
+        current_price = None
+        if prices:
+            if original_price and len(prices) >= 2:
+                non_strike = [p for p in prices if abs(p - original_price) > 0.01]
+                current_price = non_strike[0] if non_strike else prices[0]
+            else:
+                current_price = prices[0]
+        if original_price and current_price and original_price <= current_price:
+            original_price = None
+
+        brand_guess = title.split()[0] if title.split() and len(title.split()[0]) >= 2 else None
+        offers: list[RawOffer] = []
+        if current_price is not None:
+            offers.append(
+                RawOffer(
+                    price=current_price,
+                    original_price=original_price,
+                    currency="TRY",
+                    seller="Amazon.com.tr",
+                    url=dp_url,
+                )
+            )
+        seen.add(asin)
+        out.append(
+            RawProductListing(
+                source_key=source.key,
+                source_name=source.name,
+                name=title[:240],
+                url=dp_url,
+                page_url=page_url,
+                image_url=img_url,
+                brand=brand_guess,
+                model_code=asin,
+                offers=offers,
+                retrieved_at=retrieved_at,
+                detail_level="listing",
+                aggregator=False,
+            )
+        )
+    return out
+
+
+def _enrich_amazon_detail(item: RawProductListing, raw_html: str, final_url: str, retrieved_at: Any) -> RawProductListing:
+    specs: list[RawSpec] = list(item.specs)
+    seen_sp = {(s.label.casefold(), s.value.casefold()) for s in specs}
+
+    def add_spec(label: str, val: str, origin: str = "structured") -> None:
+        l = label.strip(" :\n\t•-")
+        v = val.strip(" :\n\t")
+        if 1 < len(l) <= 60 and 0 < len(v) <= 160 and (l.casefold(), v.casefold()) not in seen_sp:
+            seen_sp.add((l.casefold(), v.casefold()))
+            specs.append(RawSpec(label=l, value=v, origin="structured" if origin == "structured" else "description_text"))
+
+    # Product overview rows (tr.po-*)
+    for row_m in _PO_ROW_RE.finditer(raw_html):
+        tds = _TD_RE.findall(row_m.group(1))
+        if len(tds) >= 2:
+            add_spec(_clean_text(tds[0]), _clean_text(tds[1]), "structured")
+
+    # Technical spec tables
+    for k, v in [(s.label, s.value) for s in extract_html_table_specs(raw_html)]:
+        if len(k) <= 50 and "müşteri yorum" not in k.casefold() and "en çok satan" not in k.casefold():
+            add_spec(k, v, "structured")
+
+    # Detail bullets
+    db_m = _DETAIL_BULLET_RE.search(raw_html)
+    if db_m:
+        for li in _LI_RE.findall(db_m.group(1)):
+            txt = _clean_text(li)
+            if ":" in txt:
+                k, _, v = txt.partition(":")
+                if 1 < len(k.strip()) <= 50 and v.strip():
+                    add_spec(k, v, "structured")
+
+    # Feature bullets -> description
+    desc = item.description
+    b_m = _BULLETS_RE.search(raw_html)
+    if b_m:
+        bullets = [_clean_text(li) for li in _LI_RE.findall(b_m.group(1))]
+        bullets = [b for b in bullets if len(b) >= 4][:6]
+        if bullets:
+            desc = " | ".join(bullets)
+            for sp in extract_key_value_text_specs("\n".join(bullets)):
+                add_spec(sp.label, sp.value, "description_text")
+
+    avail = item.availability
+    av_m = _AVAIL_RE.search(raw_html)
+    if av_m:
+        av_txt = _clean_text(av_m.group(1))
+        if av_txt:
+            avail = av_txt[:120]
+
+    variants = list(item.variants)
+    for vm in _VAR_SPAN_RE.finditer(raw_html):
+        vt = _clean_text(vm.group(1))
+        if vt and vt not in variants:
+            variants.append(vt)
+
+    offers = list(item.offers)
+    if not offers:
+        pm = _OFFSCREEN_PRICE_RE.search(raw_html)
+        if pm:
+            p = parse_price_try(_clean_text(pm.group(1)))
+            if p and p >= 5:
+                offers.append(RawOffer(price=p, currency="TRY", seller="Amazon.com.tr", url=final_url, availability=avail))
+    elif avail and not offers[0].availability:
+        offers[0] = offers[0].model_copy(update={"availability": avail})
+
+    return item.model_copy(
+        update={
+            "page_url": final_url,
+            "retrieved_at": retrieved_at,
+            "description": desc,
+            "specs": specs,
+            "offers": offers,
+            "availability": avail,
+            "variants": variants[:20],
+            "detail_level": "detail",
+        }
+    )
+
+
 class AmazonTrAdapter:
     meta = AdapterMetadata(
         key="amazon_tr",
-        name="Amazon Türkiye (Creators API)",
-        description="Official Amazon Creators API v1 catalog search (OAuth 2.0 client_credentials; does not scrape Amazon HTML).",
-        access_method="official_api",
-        supports_categories=["television", "laptop", "smartphone", "headphones", "monitor", "other"],
+        name="Amazon Türkiye",
+        description="Uses official Creators API v1 when credentials are configured, or robots-compliant public HTML search/filter/detail extraction.",
+        access_method="structured_html",
+        supports_categories=["*"],
         supports_keyword_search=True,
-        requires_credentials=True,
-        default_config={"marketplace": "www.amazon.com.tr", "max_queries": 2},
+        requires_credentials=False,
+        default_config={"marketplace": "www.amazon.com.tr", "max_queries": 1, "min_interval": 3.5, "detail_limit": 3},
     )
 
     def __init__(self) -> None:
@@ -129,18 +335,17 @@ class AmazonTrAdapter:
         ptag = ((source.config or {}).get("partner_tag") or os.environ.get("DECIMATE_AMAZON_PARTNER_TAG", "")).strip()
         return cid, csec, ptag
 
+    def _has_api_creds(self, source: SourceConfigRecord) -> bool:
+        cid, csec, ptag = self._creds(source)
+        return bool(cid and csec and ptag)
+
     def allowed_hosts(self, source: SourceConfigRecord) -> set[str]:
         base_host = (urlparse(source.base_url).hostname or "www.amazon.com.tr").lower()
-        return {base_host, "www.amazon.com.tr", "api.amazon.co.uk", "creatorsapi.amazon"}
+        return {base_host, "www.amazon.com.tr", "amazon.com.tr", "api.amazon.co.uk", "creatorsapi.amazon"}
 
     def credentials_status(self, source: SourceConfigRecord) -> tuple[bool, str | None]:
-        cid, csec, ptag = self._creds(source)
-        if cid and csec and ptag:
-            return True, None
-        return (
-            False,
-            "Amazon Creators API credentials not configured (set DECIMATE_AMAZON_CREATORS_CREDENTIAL_ID, DECIMATE_AMAZON_CREATORS_CREDENTIAL_SECRET, and DECIMATE_AMAZON_PARTNER_TAG).",
-        )
+        # Public HTML search (/s?k=...) is permitted by amazon.com.tr/robots.txt when Creators API credentials are absent.
+        return True, None
 
     def plan_step(
         self,
@@ -150,18 +355,41 @@ class AmazonTrAdapter:
         detail_limit: int,
     ) -> SourcePlanStep | None:
         cfg = source.config or {}
-        max_q = max(1, min(int(cfg.get("max_queries", 2)), 3))
-        filters: dict[str, Any] = {}
-        if brief.budget_try is not None:
-            filters["maxPrice"] = int(brief.budget_try * 100)
+        if self._has_api_creds(source):
+            max_q = max(1, min(int(cfg.get("max_queries", 2)), 3))
+            filters: dict[str, Any] = {}
+            if brief.budget_try is not None:
+                filters["maxPrice"] = int(brief.budget_try * 100)
+            return SourcePlanStep(
+                source_key=source.key,
+                adapter=self.meta.key,
+                method="api_search",
+                scraping_strategy="official_api",
+                category=brief.category,
+                queries=queries[:max_q] or [brief.category],
+                filters=filters,
+                detail_limit=detail_limit,
+            )
+        d_limit = max(1, min(int(cfg.get("detail_limit", 3)), detail_limit, 4))
+        html_filters: dict[str, Any] = {
+            "budget_try": brief.budget_try,
+            "min_budget_try": brief.min_budget_try,
+            "min_screen_inches": brief.min_screen_inches,
+            "requirements": [
+                {"name": r.name, "value": r.value, "required": r.required, "comparison": r.comparison}
+                for r in brief.requirements
+            ],
+        }
         return SourcePlanStep(
             source_key=source.key,
             adapter=self.meta.key,
-            method="api_search",
+            method="keyword_search",
+            scraping_strategy="site_specific",
             category=brief.category,
-            queries=queries[:max_q] or [brief.category],
-            filters=filters,
-            detail_limit=detail_limit,
+            queries=queries[:1] or [brief.category],
+            filters=html_filters,
+            max_pages=1,
+            detail_limit=d_limit,
         )
 
     async def _bearer(self, client: ScrapingHttpClient, hosts: set[str], cid: str, csec: str) -> str:
@@ -183,6 +411,89 @@ class AmazonTrAdapter:
         self._token_expires_at = now_ts + int(data.get("expires_in") or 3600)
         return tok
 
+    async def _discover_html(
+        self,
+        client: ScrapingHttpClient,
+        source: SourceConfigRecord,
+        step: SourcePlanStep,
+        budget: RequestBudget,
+    ) -> tuple[list[RawProductListing], list[str]]:
+        cfg = source.config or {}
+        min_interval = max(float(cfg.get("min_interval", 3.5)), 2.5)
+        hosts = self.allowed_hosts(source)
+        base = source.base_url.rstrip("/")
+        clean_query = (step.queries[0] if step.queries else step.category).strip()
+        search_url = f"{base}/s?k={quote_plus(clean_query)}"
+        notes: list[str] = []
+
+        # Stage 1: Search
+        res = await client.get(search_url, allowed_hosts=hosts, min_interval=min_interval, budget=budget)
+        if _is_amazon_blocked(res.text):
+            raise AccessRestrictedError("Amazon Türkiye returned a CAPTCHA / automated-access challenge.", res.final_url, res.status, stage="search")
+
+        active_html = res.text
+        active_url = res.final_url
+        retrieved_at = res.retrieved_at
+
+        # Stage 2: Dynamic filter discovery & application on #s-refinements
+        if step.filters.get("requirements") or step.filters.get("budget_try") or step.filters.get("min_budget_try"):
+            groups = discover_page_filters(active_html, active_url)
+
+            def _allow_amazon(url: str) -> bool:
+                return urlparse(url).hostname in hosts
+
+            f_res = apply_discovered_filters(step.filters, groups, active_url, allow_url=_allow_amazon)
+            for af in f_res.applied_filters:
+                notes.append(f"applied_filter:{af}")
+            for uf in f_res.unsupported_filters:
+                notes.append(f"unsupported_filter:{uf}")
+            if f_res.filtered_url and await client.can_fetch(f_res.filtered_url, allowed_hosts=hosts):
+                try:
+                    filtered_res = await client.get(f_res.filtered_url, allowed_hosts=hosts, min_interval=min_interval, budget=budget)
+                    if not _is_amazon_blocked(filtered_res.text):
+                        active_html = filtered_res.text
+                        active_url = filtered_res.final_url
+                        retrieved_at = filtered_res.retrieved_at
+                    else:
+                        notes.append("Filtered results page presented verification challenge; using initial search results.")
+                except (BudgetExceededError, RobotsDisallowedError, NetworkFetchError, AccessRestrictedError) as exc:
+                    notes.append(f"Skipped filtered fetch: {exc}")
+
+        # Stage 3: Listing extraction
+        listings = _extract_amazon_search_cards(active_html, page_url=active_url, source=source, retrieved_at=retrieved_at)
+        if not listings:
+            notes.append("Amazon Türkiye search page returned HTTP 200 with 0 extractable product cards.")
+            return [], notes
+
+        # Stage 4: Polite detail page enrichment (/dp/<ASIN>)
+        by_url = {item.url: item for item in listings}
+        top = rank_listings_for_brief(
+            listings,
+            step.filters.get("budget_try"),
+            step.filters.get("min_screen_inches"),
+            step.queries,
+            step.detail_limit,
+        ) if step.detail_limit > 0 else []
+        for item in top:
+            if not item.url or "/dp/" not in item.url:
+                continue
+            try:
+                d_res = await client.get(item.url, allowed_hosts=hosts, min_interval=min_interval, budget=budget)
+            except (BudgetExceededError, RobotsDisallowedError) as exc:
+                notes.append(f"Stopped detail fetches: {exc}")
+                break
+            except NetworkFetchError as exc:
+                notes.append(f"Skipped detail page ({item.url}): {exc}")
+                continue
+            except AccessRestrictedError:
+                notes.append("Detail page returned access restriction; keeping listing results.")
+                break
+            if _is_amazon_blocked(d_res.text):
+                notes.append("Detail page presented verification challenge; keeping listing results.")
+                break
+            by_url[item.url] = _enrich_amazon_detail(item, d_res.text, d_res.final_url, d_res.retrieved_at)
+        return list(by_url.values()), notes
+
     async def discover(
         self,
         client: ScrapingHttpClient,
@@ -190,9 +501,8 @@ class AmazonTrAdapter:
         step: SourcePlanStep,
         budget: RequestBudget,
     ) -> tuple[list[RawProductListing], list[str]]:
-        ok, err = self.credentials_status(source)
-        if not ok:
-            raise CredentialsMissingError(err or "Amazon Creators API credentials required.")
+        if step.method != "api_search" or not self._has_api_creds(source):
+            return await self._discover_html(client, source, step, budget)
         cid, csec, ptag = self._creds(source)
         api_url = os.environ.get("DECIMATE_AMAZON_CREATORS_API_URL", DEFAULT_API_URL)
         marketplace = str((source.config or {}).get("marketplace") or "www.amazon.com.tr")
@@ -232,7 +542,23 @@ class AmazonTrAdapter:
         product_url: str,
         budget: RequestBudget,
     ) -> RawProductListing | None:
-        return None
+        if "/dp/" not in product_url:
+            return None
+        cfg = source.config or {}
+        res = await client.get(product_url, allowed_hosts=self.allowed_hosts(source), min_interval=max(float(cfg.get("min_interval", 3.5)), 2.5), budget=budget)
+        if _is_amazon_blocked(res.text):
+            raise AccessRestrictedError("Amazon Türkiye product page presented verification challenge.", res.final_url, res.status, stage="detail")
+        placeholder = RawProductListing(
+            source_key=source.key,
+            source_name=source.name,
+            name="Product",
+            url=res.final_url,
+            page_url=res.final_url,
+            retrieved_at=res.retrieved_at,
+            aggregator=False,
+        )
+        enriched = _enrich_amazon_detail(placeholder, res.text, res.final_url, res.retrieved_at)
+        return None if not enriched.specs and not enriched.offers else enriched
 
     async def test_connection(
         self,
@@ -241,30 +567,47 @@ class AmazonTrAdapter:
         category: str = "television",
         query: str | None = None,
     ) -> dict[str, Any]:
-        ok, err = self.credentials_status(source)
-        if not ok:
+        if self._has_api_creds(source):
+            step = SourcePlanStep(
+                source_key=source.key,
+                adapter=self.meta.key,
+                method="api_search",
+                scraping_strategy="official_api",
+                category=category,
+                queries=[query or category],
+                detail_limit=3,
+            )
+            listings, notes = await self.discover(client, source, step, RequestBudget(3))
             return {
-                "ok": False,
-                "status": "credentials_required",
+                "ok": len(listings) > 0,
+                "status": "operational" if listings else "error",
                 "robots_allowed": True,
-                "listings_found": 0,
-                "sample_products": [],
-                "error": err,
+                "mode": "official_api",
+                "url": os.environ.get("DECIMATE_AMAZON_CREATORS_API_URL", DEFAULT_API_URL),
+                "listings_found": len(listings),
+                "sample_products": [
+                    {"name": x.name, "brand": x.brand, "price": min((o.price for o in x.offers if o.price), default=None), "url": x.url, "specs_count": len(x.specs)}
+                    for x in listings[:5]
+                ],
+                "error": None if listings else "; ".join(notes),
             }
         step = SourcePlanStep(
             source_key=source.key,
             adapter=self.meta.key,
-            method="api_search",
+            method="keyword_search",
+            scraping_strategy="site_specific",
             category=category,
             queries=[query or category],
-            detail_limit=3,
+            detail_limit=0,
         )
-        listings, notes = await self.discover(client, source, step, RequestBudget(3))
+        listings, notes = await self._discover_html(client, source, step, RequestBudget(2))
         return {
             "ok": len(listings) > 0,
             "status": "operational" if listings else "error",
             "robots_allowed": True,
-            "url": os.environ.get("DECIMATE_AMAZON_CREATORS_API_URL", DEFAULT_API_URL),
+            "mode": "public_html",
+            "http_status": client.last_fetch_meta.get("status"),
+            "url": f"{source.base_url.rstrip('/')}/s?k={quote_plus(query or category)}",
             "listings_found": len(listings),
             "sample_products": [
                 {"name": x.name, "brand": x.brand, "price": min((o.price for o in x.offers if o.price), default=None), "url": x.url, "specs_count": len(x.specs)}

@@ -94,6 +94,12 @@ def merge_normalized_candidates(items: list[NormalizedCandidate]) -> tuple[list[
             target.image_url = item.image_url
         if not target.product_url and item.product_url:
             target.product_url = item.product_url
+        if not target.category_hint and item.category_hint:
+            target.category_hint = item.category_hint
+        if not target.availability and item.availability:
+            target.availability = item.availability
+        if item.variants:
+            target.variants = list(dict.fromkeys([*target.variants, *item.variants]))[:30]
 
         existing_specs = {(s.key, s.display_value.casefold(), s.source_url) for s in target.specs}
         for sp in item.specs:

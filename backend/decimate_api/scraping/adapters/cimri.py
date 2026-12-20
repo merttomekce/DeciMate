@@ -15,7 +15,14 @@ from ...research_models import Brief
 from ..html_parse import extract_jsonld_objects, extract_next_data, extract_product_cards, parse_price_try
 from ..http import AccessRestrictedError, BudgetExceededError, NetworkFetchError, RequestBudget, RobotsDisallowedError, ScrapingHttpClient
 from ..models import RawOffer, RawProductListing, RawSpec, SourcePlanStep
-from .base import AdapterMetadata, SourceConfigRecord, listing_from_product_jsonld, listings_from_itemlist, rank_listings_for_brief
+from .base import (
+    AdapterMetadata,
+    SourceConfigRecord,
+    extract_html_table_specs,
+    listing_from_product_jsonld,
+    listings_from_itemlist,
+    rank_listings_for_brief,
+)
 
 DEFAULT_CATEGORY_PATHS: dict[str, str] = {
     "television": "/televizyon",
@@ -23,6 +30,29 @@ DEFAULT_CATEGORY_PATHS: dict[str, str] = {
     "smartphone": "/cep-telefonlari",
     "headphones": "/kulaklik",
     "monitor": "/monitor",
+    "keyboard": "/klavye",
+    "mechanical keyboard": "/klavye",
+    "gaming keyboard": "/oyuncu-klavyesi",
+    "mouse": "/mouse",
+    "wireless mouse": "/mouse",
+    "foundation": "/fondoten",
+    "fondöten": "/fondoten",
+    "mascara": "/maskara",
+    "maskara": "/maskara",
+    "lipstick": "/ruj",
+    "ruj": "/ruj",
+    "concealer": "/kapatici",
+    "kapatıcı": "/kapatici",
+    "blush": "/allik",
+    "allık": "/allik",
+    "powder": "/pudra",
+    "pudra": "/pudra",
+    "skincare": "/cilt-bakimi",
+    "skincare moisturizer": "/nemlendirici-krem",
+    "moisturizer": "/nemlendirici-krem",
+    "face cream": "/yuz-kremi",
+    "shampoo": "/sampuan",
+    "perfume": "/parfum",
 }
 
 
@@ -105,7 +135,7 @@ class CimriAdapter:
         name="Cimri Category Reader",
         description="Robots-compliant category reader for Cimri (reports anti-bot challenges without bypass).",
         access_method="structured_html",
-        supports_categories=["television", "laptop", "smartphone", "headphones", "monitor"],
+        supports_categories=["*"],
         supports_keyword_search=False,
         requires_credentials=False,
         default_config={
@@ -183,6 +213,12 @@ class CimriAdapter:
                 source_key=source.key, source_name=source.name, page_url=detail.final_url,
                 retrieved_at=detail.retrieved_at, aggregator=True)
             if product:
+                extra_specs = extract_html_table_specs(detail.text)
+                if extra_specs:
+                    seen_sp = {(s.label.casefold(), s.value.casefold()) for s in product.specs}
+                    for sp in extra_specs:
+                        if (sp.label.casefold(), sp.value.casefold()) not in seen_sp:
+                            product.specs.append(sp)
                 if not product.offers:
                     product.offers = item.offers
                 if not product.image_url:

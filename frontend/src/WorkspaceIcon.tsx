@@ -12,6 +12,7 @@ const shapes = {
   chevron: <path d="m9 6 6 6-6 6" />,
   arrowUp: <path d="m6 12 6-6 6 6m-6-6v13" />,
   arrowLeft: <path d="m12 6-6 6 6 6m-6-6h13" />,
+  external: <><path d="M14 4h6v6" /><path d="M10 14 20 4" /><path d="M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5" /></>,
   brief: <><path d="M7 3.5h7l4 4V20H7a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z M14 3.5v4h4M9 11h6m-6 4h6" /></>,
   candidates: <><rect x="9" y="3" width="6" height="5" rx="1.2" /><rect x="2.5" y="15" width="6" height="5" rx="1.2" /><rect x="15.5" y="15" width="6" height="5" rx="1.2" /><path d="M12 8v3.5m-6.5 3.5v-3.5h13V15" /></>,
   compare: <><rect x="4" y="5" width="6" height="14" rx="1.25" /><rect x="14" y="5" width="6" height="14" rx="1.25" /></>,

@@ -11,6 +11,57 @@ from urllib.parse import urljoin
 
 _JSONLD_RE = re.compile(r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', re.I | re.S)
 _NEXT_DATA_RE = re.compile(r'<script[^>]+id=["\']__NEXT_DATA__["\'][^>]*>(.*?)</script>', re.I | re.S)
+_SHIPPING_NOISE_RE = re.compile(
+    r"\d[\d.,]*\s*(?:TL|TRY|₺)\s*(?:ve\s+)?(?:üzeri|üstü)\s+kargo[^.!,\n]*|"
+    r"kargo\s*(?:ücreti|bedeli)?\s*[:=]?\s*\d[\d.,]*\s*(?:TL|TRY|₺)|"
+    r"\d+\s*x\s*\d[\d.,]*\s*(?:TL|TRY|₺)",
+    re.I,
+)
+
+
+def strip_shipping_and_installment_text(text: str) -> str:
+    return _SHIPPING_NOISE_RE.sub(" ", text)
+
+
+def extract_nextjs_products(raw_html: str, page_url: str) -> list[dict[str, Any]]:
+    """Extract product dicts from Next.js __NEXT_DATA__ across arbitrary storefronts."""
+    nd = extract_next_data(raw_html)
+    if not nd:
+        return []
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def _walk(node: Any) -> None:
+        if isinstance(node, dict):
+            title = node.get("title") or node.get("name") or node.get("productTitle")
+            slug = node.get("url") or node.get("slug") or node.get("handle") or node.get("path")
+            price = parse_price_try(
+                node.get("discountedPrice") or node.get("salePrice") or node.get("minPrice") or node.get("price")
+            )
+            if isinstance(title, str) and len(title.strip()) >= 4 and price and isinstance(slug, str) and slug.strip():
+                abs_u = urljoin(page_url, slug.strip())
+                if abs_u.startswith(("http://", "https://")) and abs_u not in seen:
+                    seen.add(abs_u)
+                    img = node.get("imageUrl") or node.get("image")
+                    img_u = urljoin(page_url, str(img)) if isinstance(img, str) and img.strip() else None
+                    orig = parse_price_try(node.get("originalPrice") or node.get("listPrice") or node.get("compareAtPrice"))
+                    brand = node.get("brandName") or (node.get("brand") if isinstance(node.get("brand"), str) else None)
+                    out.append({
+                        "name": title.strip(),
+                        "url": abs_u,
+                        "price": price,
+                        "original_price": orig if orig and orig > price else None,
+                        "image_url": img_u,
+                        "brand": brand.strip() if isinstance(brand, str) and brand.strip() else None,
+                    })
+            for v in node.values():
+                _walk(v)
+        elif isinstance(node, list):
+            for elem in node:
+                _walk(elem)
+
+    _walk(nd)
+    return out
 
 
 def extract_jsonld_objects(raw_html: str) -> list[dict[str, Any]]:
@@ -155,6 +206,8 @@ class _CardParser(HTMLParser):
         self._card: dict[str, Any] = {}
         self._in_anchor = False
         self._anchor_text: list[str] = []
+        self._in_heading = False
+        self._heading_text: list[str] = []
         self._text_buf: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -162,28 +215,39 @@ class _CardParser(HTMLParser):
         attr_map = {k.lower(): (v or "") for k, v in attrs}
         t = tag.lower()
         cls = attr_map.get("class", "").lower()
-        is_card = (
-            (t == "li" and ("data-pr" in attr_map or "product" in cls))
-            or t == "article"
-            or ("product" in cls and t in ("div", "li"))
+        has_product_marker = (
+            "data-pr" in attr_map
+            or bool(re.fullmatch(r"[A-Za-z0-9]{10}", attr_map.get("data-asin", "")))
+            or attr_map.get("data-component-type", "").lower() == "s-search-result"
+            or "data-product-id" in attr_map
+            or "data-sku" in attr_map
             or "product" in attr_map.get("itemtype", "").lower()
+        )
+        is_card = (
+            has_product_marker
+            or (t == "li" and "product" in cls)
+            or t == "article"
+            or (t in ("div", "li") and any(tok in cls for tok in ("product-card", "product-item", "card-wrapper", "grid__item", "s-result-item", "prd", "product")))
         )
         if self._card_start_depth is None and is_card:
             self._card_start_depth = self._depth
             self._card = {
-                "href": None, "title": None, "img": None,
-                "product_marker": "data-pr" in attr_map or "product" in attr_map.get("itemtype", "").lower(),
+                "href": None, "title": None, "heading": None, "img": None,
+                "product_marker": has_product_marker,
             }
             self._text_buf = []
         if self._card_start_depth is not None:
             if t == "a" and attr_map.get("href"):
                 href = attr_map["href"]
-                if not self._card["href"] or ".html" in href:
+                if not self._card["href"] or any(m in href for m in (".html", "/dp/", "/products/", "-p-", "/urun/")):
                     self._card["href"] = href
                     if attr_map.get("title"):
                         self._card["title"] = html_lib.unescape(attr_map["title"]).strip()
                 self._in_anchor = True
                 self._anchor_text = []
+            elif t in ("h2", "h3", "h4"):
+                self._in_heading = True
+                self._heading_text = []
             elif t == "img" and not self._card["img"]:
                 src = attr_map.get("data-src") or attr_map.get("src") or ""
                 if src and not src.startswith("data:"):
@@ -196,9 +260,18 @@ class _CardParser(HTMLParser):
             if txt and not self._card.get("title"):
                 self._card["title"] = txt
             self._in_anchor = False
+        if self._in_heading and t in ("h2", "h3", "h4"):
+            htxt = " ".join("".join(self._heading_text).split())
+            if htxt and not self._card.get("heading"):
+                self._card["heading"] = htxt
+            self._in_heading = False
         if self._card_start_depth is not None and self._depth == self._card_start_depth:
             self._card["full_text"] = " ".join("".join(self._text_buf).split())
-            if self._card.get("href") and self._card.get("title"):
+            best_title = self._card.get("heading") or self._card.get("title")
+            if self._card.get("heading") and self._card.get("title") and len(self._card["title"]) > len(self._card["heading"]) and len(self._card["title"]) <= 180:
+                best_title = self._card["title"]
+            if self._card.get("href") and best_title:
+                self._card["title"] = best_title
                 self.cards.append(self._card)
             self._card_start_depth = None
             self._card = {}
@@ -209,6 +282,8 @@ class _CardParser(HTMLParser):
             self._text_buf.append(data)
             if self._in_anchor:
                 self._anchor_text.append(data)
+            if self._in_heading:
+                self._heading_text.append(data)
 
 
 def extract_product_cards(raw_html: str, page_url: str) -> list[dict[str, Any]]:
@@ -218,7 +293,7 @@ def extract_product_cards(raw_html: str, page_url: str) -> list[dict[str, Any]]:
     seen: set[str] = set()
     for card in parser.cards:
         href = str(card.get("href") or "")
-        if not href or "/click" in href or "/offer/" in href:
+        if not href or "/click" in href or "/offer/" in href or "/sspa/click" in href:
             continue
         abs_url = urljoin(page_url, href)
         if abs_url in seen or not abs_url.startswith(("http://", "https://")):
@@ -226,16 +301,17 @@ def extract_product_cards(raw_html: str, page_url: str) -> list[dict[str, Any]]:
         title = str(card.get("title") or "").strip()
         if len(title) < 4:
             continue
-        full_text = str(card.get("full_text") or "")
-        price = None
+        full_text = strip_shipping_and_installment_text(str(card.get("full_text") or ""))
+        prices: list[float] = []
         for m in re.finditer(r"(\d[\d.\s,]*(?:TL|TRY|₺))", full_text, re.I):
             p = parse_price_try(m.group(1))
-            if p and p >= 50:
-                price = p
-                break
+            if p and p >= 5:
+                prices.append(p)
+        price = prices[0] if prices else None
+        original_price = max(prices) if len(prices) >= 2 and max(prices) > (price or 0) else None
         img = card.get("img")
         img_url = ("https:" + img) if isinstance(img, str) and img.startswith("//") else (urljoin(page_url, img) if isinstance(img, str) else None)
         seen.add(abs_url)
-        out.append({"name": title, "url": abs_url, "price": price, "image_url": img_url,
-                    "product_marker": card["product_marker"]})
+        out.append({"name": title, "url": abs_url, "price": price, "original_price": original_price,
+                    "image_url": img_url, "product_marker": card["product_marker"]})
     return out

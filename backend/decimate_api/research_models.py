@@ -2,9 +2,55 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from pydantic import AwareDatetime, BaseModel, Field, HttpUrl, StringConstraints, computed_field, model_validator
+from pydantic import AwareDatetime, BaseModel, Field, HttpUrl, StringConstraints, computed_field, field_validator, model_validator
 
-Category = Literal["television", "laptop", "monitor", "headphones", "smartphone", "other"]
+_CANONICAL_CATEGORY_ALIASES = {
+    "tv": "television",
+    "tvs": "television",
+    "television": "television",
+    "televisions": "television",
+    "televizyon": "television",
+    "laptop": "laptop",
+    "laptops": "laptop",
+    "notebook": "laptop",
+    "notebooks": "laptop",
+    "dizüstü": "laptop",
+    "dizustu": "laptop",
+    "dizüstü bilgisayar": "laptop",
+    "dizustu bilgisayar": "laptop",
+    "laptoplar": "laptop",
+    "monitor": "monitor",
+    "monitors": "monitor",
+    "monitör": "monitor",
+    "headphone": "headphones",
+    "headphones": "headphones",
+    "earbud": "headphones",
+    "earbuds": "headphones",
+    "kulaklık": "headphones",
+    "kulaklik": "headphones",
+    "kulaklığı": "headphones",
+    "phone": "smartphone",
+    "phones": "smartphone",
+    "smartphone": "smartphone",
+    "smartphones": "smartphone",
+    "telefon": "smartphone",
+    "cep telefonu": "smartphone",
+    "akıllı telefon": "smartphone",
+    "akilli telefon": "smartphone",
+}
+_EMPTY_CATEGORY_TOKENS = {"", "other", "unknown", "product", "item", "ürün", "urun", "none", "n/a"}
+
+
+def normalize_category_name(value: object) -> str:
+    if value is None:
+        return "other"
+    text = " ".join(str(value).strip().split()).casefold()
+    if not text or text in _EMPTY_CATEGORY_TOKENS:
+        return "other"
+    return _CANONICAL_CATEGORY_ALIASES.get(text, text[:80])
+
+
+Category = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 CandidateStatus = Literal["active", "pending", "eliminated", "shortlisted"]
 Constraint = Literal["budget", "screen", "requirements"]
 EvidenceField = Literal["price_try", "screen_inches"]
@@ -70,6 +116,11 @@ class Brief(BaseModel):
     preferences: list[ShortText] = Field(default_factory=list, max_length=12)
     use_cases: list[ShortText] = Field(default_factory=list, max_length=12)
     requirements: list[Requirement] = Field(default_factory=list, max_length=20)
+
+    @field_validator("category", mode="before")
+    @classmethod
+    def normalize_category(cls, value: object) -> str:
+        return normalize_category_name(value)
 
 
 class NeedsReading(BaseModel):
@@ -145,6 +196,50 @@ class SourcePassage(BaseModel):
     text: str
 
 
+DISCOVERY_SOURCE_NAMES: dict[str, str] = {
+    "akakce": "Akakçe",
+    "fiyatgetir": "Fiyatgetir",
+    "amazon_tr": "Amazon Türkiye",
+    "gratis": "Gratis Türkiye",
+    "rossmann_tr": "Rossmann Türkiye",
+    "eveshop_tr": "Eve Shop",
+}
+COMPARISON_SOURCE_NAMES: set[str] = {"akakçe", "akakce", "fiyatgetir"}
+
+
+def normalize_availability_label(value: str | None) -> str | None:
+    if not value:
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    low = text.casefold()
+    # Map schema.org URIs and raw tokens to clean user-facing labels.
+    if low.endswith("/instock") or low in ("instock", "in stock", "in_stock", "stokta", "available"):
+        return "In stock"
+    if low.endswith("/outofstock") or low.endswith("/soldout") or low in ("outofstock", "out of stock", "out_of_stock", "soldout", "sold out", "stokta yok", "tükendi"):
+        return "Out of stock"
+    if low.endswith("/limitedavailability") or low in ("limitedavailability", "limited stock", "sınırlı stok"):
+        return "Limited stock"
+    if low.endswith("/preorder") or low in ("preorder", "pre-order", "ön sipariş"):
+        return "Pre-order"
+    if "stokta" in low and "yok" not in low:
+        return "In stock"
+    if low.startswith(("http://", "https://")) or "schema.org" in low:
+        return None
+    return text[:60]
+
+
+class CandidateOffer(BaseModel):
+    retailer_name: ShortText
+    price_try: float
+    retailer_product_url: str | None = None
+    original_offer_url: str | None = None
+    discovery_source: ShortText | None = None
+    availability: ShortText | None = None
+    is_direct: bool = False
+
+
 class Candidate(BaseModel):
     id: str
     listing_id: str | None = None
@@ -157,6 +252,20 @@ class Candidate(BaseModel):
     image_url: str | None = None
     seller: ShortText | None = None
     product_url: str | None = None
+    source_name: ShortText | None = None
+    discovery_source: ShortText | None = None
+    discovery_sources: list[ShortText] = Field(default_factory=list)
+    retailer_name: ShortText | None = None
+    retailer_product_url: str | None = None
+    comparison_product_url: str | None = None
+    original_offer_url: str | None = None
+    offers: list[CandidateOffer] = Field(default_factory=list)
+    category: Category | None = None
+    currency: str = "TRY"
+    original_price_try: float | None = None
+    discount_pct: float | None = None
+    variants: list[str] = Field(default_factory=list)
+    availability: ShortText | None = None
     source_urls: list[str] = Field(default_factory=list)
     evidence: list[Evidence]
     attributes: list[AttributeEvidence] = Field(default_factory=list)
@@ -168,6 +277,24 @@ class Candidate(BaseModel):
     can_undo: bool = False
     on_shortlist: bool = False
     dismissed: bool = False
+
+    @model_validator(mode="after")
+    def _sync_provenance_and_availability(self) -> "Candidate":
+        self.availability = normalize_availability_label(self.availability)
+        if not self.discovery_source and self.source_name:
+            self.discovery_source = DISCOVERY_SOURCE_NAMES.get(self.source_name.casefold(), self.source_name)
+        if self.discovery_source:
+            self.discovery_source = DISCOVERY_SOURCE_NAMES.get(self.discovery_source.casefold(), self.discovery_source)
+            self.source_name = self.discovery_source
+            if self.discovery_source not in self.discovery_sources:
+                self.discovery_sources = [self.discovery_source, *self.discovery_sources]
+        if self.retailer_name:
+            self.seller = self.retailer_name
+        elif self.seller and self.seller.casefold() in COMPARISON_SOURCE_NAMES:
+            self.seller = None
+        if not self.listing_id and (self.retailer_product_url or self.comparison_product_url):
+            self.product_url = self.retailer_product_url or self.comparison_product_url
+        return self
 
 
 class DecisionEvent(BaseModel):
@@ -237,6 +364,11 @@ class ResearchSummary(BaseModel):
     request: str
     category: Category
     shortlisted: int = 0
+
+    @field_validator("category", mode="before")
+    @classmethod
+    def normalize_category(cls, value: object) -> str:
+        return normalize_category_name(value)
 
 
 class DecisionRequest(BaseModel):

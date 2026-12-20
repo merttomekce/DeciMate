@@ -327,6 +327,28 @@ def _mock_transport_handler(request: httpx.Request) -> httpx.Response:
             },
         )
 
+    if host == "www.amazon.com.tr" and request.url.path == "/robots.txt":
+        return httpx.Response(200, text="User-agent: *\nAllow: /\n")
+    if host == "www.amazon.com.tr" and request.url.path == "/s":
+        return httpx.Response(
+            200,
+            text=(
+                '<div data-asin="B0AMZTV055" data-component-type="s-search-result">'
+                '<h2><span>LG OLED55C4 55 inç 4K Smart TV</span></h2>'
+                '<a href="/lg-oled55c4/dp/B0AMZTV055">Link</a>'
+                '<img class="s-image" src="https://m.media-amazon.com/images/I/oled.jpg" />'
+                '<span class="a-offscreen">45.500,00 TL</span>'
+                '</div>'
+            ),
+            headers={"content-type": "text/html"},
+        )
+    if host == "www.amazon.com.tr" and "/dp/" in request.url.path:
+        return httpx.Response(
+            200,
+            text='<html><body><div id="availability"><span>Stokta var</span></div></body></html>',
+            headers={"content-type": "text/html"},
+        )
+
     return httpx.Response(404, text="Not Found")
 
 
@@ -433,22 +455,11 @@ class AdapterPlannerNormalizationTests(unittest.IsolatedAsyncioTestCase):
         _merge_into_existing(existing, incoming, ["a.example"])
         self.assertEqual([(item.id, item.value) for item in existing.evidence], [("new", 12000)])
 
-    async def test_cimri_detail_reviews_are_collected(self) -> None:
-        source = SourceConfigRecord(id="cimri", key="cimri", name="Cimri",
-                                    base_url="https://www.cimri.com", adapter="cimri")
-        step = SourcePlanStep(source_key="cimri", adapter="cimri", method="category_listing",
-                              category="television", paths=["/televizyon"], detail_limit=1)
-        product = {"@type": "Product", "name": "LG OLED55C4 55 inç 4K OLED TV",
-                   "model": "OLED55C4", "url": "https://www.cimri.com/televizyon/lg-oled55c4",
-                   "review": [{"reviewBody": "Görüntüsü iyi.", "url": "#review-1"}]}
-        async def get(url, **_kwargs):
-            html = (_cimri_next_data_html() if url.endswith("/televizyon") else
-                    f"<script type='application/ld+json'>{json.dumps(product)}</script>")
-            return SimpleNamespace(text=html, final_url=url, retrieved_at=utcnow())
-        client = SimpleNamespace(get=get)
-        listings, _notes = await get_adapter("cimri").discover(client, source, step, RequestBudget(3))
-        self.assertEqual(len(listings), 1)
-        self.assertEqual([review.text for review in listings[0].reviews], ["Görüntüsü iyi."])
+    async def test_fiyatgetir_adapter_registered_and_removed_absent(self) -> None:
+        self.assertIsNone(get_adapter("cimri"))
+        self.assertIsNone(get_adapter("sephora_tr"))
+        self.assertIsNotNone(get_adapter("fiyatgetir"))
+        self.assertIsNotNone(get_adapter("akakce"))
 
     def test_product_page_reviews_become_attributable_live_documents(self) -> None:
         listing = listing_from_product_jsonld([{
@@ -527,9 +538,11 @@ class AdapterPlannerNormalizationTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, {}, clear=False):
             for k in ("DECIMATE_AMAZON_CREATORS_CREDENTIAL_ID", "DECIMATE_AMAZON_CREATORS_CREDENTIAL_SECRET", "DECIMATE_AMAZON_PARTNER_TAG"):
                 os.environ.pop(k, None)
-            no_creds = await amazon.test_connection(client, amz_src, category="television")
-            self.assertFalse(no_creds["ok"])
-            self.assertEqual(no_creds["status"], "credentials_required")
+            html_mode = await amazon.test_connection(client, amz_src, category="television")
+            self.assertTrue(html_mode["ok"])
+            self.assertEqual(html_mode["status"], "operational")
+            self.assertEqual(html_mode["mode"], "public_html")
+            self.assertEqual(html_mode["listings_found"], 1)
 
         with patch.dict(
             os.environ,
@@ -547,20 +560,8 @@ class AdapterPlannerNormalizationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(amz_items[0].offers[0].price, 44800.0)
             self.assertEqual(amz_items[0].offers[0].seller, "Amazon.com.tr")
 
-        cimri = get_adapter("cimri")
-        assert cimri is not None
-        cimri_src = SourceConfigRecord(
-            id="s2",
-            key="cimri",
-            name="Cimri",
-            base_url="https://www.cimri.com",
-            adapter="cimri",
-            categories=["television"],
-            access_method="html_public",
-        )
-        cimri_test = await cimri.test_connection(client, cimri_src, category="television")
-        self.assertTrue(cimri_test["ok"])
-        self.assertEqual(cimri_test["listings_found"], 1)
+        self.assertIsNone(get_adapter("cimri"))
+        self.assertIsNone(get_adapter("sephora_tr"))
 
     def test_planner_multilingual_normalization_and_matching(self) -> None:
         self.assertEqual(canonical_attribute_key("Yenileme Hızı"), "refresh_rate")
@@ -598,10 +599,11 @@ class AdapterPlannerNormalizationTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("DECIMATE_AMAZON_CREATORS_CREDENTIAL_ID", None)
             plan = plan_discovery(Brief(category="television", budget_try=50000), sources, now=now_dt)
-        self.assertEqual([s.source_key for s in plan.steps], ["akakce"])
+        self.assertEqual([s.source_key for s in plan.steps], ["akakce", "amazon_tr"])
+        self.assertEqual(plan.steps[1].method, "keyword_search")
+        self.assertEqual(plan.steps[1].scraping_strategy, "site_specific")
         reasons = {s.source_key: s.reason for s in plan.skipped}
         self.assertEqual(reasons["disabled"], "disabled")
-        self.assertIn("credentials not configured", reasons["amazon_tr"])
 
         # Variant guard: 55 inch vs 65 inch with similar names must NOT merge
         tv55 = normalize_listing(
@@ -621,29 +623,29 @@ class AdapterPlannerNormalizationTests(unittest.IsolatedAsyncioTestCase):
         )
         tv55_second = normalize_listing(
             RawProductListing(
-                source_key="cimri",
-                source_name="Cimri",
-                url="https://www.cimri.com/tv-55",
-                page_url="https://www.cimri.com/tv-55",
+                source_key="fiyatgetir",
+                source_name="Fiyatgetir",
+                url="https://fiyatgetir.com/p/tv-55",
+                page_url="https://fiyatgetir.com/p/tv-55",
                 name="LG OLED55C4 55 inç 4K TV",
                 brand="LG",
                 model_code="OLED55C4",
                 specs=[RawSpec(label="Refresh rate", value="144 Hz")],
-                offers=[RawOffer(price=45500, seller="B", url="https://www.cimri.com/tv-55")],
+                offers=[RawOffer(price=45500, seller="Teknosa", url="https://www.teknosa.com/lg-oled55c4-p-1")],
                 retrieved_at=now_dt,
             ),
             "2",
         )
         tv65 = normalize_listing(
             RawProductListing(
-                source_key="cimri",
-                source_name="Cimri",
-                url="https://www.cimri.com/tv-65",
-                page_url="https://www.cimri.com/tv-65",
+                source_key="fiyatgetir",
+                source_name="Fiyatgetir",
+                url="https://fiyatgetir.com/p/tv-65",
+                page_url="https://fiyatgetir.com/p/tv-65",
                 name="LG OLED65C4 65 inç TV",
                 brand="LG",
                 model_code="OLED65C4",
-                offers=[RawOffer(price=65000, seller="B", url="https://www.cimri.com/tv-65")],
+                offers=[RawOffer(price=65000, seller="Teknosa", url="https://www.teknosa.com/lg-oled65c4-p-2")],
                 retrieved_at=now_dt,
             ),
             "2",
@@ -941,7 +943,9 @@ class DiscoveryE2EAndAdminTests(unittest.TestCase):
         self.assertEqual(sources_resp.status_code, 200)
         sources = {s["key"]: s for s in sources_resp.json()["sources"]}
         self.assertEqual(sources["akakce"]["availability"], "untested")
-        self.assertEqual(sources["cimri"]["availability"], "untested")
+        self.assertEqual(sources["fiyatgetir"]["availability"], "untested")
+        self.assertNotIn("cimri", sources)
+        self.assertNotIn("sephora_tr", sources)
         self.assertEqual(sources["amazon_tr"]["availability"], "untested")
 
         for bad_url in ("http://127.0.0.1:8080", "http://169.254.169.254/latest"):
@@ -966,12 +970,13 @@ class DiscoveryE2EAndAdminTests(unittest.TestCase):
         self.assertEqual(test_ok.status_code, 200)
         self.assertEqual(test_ok.json()["source"]["availability"], "operational")
 
-        # Amazon credentials gate check via Admin Test
+        # Amazon public HTML check via Admin Test when Creators API credentials are absent
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("DECIMATE_AMAZON_CREATORS_CREDENTIAL_ID", None)
             amz_test = self.admin.post(f"/api/admin/scraping/sources/{sources['amazon_tr']['id']}/test", json={"category": "television"})
         self.assertEqual(amz_test.status_code, 200)
-        self.assertEqual(amz_test.json()["source"]["availability"], "credentials_required")
+        self.assertEqual(amz_test.json()["source"]["availability"], "operational")
+        self.assertEqual(amz_test.json()["report"]["mode"], "public_html")
 
         # Amazon HTML bot check & HTTP 503 temporary unavailability
         amz_html = self.admin.post(

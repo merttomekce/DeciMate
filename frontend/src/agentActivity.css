@@ -32,8 +32,9 @@
 }
 .agent-activity li::before { content: "–"; }
 .agent-activity li[data-state="completed"]::before { content: "✓"; color: var(--brand); }
-.agent-activity li:is([data-state="unavailable"], [data-state="failed"])::before { content: "!"; }
+.agent-activity li:is([data-state="unavailable"], [data-state="failed"], [data-state="blocked"])::before { content: "!"; }
 .agent-activity li:is([data-state="unavailable"], [data-state="failed"]), .activity-warning { color: var(--pending); }
+.agent-activity li[data-state="blocked"] { color: var(--muted); }
 .agent-activity li[data-state="running"] { color: var(--text); }
 .agent-activity .activity-note {
   grid-column: 2 / -1;

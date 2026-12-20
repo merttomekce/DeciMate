@@ -59,10 +59,26 @@ export function NeedsEditor({ brief, version, busy, categoryLocked, onSave, onCa
       <fieldset disabled={busy || stale}>
         <div className="needs-editor-basics">
           <label>Product
-            <WorkspaceSelect name="category" defaultValue={brief.category} disabled={categoryLocked}>
-              {categories.filter(([value]) => value !== "other" || brief.category === "other").map(([value, label]) =>
+            <input
+              name="category"
+              type="text"
+              list="decimate-category-suggestions"
+              defaultValue={brief.category}
+              disabled={categoryLocked}
+              maxLength={80}
+              required
+              placeholder="e.g. mechanical keyboard, foundation, laptop"
+            />
+            <datalist id="decimate-category-suggestions">
+              {categories.filter(([value]) => value !== "other").map(([value, label]) =>
                 <option key={value} value={value}>{label}</option>)}
-            </WorkspaceSelect>
+              <option value="mechanical keyboard">Mechanical keyboard</option>
+              <option value="gaming keyboard">Gaming keyboard</option>
+              <option value="foundation">Foundation</option>
+              <option value="mascara">Mascara</option>
+              <option value="lipstick">Lipstick</option>
+              <option value="skincare moisturizer">Skincare moisturizer</option>
+            </datalist>
           </label>
           <label>Minimum price (TL)<input name="floor" type="number" min={1} max={100000000} defaultValue={brief.min_budget_try ?? ""} /></label>
           <label>Maximum price (TL)<input name="ceiling" type="number" min={1} max={100000000} defaultValue={brief.budget_try ?? ""} /></label>

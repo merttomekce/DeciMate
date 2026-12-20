@@ -9,7 +9,8 @@ export const categories = [
   ["other", "Other"],
 ] as const;
 
-export type Category = (typeof categories)[number][0];
+export type KnownCategory = (typeof categories)[number][0];
+export type Category = string;
 export type CandidateStatus = "active" | "pending" | "eliminated" | "shortlisted";
 export type Constraint = "budget" | "screen" | "requirements";
 export type Requirement = { name: string; value: string; required: boolean; comparison: "match" | "at_most" | "at_least" };
@@ -50,6 +51,7 @@ export interface AttributeEvidence {
   key?: string | null;
   raw_name?: string | null;
   raw_value?: string | null;
+  normalized_value?: number | string | boolean | null;
   unit?: string | null;
   checked_at?: string | null;
   confidence?: number | null;
@@ -66,6 +68,16 @@ export interface RequirementEvaluation {
   evaluated_at: string;
 }
 
+export interface CandidateOffer {
+  retailer_name: string;
+  price_try: number;
+  retailer_product_url?: string | null;
+  original_offer_url?: string | null;
+  discovery_source?: string | null;
+  availability?: string | null;
+  is_direct: boolean;
+}
+
 export interface Candidate {
   id: string;
   listing_id?: string | null;
@@ -78,6 +90,20 @@ export interface Candidate {
   image_url?: string | null;
   seller?: string | null;
   product_url?: string | null;
+  source_name?: string | null;
+  discovery_source?: string | null;
+  discovery_sources?: string[];
+  retailer_name?: string | null;
+  retailer_product_url?: string | null;
+  comparison_product_url?: string | null;
+  original_offer_url?: string | null;
+  offers?: CandidateOffer[];
+  category?: Category | null;
+  currency?: string;
+  original_price_try?: number | null;
+  discount_pct?: number | null;
+  variants?: string[];
+  availability?: string | null;
   source_urls?: string[];
   evidence: Evidence[];
   attributes: AttributeEvidence[];
@@ -194,7 +220,11 @@ export function evidenceValue(item?: Evidence): string {
 }
 
 export function categoryLabel(category: Category): string {
-  return categories.find(([key]) => key === category)?.[1] ?? "Other";
+  const known = categories.find(([key]) => key === category)?.[1];
+  if (known) return known;
+  const clean = (category ?? "").trim();
+  if (!clean || clean === "other") return "Other";
+  return clean.charAt(0).toUpperCase() + clean.slice(1);
 }
 
 const base = "/api/research";

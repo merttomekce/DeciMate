@@ -11,6 +11,7 @@ from ...research_models import Brief
 from ..html_parse import extract_jsonld_objects, extract_product_cards
 from ..http import AccessRestrictedError, BudgetExceededError, NetworkFetchError, RequestBudget, RobotsDisallowedError, ScrapingHttpClient
 from ..models import RawOffer, RawProductListing, RawSpec, SourcePlanStep
+from ..redirects import resolve_offer_redirect
 from .base import (
     AdapterMetadata,
     FEATURE_KEYWORD_RULES,
@@ -100,13 +101,14 @@ class AkakceAdapter:
         name="Akakçe Structured Catalog",
         description="Reads robots-permitted Akakçe category pages and detail JSON-LD/spec metadata.",
         access_method="structured_html",
-        supports_categories=["television", "laptop", "smartphone", "headphones", "monitor", "other"],
+        supports_categories=["*"],
         supports_keyword_search=True,
         requires_credentials=False,
         default_config={
             "min_interval": 3.0,
-            "max_pages": 1,
-            "detail_limit": 5,
+            "max_pages": 2,
+            "max_products": 10,
+            "detail_limit": 10,
             "category_paths": DEFAULT_CATEGORY_PATHS,
         },
     )
@@ -127,9 +129,40 @@ class AkakceAdapter:
     ) -> SourcePlanStep | None:
         cfg = source.config or {}
         cat_paths = {**DEFAULT_CATEGORY_PATHS, **(cfg.get("category_paths") or {})}
-        max_pages = max(1, min(int(cfg.get("max_pages", 1)), 2))
-        d_limit = max(1, min(int(cfg.get("detail_limit", detail_limit)), 8))
-        filters = {"budget_try": brief.budget_try, "min_screen_inches": brief.min_screen_inches}
+        max_pages = max(1, min(int(cfg.get("max_pages", 2)), 2))
+        d_limit = max(1, min(int(cfg.get("detail_limit", max(detail_limit, 10))), 10))
+        filters: dict[str, Any] = {"budget_try": brief.budget_try, "min_screen_inches": brief.min_screen_inches}
+        brand_val = next(
+            (req.value.strip() for req in brief.requirements if req.name.strip().casefold() == "brand" and req.value.strip()),
+            None,
+        )
+        if brief.requirements:
+            filters["requirements"] = [
+                {
+                    "name": req.name,
+                    "value": req.value,
+                    "required": req.required,
+                    "comparison": req.comparison,
+                }
+                for req in brief.requirements
+            ]
+        base_queries = queries[:2] or [brief.category]
+        if brand_val:
+            primary = base_queries[0]
+            branded_q = primary if brand_val.casefold() in primary.casefold() else f"{brand_val} {primary}"
+            kw_queries = [branded_q]
+            if primary.casefold() != branded_q.casefold():
+                kw_queries.append(primary)
+            return SourcePlanStep(
+                source_key=source.key,
+                adapter=self.meta.key,
+                method="keyword_search",
+                category=brief.category,
+                queries=kw_queries[:2],
+                filters=filters,
+                max_pages=1,
+                detail_limit=d_limit,
+            )
         path = cat_paths.get(brief.category)
         if path:
             paths = [path]
@@ -141,7 +174,7 @@ class AkakceAdapter:
                 method="category_listing",
                 category=brief.category,
                 paths=paths,
-                queries=queries[:2],
+                queries=base_queries,
                 filters=filters,
                 max_pages=max_pages,
                 detail_limit=d_limit,
@@ -151,7 +184,7 @@ class AkakceAdapter:
             adapter=self.meta.key,
             method="keyword_search",
             category=brief.category,
-            queries=queries[:2] or [brief.category],
+            queries=base_queries,
             filters=filters,
             max_pages=1,
             detail_limit=d_limit,
@@ -207,8 +240,16 @@ class AkakceAdapter:
 
         listings: list[RawProductListing] = []
         seen_urls: set[str] = set()
-        for url in urls:
-            res = await client.get(url, allowed_hosts=hosts, min_interval=min_interval, budget=budget)
+        for page_idx, url in enumerate(urls[: step.max_pages]):
+            if len(listings) >= step.max_products * 2:
+                break
+            try:
+                res = await client.get(url, allowed_hosts=hosts, min_interval=min_interval, budget=budget)
+            except (BudgetExceededError, RobotsDisallowedError, NetworkFetchError, AccessRestrictedError) as exc:
+                if page_idx == 0:
+                    raise
+                notes.append(f"Skipped page {page_idx + 1} ({url}): {exc}")
+                break
             objs = extract_jsonld_objects(res.text)
             found = listings_from_itemlist(
                 objs,
@@ -241,6 +282,7 @@ class AkakceAdapter:
             step.detail_limit,
         )
         by_url = {item.url: item for item in listings}
+        enriched_urls: set[str] = set()
         for item in top:
             if not item.url or item.url == item.page_url:
                 continue
@@ -254,8 +296,24 @@ class AkakceAdapter:
                 continue
             except AccessRestrictedError:
                 raise
-            by_url[item.url] = self._merge_detail(item, d_res.text, d_res.final_url, d_res.retrieved_at, source)
-        return list(by_url.values()), notes
+            merged_item = self._merge_detail(item, d_res.text, d_res.final_url, d_res.retrieved_at, source)
+            # Validate/resolve direct retailer URLs on enriched offers (0 HTTP requests when already direct)
+            for off in merged_item.offers[:6]:
+                if off.url:
+                    off.original_url = off.original_url or off.url
+                    rr = await resolve_offer_redirect(client, off.url, expected_seller=off.seller, min_interval=0.6, budget=budget)
+                    if rr.verified and rr.resolved_url:
+                        off.url = rr.resolved_url
+                        off.redirect_type = rr.redirect_type
+                    elif rr.redirect_type != "direct":
+                        off.url = None
+                        off.redirect_type = rr.redirect_type
+            by_url[item.url] = merged_item
+            enriched_urls.add(item.url)
+        enriched = [by_url[u] for u in enriched_urls]
+        if len(enriched) >= 3:
+            return enriched, notes
+        return enriched + [it for u, it in by_url.items() if u not in enriched_urls], notes
 
     async def enrich_url(
         self,
@@ -277,7 +335,19 @@ class AkakceAdapter:
             aggregator=True,
         )
         merged = self._merge_detail(placeholder, res.text, res.final_url, res.retrieved_at, source)
-        return None if merged.name == "Product" and not merged.specs and not merged.offers else merged
+        if merged.name == "Product" and not merged.specs and not merged.offers:
+            return None
+        for off in merged.offers[:6]:
+            if off.url:
+                off.original_url = off.original_url or off.url
+                rr = await resolve_offer_redirect(client, off.url, expected_seller=off.seller, min_interval=0.6, budget=budget)
+                if rr.verified and rr.resolved_url:
+                    off.url = rr.resolved_url
+                    off.redirect_type = rr.redirect_type
+                elif rr.redirect_type != "direct":
+                    off.url = None
+                    off.redirect_type = rr.redirect_type
+        return merged
 
     async def test_connection(
         self,

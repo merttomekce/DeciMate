@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import json
+import re
 from typing import Any
 from urllib.parse import quote_plus, urljoin, urlparse
 
 from ...research_models import Brief
-from ..html_parse import extract_jsonld_objects, extract_product_cards
+from ..filters import discover_search_endpoint
+from ..html_parse import extract_jsonld_objects, extract_nextjs_products, extract_product_cards
 from ..http import AccessRestrictedError, BudgetExceededError, NetworkFetchError, RequestBudget, RobotsDisallowedError, ScrapingHttpClient
 from ..models import RawOffer, RawProductListing, RawSpec, SourcePlanStep
 from .base import (
@@ -18,6 +21,13 @@ from .base import (
     listings_from_itemlist,
     rank_listings_for_brief,
 )
+from .eveshop import _parse_suggest_products
+
+_PRODUCT_URL_PATH_RE = re.compile(r"(?:-p-\d+|/dp/[A-Z0-9]{10}|/products?/|/urun/|/p/)", re.I)
+
+
+def _is_shopify_html(raw_html: str) -> bool:
+    return "cdn.shopify.com" in raw_html[:120_000] or "Shopify.shop" in raw_html[:120_000]
 
 
 class GenericAdapter:
@@ -26,7 +36,7 @@ class GenericAdapter:
         name="Generic Structured Web Adapter",
         description="Configurable robots-compliant adapter reading schema.org JSON-LD and HTML spec tables for admin-added sites.",
         access_method="structured_html",
-        supports_categories=["television", "laptop", "smartphone", "headphones", "monitor", "other"],
+        supports_categories=["*"],
         supports_keyword_search=True,
         requires_credentials=False,
         default_config={
@@ -55,16 +65,16 @@ class GenericAdapter:
         cfg = source.config or {}
         cat_paths = cfg.get("category_paths") or {}
         d_limit = max(1, min(int(cfg.get("detail_limit", detail_limit)), 6))
-        filters = {"budget_try": brief.budget_try, "min_screen_inches": brief.min_screen_inches}
         if isinstance(cat_paths, dict) and cat_paths.get(brief.category):
             return SourcePlanStep(
                 source_key=source.key,
                 adapter=self.meta.key,
                 method="category_listing",
+                scraping_strategy="general",
                 category=brief.category,
                 paths=[str(cat_paths[brief.category])],
-                queries=queries[:2],
-                filters=filters,
+                queries=queries[:2] or [brief.category],
+                filters={},
                 detail_limit=d_limit,
             )
         tmpl = str(cfg.get("search_url_template") or "").strip()
@@ -73,19 +83,21 @@ class GenericAdapter:
                 source_key=source.key,
                 adapter=self.meta.key,
                 method="keyword_search",
+                scraping_strategy="general",
                 category=brief.category,
                 queries=queries[:2] or [brief.category],
-                filters=filters,
+                filters={},
                 detail_limit=d_limit,
             )
         return SourcePlanStep(
             source_key=source.key,
             adapter=self.meta.key,
             method="category_listing",
+            scraping_strategy="general",
             category=brief.category,
             paths=["/"],
-            queries=queries[:2],
-            filters=filters,
+            queries=queries[:2] or [brief.category],
+            filters={},
             detail_limit=d_limit,
         )
 
@@ -111,8 +123,30 @@ class GenericAdapter:
 
         listings: list[RawProductListing] = []
         seen: set[str] = set()
+        pages_to_parse: list[Any] = []
+        shopify_detected = False
         for url in urls:
             res = await client.get(url, allowed_hosts=hosts, min_interval=min_interval, budget=budget)
+            if _is_shopify_html(res.text):
+                shopify_detected = True
+            # Dynamic search engine discovery on generic sites when hitting homepage with a clean query.
+            if step.method == "category_listing" and step.paths == ["/"] and step.queries and step.queries[0].casefold() not in {"other", "product", "ürün"}:
+                discovered_tpl = discover_search_endpoint(res.text, res.final_url)
+                if discovered_tpl and "{query}" in discovered_tpl:
+                    search_url = discovered_tpl.replace("{query}", quote_plus(step.queries[0]))
+                    if (urlparse(search_url).hostname or "").lower() in hosts and await client.can_fetch(search_url, allowed_hosts=hosts):
+                        try:
+                            s_res = await client.get(search_url, allowed_hosts=hosts, min_interval=min_interval, budget=budget)
+                            if _is_shopify_html(s_res.text):
+                                shopify_detected = True
+                            pages_to_parse.append(s_res)
+                            notes.append(f"Used discovered search endpoint: {search_url}")
+                            continue
+                        except (BudgetExceededError, RobotsDisallowedError, NetworkFetchError) as exc:
+                            notes.append(f"Search endpoint skipped ({exc}); reading homepage listings.")
+            pages_to_parse.append(res)
+
+        for res in pages_to_parse:
             objs = extract_jsonld_objects(res.text)
             found = listings_from_itemlist(
                 objs,
@@ -122,6 +156,33 @@ class GenericAdapter:
                 retrieved_at=res.retrieved_at,
                 aggregator=aggregator,
             )
+            if not found:
+                # Support URL-only ItemList entries only when URL matches known product path patterns.
+                for obj in objs:
+                    elems = obj.get("itemListElement")
+                    if not isinstance(elems, list):
+                        continue
+                    for elem in elems:
+                        if not isinstance(elem, dict):
+                            continue
+                        u = elem.get("url") or (elem.get("item", {}).get("url") if isinstance(elem.get("item"), dict) else None)
+                        if isinstance(u, str) and _PRODUCT_URL_PATH_RE.search(urlparse(u).path):
+                            abs_u = urljoin(res.final_url, u)
+                            slug = urlparse(abs_u).path.rstrip("/").split("/")[-1]
+                            nm = str(elem.get("name") or re.sub(r"-p-\d+$", "", slug).replace("-", " ").title()).strip()
+                            if len(nm) >= 4:
+                                found.append(
+                                    RawProductListing(
+                                        source_key=source.key,
+                                        source_name=source.name,
+                                        name=nm[:240],
+                                        url=abs_u,
+                                        page_url=res.final_url,
+                                        retrieved_at=res.retrieved_at,
+                                        detail_level="listing",
+                                        aggregator=aggregator,
+                                    )
+                                )
             if not found:
                 single = listing_from_product_jsonld(
                     objs,
@@ -134,6 +195,25 @@ class GenericAdapter:
                 if single:
                     found = [single]
             if not found:
+                nx = extract_nextjs_products(res.text, res.final_url)
+                if nx:
+                    found = [
+                        RawProductListing(
+                            source_key=source.key,
+                            source_name=source.name,
+                            name=p["name"],
+                            url=p["url"],
+                            page_url=res.final_url,
+                            image_url=p.get("image_url"),
+                            brand=p.get("brand"),
+                            offers=[RawOffer(price=p["price"], original_price=p.get("original_price"), currency="TRY", url=p["url"])],
+                            retrieved_at=res.retrieved_at,
+                            detail_level="listing",
+                            aggregator=aggregator,
+                        )
+                        for p in nx
+                    ]
+            if not found:
                 found = [
                     RawProductListing(
                         source_key=source.key,
@@ -142,7 +222,14 @@ class GenericAdapter:
                         url=c["url"],
                         page_url=res.final_url,
                         image_url=c.get("image_url"),
-                        offers=[RawOffer(price=c["price"], currency="TRY", url=c["url"])] if c.get("price") else [],
+                        offers=[
+                            RawOffer(
+                                price=c["price"],
+                                original_price=c.get("original_price"),
+                                currency="TRY",
+                                url=c["url"],
+                            )
+                        ] if c.get("price") else [],
                         retrieved_at=res.retrieved_at,
                         detail_level="listing",
                         aggregator=aggregator,
@@ -155,9 +242,33 @@ class GenericAdapter:
                     seen.add(item.url)
                     listings.append(item)
 
+        # Shopify predictive search JSON fallback when a Shopify site returns no HTML cards.
+        if not listings and shopify_detected and step.queries:
+            suggest_url = f"{base}/search/suggest.json?q={quote_plus(step.queries[0])}&resources[type]=product&resources[limit]=10"
+            if await client.can_fetch(suggest_url, allowed_hosts=hosts):
+                try:
+                    jres = await client.get(suggest_url, allowed_hosts=hosts, min_interval=max(min_interval, 3.0), budget=budget)
+                    listings.extend(
+                        _parse_suggest_products(
+                            json.loads(jres.text),
+                            base=base,
+                            page_url=jres.final_url,
+                            source=source,
+                            retrieved_at=jres.retrieved_at,
+                            category_hint=step.category,
+                        )
+                    )
+                    if listings:
+                        notes.append(f"Used Shopify predictive search endpoint: {suggest_url}")
+                except (BudgetExceededError, RobotsDisallowedError, NetworkFetchError, AccessRestrictedError, ValueError) as exc:
+                    notes.append(f"Shopify suggest.json unavailable: {exc}")
+
         if not listings:
             notes.append("No structured products extracted.")
             return [], notes
+
+        if step.detail_limit <= 0:
+            return listings, notes
 
         top = rank_listings_for_brief(
             listings,
@@ -238,12 +349,12 @@ class GenericAdapter:
         category: str = "television",
         query: str | None = None,
     ) -> dict[str, Any]:
-        brief = Brief(category=category if category in ("television", "laptop", "smartphone", "headphones", "monitor") else "other")
+        brief = Brief(category=category or "other")
         step = self.plan_step(source, brief, [query or category], detail_limit=0)
         if step is None:
             return {"ok": False, "status": "error", "error": "Missing category_paths or search_url_template."}
         step = step.model_copy(update={"detail_limit": 0})
-        listings, notes = await self.discover(client, source, step, RequestBudget(2))
+        listings, notes = await self.discover(client, source, step, RequestBudget(3))
         return {
             "ok": len(listings) > 0,
             "status": "operational" if listings else "error",

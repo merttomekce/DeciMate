@@ -26,11 +26,22 @@ BOT_ROBOTS_TOKEN = "DeciMateBot"
 class ScrapingError(Exception):
     kind = "error"
 
-    def __init__(self, message: str, url: str | None = None, status: int | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        url: str | None = None,
+        status: int | None = None,
+        *,
+        stage: str = "http_request",
+        kind: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.message = message
         self.url = url
         self.status = status
+        self.stage = stage
+        if kind is not None:
+            self.kind = kind
 
 
 class RobotsDisallowedError(ScrapingError):
@@ -40,7 +51,7 @@ class RobotsDisallowedError(ScrapingError):
 class AccessRestrictedError(ScrapingError):
     """Returned when the target site presents HTTP 401/403/429 or a CAPTCHA/challenge. Never bypassed."""
 
-    kind = "blocked"
+    kind = "access_restricted"
 
 
 class CredentialsMissingError(ScrapingError):
@@ -48,11 +59,11 @@ class CredentialsMissingError(ScrapingError):
 
 
 class BudgetExceededError(ScrapingError):
-    kind = "budget"
+    kind = "budget_exceeded"
 
 
 class NetworkFetchError(ScrapingError):
-    kind = "error"
+    kind = "connection_error"
 
 
 _CHALLENGE_RE = re.compile(
@@ -136,6 +147,7 @@ class HostRateLimiter:
 class _RobotsCacheEntry:
     policy: RobotsPolicy
     fetched_at: float
+    restricted_status: int | None = None
 
 
 class ScrapingHttpClient:
@@ -148,7 +160,7 @@ class ScrapingHttpClient:
         clock: Callable[[], datetime] | None = None,
         mono: Callable[[], float] = time.monotonic,
         timeout_seconds: float = 15.0,
-        max_response_bytes: int = 1_500_000,
+        max_response_bytes: int = 2_500_000,
         robots_ttl_seconds: float = 3600.0,
     ) -> None:
         self.limiter = limiter or HostRateLimiter()
@@ -161,7 +173,28 @@ class ScrapingHttpClient:
         self._robots_ttl = robots_ttl_seconds
         self._robots: dict[str, _RobotsCacheEntry] = {}
         self._cache: dict[str, HttpFetchResult] = {}
+        self._client: httpx.AsyncClient | None = None
+        self.last_fetch_meta: dict[str, object] = {}
         self.requests_made = 0
+
+    def _get_client(self, headers: dict[str, str]) -> httpx.AsyncClient:
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(
+                headers={
+                    "User-Agent": BOT_USER_AGENT,
+                    "Accept": "text/html,application/xhtml+xml,application/json;q=0.9",
+                    "Accept-Language": "tr,en;q=0.8",
+                },
+                timeout=httpx.Timeout(self._timeout),
+                follow_redirects=False,
+                transport=self._transport,
+            )
+        return self._client
+
+    async def aclose(self) -> None:
+        if self._client is not None and not self._client.is_closed:
+            await self._client.aclose()
+        self._client = None
 
     def now(self) -> datetime:
         return self._clock()
@@ -178,22 +211,69 @@ class ScrapingHttpClient:
         origin = f"{parsed.scheme}://{parsed.netloc}"
         entry = self._robots.get(origin)
         if entry and (self._mono() - entry.fetched_at) < self._robots_ttl:
+            if entry.restricted_status is not None:
+                raise AccessRestrictedError(
+                    f"HTTP {entry.restricted_status} access restriction when requesting robots.txt (WAF/CDN blocked automated client without bypass).",
+                    f"{origin}/robots.txt",
+                    entry.restricted_status,
+                    stage="robots_check",
+                )
             return entry.policy
         text: str | None = None
-        try:
-            await self._wait(parsed.netloc, 1.0)
-            r = await client.get(f"{origin}/robots.txt")
-            if r.status_code == 200:
-                text = r.text
-            elif r.status_code in (401, 403):
-                policy = RobotsPolicy("User-agent: *\nDisallow: /", BOT_ROBOTS_TOKEN)
-                self._robots[origin] = _RobotsCacheEntry(policy, self._mono())
-                return policy
-        except httpx.HTTPError:
-            pass
+        for attempt in range(3):
+            try:
+                await self._wait(parsed.netloc, 1.0)
+                r = await client.get(f"{origin}/robots.txt", headers={"Accept": "text/plain,*/*;q=0.8"})
+                self.last_fetch_meta = {
+                    "url": f"{origin}/robots.txt",
+                    "final_url": str(r.url),
+                    "status": r.status_code,
+                    "content_type": r.headers.get("content-type", ""),
+                }
+                if r.status_code == 200:
+                    text = r.text
+                elif r.status_code in (401, 403):
+                    policy = RobotsPolicy("User-agent: *\nDisallow: /", BOT_ROBOTS_TOKEN)
+                    self._robots[origin] = _RobotsCacheEntry(policy, self._mono(), restricted_status=r.status_code)
+                    raise AccessRestrictedError(
+                        f"HTTP {r.status_code} access restriction when requesting robots.txt (WAF/CDN blocked automated client without bypass).",
+                        f"{origin}/robots.txt",
+                        r.status_code,
+                        stage="robots_check",
+                    )
+                break
+            except (httpx.ConnectError, httpx.RemoteProtocolError):
+                if attempt < 2:
+                    res = self._sleep(0.5 * (attempt + 1))
+                    if asyncio.iscoroutine(res):
+                        await res
+                    continue
+                break
+            except httpx.HTTPError:
+                break
         policy = RobotsPolicy(text, BOT_ROBOTS_TOKEN)
         self._robots[origin] = _RobotsCacheEntry(policy, self._mono())
         return policy
+
+    async def can_fetch(self, url: str, *, allowed_hosts: set[str]) -> bool:
+        """Check whether robots.txt allows fetching a URL without consuming request budget."""
+        try:
+            validate_public_url(url, allowed_hosts, skip_dns=self._transport is not None)
+        except NetworkFetchError:
+            return False
+        parsed = urlparse(url)
+        origin = f"{parsed.scheme}://{parsed.netloc}"
+        entry = self._robots.get(origin)
+        if entry and (self._mono() - entry.fetched_at) < self._robots_ttl:
+            if entry.restricted_status is not None:
+                return False
+            return entry.policy.check(url).allowed
+        client = self._get_client({"Accept": "text/plain,*/*;q=0.8"})
+        try:
+            policy = await self._robots_policy(client, url)
+            return policy.check(url).allowed
+        except AccessRestrictedError:
+            return False
 
     async def get(
         self,
@@ -205,57 +285,87 @@ class ScrapingHttpClient:
         use_cache: bool = True,
     ) -> HttpFetchResult:
         if use_cache and url in self._cache:
-            return self._cache[url]
+            cached = self._cache[url]
+            self.last_fetch_meta = {
+                "url": cached.url,
+                "final_url": cached.final_url,
+                "status": cached.status,
+                "content_type": cached.content_type,
+                "elapsed_ms": cached.elapsed_ms,
+                "cached": True,
+            }
+            return cached
         validate_public_url(url, allowed_hosts, skip_dns=self._transport is not None)
         parsed = urlparse(url)
         host = (parsed.hostname or "").lower()
-        headers = {
-            "User-Agent": BOT_USER_AGENT,
-            "Accept": "text/html,application/xhtml+xml,application/json;q=0.9",
-            "Accept-Language": "tr,en;q=0.8",
-        }
-        async with httpx.AsyncClient(
-            headers=headers,
-            timeout=httpx.Timeout(self._timeout),
-            follow_redirects=False,
-            transport=self._transport,
-        ) as client:
-            policy = await self._robots_policy(client, url)
-            decision = policy.check(url)
-            if not decision.allowed:
-                raise RobotsDisallowedError(
-                    f"robots.txt disallows '{parsed.path}' (matched '{decision.matched_rule}').",
-                    url,
-                )
-            interval = max(min_interval, decision.crawl_delay or 0.0)
-            if budget is not None:
-                budget.take()
-            await self._wait(host, interval)
-            t0 = self._mono()
-            current = url
-            resp: httpx.Response | None = None
-            for _ in range(4):
+        client = self._get_client({})
+        policy = await self._robots_policy(client, url)
+        decision = policy.check(url)
+        if not decision.allowed:
+            raise RobotsDisallowedError(
+                f"robots.txt disallows '{parsed.path}' (matched '{decision.matched_rule}').",
+                url,
+                stage="robots_check",
+            )
+        interval = max(min_interval, decision.crawl_delay or 0.0)
+        if budget is not None:
+            budget.take()
+        await self._wait(host, interval)
+        t0 = self._mono()
+        current = url
+        resp: httpx.Response | None = None
+        for _ in range(4):
+            resp = None
+            for attempt in range(3):
                 try:
                     resp = await client.get(current)
+                    break
+                except (httpx.ConnectError, httpx.RemoteProtocolError) as exc:
+                    if attempt < 2:
+                        res = self._sleep(0.5 * (attempt + 1))
+                        if asyncio.iscoroutine(res):
+                            await res
+                        continue
+                    self.last_fetch_meta = {"url": url, "final_url": current, "status": None, "content_type": ""}
+                    raise NetworkFetchError(
+                        f"{type(exc).__name__}: {exc}", current, stage="http_request", kind="connection_error",
+                    ) from None
+                except httpx.TimeoutException as exc:
+                    self.last_fetch_meta = {"url": url, "final_url": current, "status": None, "content_type": ""}
+                    raise NetworkFetchError(
+                        f"{type(exc).__name__}: {exc}", current, stage="http_request", kind="timeout",
+                    ) from None
                 except httpx.HTTPError as exc:
-                    raise NetworkFetchError(f"{type(exc).__name__}: {exc}", current) from None
-                self.requests_made += 1
-                if resp.is_redirect and resp.headers.get("location"):
-                    nxt = urljoin(current, resp.headers["location"])
-                    validate_public_url(nxt, allowed_hosts, skip_dns=self._transport is not None)
-                    nxt_host = (urlparse(nxt).hostname or "").lower()
-                    if nxt_host == host and not policy.check(nxt).allowed:
-                        raise RobotsDisallowedError(f"robots.txt disallows redirect target {nxt}.", nxt)
-                    current = nxt
-                    await self._wait(nxt_host, interval)
-                    continue
-                break
-            else:
-                raise NetworkFetchError("Exceeded maximum redirects.", url)
+                    self.last_fetch_meta = {"url": url, "final_url": current, "status": None, "content_type": ""}
+                    raise NetworkFetchError(
+                        f"{type(exc).__name__}: {exc}", current, stage="http_request", kind="connection_error",
+                    ) from None
             assert resp is not None
+            self.requests_made += 1
+            if resp.is_redirect and resp.headers.get("location"):
+                nxt = urljoin(current, resp.headers["location"])
+                validate_public_url(nxt, allowed_hosts, skip_dns=self._transport is not None)
+                nxt_host = (urlparse(nxt).hostname or "").lower()
+                if nxt_host == host and not policy.check(nxt).allowed:
+                    raise RobotsDisallowedError(f"robots.txt disallows redirect target {nxt}.", nxt, stage="robots_check")
+                current = nxt
+                await self._wait(nxt_host, interval)
+                continue
+            break
+        else:
+            raise NetworkFetchError("Exceeded maximum redirects.", url, stage="http_request", kind="connection_error")
+        assert resp is not None
 
         body = resp.text[: self._max_bytes]
         ctype = resp.headers.get("content-type", "")
+        elapsed_ms = int((self._mono() - t0) * 1000)
+        self.last_fetch_meta = {
+            "url": url,
+            "final_url": current,
+            "status": resp.status_code,
+            "content_type": ctype,
+            "elapsed_ms": elapsed_ms,
+        }
         if resp.status_code == 410:
             raise AccessRestrictedError("HTTP 410 (source page unavailable).", current, 410)
         if resp.status_code in (401, 403, 429, 503) or (

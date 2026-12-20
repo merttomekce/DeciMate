@@ -221,6 +221,10 @@ export function ShoppingConversation({
   );
 }
 
+const INITIAL_VISIBLE_MATCHES = 10;
+const INITIAL_VISIBLE_PENDING = 8;
+const LOAD_MORE_STEP = 10;
+
 function ProductResults({
   research,
   onSource,
@@ -228,8 +232,15 @@ function ProductResults({
   compareUrl,
   ...actions
 }: ProductActions & { research: Research; shortlistUrl: string; compareUrl: string; onSource: (source: string) => void }) {
+  const [visibleMatches, setVisibleMatches] = useState(INITIAL_VISIBLE_MATCHES);
+  const [visiblePending, setVisiblePending] = useState(INITIAL_VISIBLE_PENDING);
   const selected = research.candidates.find((item) => item.id === research.selection);
   const source = research.result_source ?? "all";
+
+  useEffect(() => {
+    setVisibleMatches(INITIAL_VISIBLE_MATCHES);
+    setVisiblePending(INITIAL_VISIBLE_PENDING);
+  }, [research.id, source]);
   const used = research.candidates.filter(item => item.listing_id && !item.withdrawn).length;
   const filtered = research.candidates.filter(item =>
     source === "all" || (source === "used" ? item.listing_id && !item.withdrawn : !item.listing_id));
@@ -295,7 +306,18 @@ function ProductResults({
           <section className="results-group" aria-label="Matches">
             <h3>Matches <span className="muted">({matches.length})</span></h3>
             {matches.length ? (
-              <div className="shopping-products">{matches.map(option)}</div>
+              <>
+                <div className="shopping-products">{matches.slice(0, visibleMatches).map(option)}</div>
+                {matches.length > visibleMatches && (
+                  <button
+                    type="button"
+                    className="results-load-more"
+                    onClick={() => setVisibleMatches((n) => n + LOAD_MORE_STEP)}
+                  >
+                    Show more matches ({matches.length - visibleMatches} remaining)
+                  </button>
+                )}
+              </>
             ) : (
               <p className="muted">No confirmed matches yet.</p>
             )}
@@ -303,7 +325,16 @@ function ProductResults({
 
           {awaitingEvidence.length > 0 && <section className="results-group" aria-label="Needs checking">
             <h3>Needs checking <span className="muted">({awaitingEvidence.length})</span></h3>
-            <div className="shopping-products">{awaitingEvidence.map(option)}</div>
+            <div className="shopping-products">{awaitingEvidence.slice(0, visiblePending).map(option)}</div>
+            {awaitingEvidence.length > visiblePending && (
+              <button
+                type="button"
+                className="results-load-more"
+                onClick={() => setVisiblePending((n) => n + LOAD_MORE_STEP)}
+              >
+                Show more to check ({awaitingEvidence.length - visiblePending} remaining)
+              </button>
+            )}
           </section>}
 
           {unknownBrand.length > 0 && (

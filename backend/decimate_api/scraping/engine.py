@@ -6,16 +6,21 @@ import asyncio
 from collections.abc import Callable
 from hashlib import sha256
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
-from ..decisions import _record_evaluation, complete_research
+from ..decisions import _evaluate, _record_evaluation, complete_research
 from ..listings import matching_offers
 from ..model_connection.config import ModelConnection
 from ..model_connection.gateway import ModelGatewayPort
-from ..research_models import AttributeEvidence, Candidate, DecisionEvent, Evidence, Research, now as utcnow
+from ..research_models import (
+    AttributeEvidence, Candidate, CandidateOffer, DecisionEvent, Evidence, Research,
+    normalize_availability_label, now as utcnow,
+)
 from ..research_store import ResearchStore
 from .adapters import get_adapter
+from .adapters.base import rank_listings_for_brief
 from .classifier import classify_unmapped_specs
+from .diagnostics import ScrapeDiagnosticsTracker, classify_scraping_exception, validate_raw_listings
 from .http import (
     AccessRestrictedError,
     BudgetExceededError,
@@ -27,10 +32,33 @@ from .http import (
     ScrapingHttpClient,
 )
 from .matching import merge_normalized_candidates, same_normalized_product
-from .models import NormalizedCandidate, RawProductListing, SourceExecutionResult
-from .normalize import normalize_listing
+from .models import DEFAULT_OVERALL_RESULT_LIMIT, NormalizedCandidate, RawProductListing, SourceExecutionResult
+from .normalize import _is_noisy_unmapped_spec, normalize_listing
 from .planner import plan_discovery
 from .registry import ScrapingStore
+
+_TRACKING_PARAMS = {"utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "tag", "linkcode", "psc", "th", "comparisonoffers", "ref", "qid", "sr"}
+
+
+def _canonical_listing_url(url: str) -> str:
+    parsed = urlparse(url)
+    kept = [(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=False) if k.casefold() not in _TRACKING_PARAMS]
+    return urlunparse((parsed.scheme.lower(), parsed.netloc.lower(), parsed.path.rstrip("/"), "", urlencode(kept), ""))
+
+
+def _dedupe_source_listings(listings: list[RawProductListing]) -> list[RawProductListing]:
+    out: list[RawProductListing] = []
+    seen_urls: set[str] = set()
+    seen_names: set[tuple[str, str]] = set()
+    for item in listings:
+        cu = _canonical_listing_url(item.url)
+        nk = ((item.brand or "").strip().casefold(), " ".join(item.name.casefold().split()))
+        if cu in seen_urls or nk in seen_names:
+            continue
+        seen_urls.add(cu)
+        seen_names.add(nk)
+        out.append(item)
+    return out
 
 
 def _evidence_id(candidate_id: str, field: str, source_url: str, suffix: str = "") -> str:
@@ -42,10 +70,18 @@ def _candidate_to_domain(item: NormalizedCandidate) -> Candidate:
     cid = "disc-" + sha256(f"{item.gtin or ''}|{item.model_code or ''}|{item.name.casefold()}".encode()).hexdigest()[:16]
     evidence: list[Evidence] = []
     attributes: list[AttributeEvidence] = []
+    orig_price_try: float | None = None
+    disc_pct: float | None = None
     # Lowest current offer drives deterministic budget check; additional retailer offers stay visible with provenance
+    seen_alt_offers: set[tuple[str, float]] = set()
+    alt_offer_count = 0
     for idx, ov in enumerate(item.offers):
-        url = ov.offer_url or ov.observed_on
+        url = (ov.offer_url if ov.is_direct_retailer_url else None) or ov.observed_on
+        label = ov.seller or ov.discovery_source or ov.source_label
         if idx == 0:
+            seen_alt_offers.add((label.casefold(), round(ov.price_try, 2)))
+            orig_price_try = ov.original_price_try
+            disc_pct = ov.discount_pct
             evidence.append(
                 Evidence(
                     id=_evidence_id(cid, "price_try", url, str(idx)),
@@ -54,24 +90,67 @@ def _candidate_to_domain(item: NormalizedCandidate) -> Candidate:
                     raw_value=ov.raw_value,
                     unit="TL",
                     verification=ov.verification,
-                    source_label=ov.seller or ov.source_label,
+                    source_label=label,
                     source_url=url,
                     source_id=ov.source_id,
-                    quote=f"{ov.price_try:,.0f} TL ({ov.seller or ov.source_label})",
+                    quote=f"{ov.price_try:,.0f} TL ({label})",
                     checked_at=ov.checked_at,
                     mode="live",
                     confidence=ov.confidence,
                 )
             )
+            if orig_price_try and orig_price_try > ov.price_try:
+                attributes.append(
+                    AttributeEvidence(
+                        id=_evidence_id(cid, "original_price", url, str(orig_price_try)),
+                        name="Original price",
+                        value=f"{orig_price_try:,.2f} TL"[:240],
+                        verification="verified",
+                        source_label=label,
+                        source_url=url,
+                        key="original_price",
+                        raw_name="Original price",
+                        raw_value=f"{orig_price_try} TRY"[:240],
+                        normalized_value=orig_price_try,
+                        unit="TL",
+                        source_id=ov.source_id,
+                        checked_at=ov.checked_at,
+                        confidence=ov.confidence,
+                    )
+                )
+            if disc_pct and disc_pct > 0:
+                attributes.append(
+                    AttributeEvidence(
+                        id=_evidence_id(cid, "discount_pct", url, str(disc_pct)),
+                        name="Discount",
+                        value=f"{disc_pct:g}%"[:240],
+                        verification="verified",
+                        source_label=label,
+                        source_url=url,
+                        key="discount_pct",
+                        raw_name="Discount",
+                        raw_value=f"{disc_pct}%"[:240],
+                        normalized_value=disc_pct,
+                        unit="%",
+                        source_id=ov.source_id,
+                        checked_at=ov.checked_at,
+                        confidence=ov.confidence,
+                    )
+                )
         else:
+            sig = (label.casefold(), round(ov.price_try, 2))
+            if sig in seen_alt_offers or alt_offer_count >= 6:
+                continue
+            seen_alt_offers.add(sig)
+            alt_offer_count += 1
             attributes.append(
                 AttributeEvidence(
-                    id=_evidence_id(cid, "offer", url, str(idx)),
+                    id=_evidence_id(cid, "offer", url, f"{idx}-{ov.price_try}"),
                     name="Retailer offer",
-                    value=f"{ov.seller or ov.source_label}: {ov.price_try:,.0f} TL"[:240],
+                    value=f"{label}: {ov.price_try:,.0f} TL"[:240],
                     verification="verified",
-                    source_label=ov.seller or ov.source_label,
-                    source_url=url,
+                    source_label=label,
+                    source_url=ov.offer_url if ov.is_direct_retailer_url else ov.observed_on,
                     quote=f"{ov.price_try:,.0f} TL"[:240],
                     key="seller_offer",
                     raw_name="Retailer offer",
@@ -123,6 +202,88 @@ def _candidate_to_domain(item: NormalizedCandidate) -> Candidate:
             )
         )
 
+    clean_avail = normalize_availability_label(item.availability)
+    if clean_avail in ("In stock", "Out of stock", "Limited stock", "Pre-order"):
+        attributes.append(
+            AttributeEvidence(
+                id=_evidence_id(cid, "availability", item.product_url or "", clean_avail),
+                name="Availability",
+                value=clean_avail,
+                verification="verified",
+                source_label=item.retailer_name or item.discovery_source or (item.source_ids[0] if item.source_ids else "source"),
+                source_url=item.retailer_product_url or item.comparison_product_url or item.product_url,
+                key="availability",
+                raw_name="Availability",
+                raw_value=clean_avail,
+                normalized_value=clean_avail,
+                source_id=item.source_ids[0] if item.source_ids else None,
+            )
+        )
+    if item.variants:
+        joined_variants = ", ".join(item.variants[:12])[:240]
+        attributes.append(
+            AttributeEvidence(
+                id=_evidence_id(cid, "variants", item.product_url or "", joined_variants),
+                name="Available variants",
+                value=joined_variants,
+                verification="verified",
+                source_label=item.retailer_name or item.discovery_source or (item.source_ids[0] if item.source_ids else "source"),
+                source_url=item.retailer_product_url or item.comparison_product_url or item.product_url,
+                key="variants",
+                raw_name="Available variants",
+                raw_value=joined_variants,
+                normalized_value=joined_variants,
+                source_id=item.source_ids[0] if item.source_ids else None,
+            )
+        )
+
+    existing_attr_keys = {(a.key or a.name.casefold(), a.source_url) for a in attributes}
+    for unm in item.unmapped[:16]:
+        if _is_noisy_unmapped_spec(unm.raw_name, unm.raw_value):
+            continue
+        raw_name_clean = unm.raw_name.strip()[:60]
+        sig = (raw_name_clean.casefold(), unm.source_url)
+        if sig in existing_attr_keys:
+            continue
+        existing_attr_keys.add(sig)
+        attributes.append(
+            AttributeEvidence(
+                id=_evidence_id(cid, f"raw-{raw_name_clean.casefold()}", unm.source_url, unm.raw_value[:60]),
+                name=raw_name_clean,
+                value=unm.raw_value.strip()[:240],
+                verification="verified",
+                source_label=unm.source_label,
+                source_url=unm.source_url,
+                quote=f"{raw_name_clean}: {unm.raw_value}"[:240],
+                raw_name=raw_name_clean,
+                raw_value=unm.raw_value.strip()[:240],
+                source_id=unm.source_id,
+                checked_at=unm.checked_at,
+                confidence=0.75,
+            )
+        )
+
+    disc_source = item.discovery_source or (item.source_ids[0] if item.source_ids else None)
+    disc_sources = list(dict.fromkeys([*item.discovery_sources, *([disc_source] if disc_source else [])]))
+    cand_offers: list[CandidateOffer] = []
+    seen_offer_ret: set[str] = set()
+    for ov in sorted(item.offers, key=lambda o: (o.price_try, not o.is_direct_retailer_url)):
+        ret_label = (ov.seller or ov.discovery_source or ov.source_label or "Retailer")[:240]
+        rk = ret_label.casefold()
+        if rk in seen_offer_ret or len(cand_offers) >= 6:
+            continue
+        seen_offer_ret.add(rk)
+        cand_offers.append(
+            CandidateOffer(
+                retailer_name=ret_label,
+                price_try=float(ov.price_try),
+                retailer_product_url=ov.offer_url if (ov.is_direct_retailer_url and ov.offer_url) else None,
+                original_offer_url=ov.original_offer_url,
+                discovery_source=(ov.discovery_source or disc_source or "")[:240] or None,
+                availability=clean_avail[:240] if clean_avail else None,
+                is_direct=bool(ov.is_direct_retailer_url and ov.offer_url),
+            )
+        )
     return Candidate(
         id=cid,
         name=item.name[:240],
@@ -130,8 +291,22 @@ def _candidate_to_domain(item: NormalizedCandidate) -> Candidate:
         model_code=item.model_code[:240] if item.model_code else None,
         gtin=item.gtin,
         image_url=item.image_url,
-        seller=item.seller[:240] if item.seller else None,
-        product_url=item.product_url,
+        seller=item.retailer_name[:240] if item.retailer_name else None,
+        product_url=item.retailer_product_url or item.comparison_product_url or item.product_url,
+        source_name=disc_source[:240] if disc_source else None,
+        discovery_source=disc_source[:240] if disc_source else None,
+        discovery_sources=[s[:240] for s in disc_sources],
+        retailer_name=item.retailer_name[:240] if item.retailer_name else None,
+        retailer_product_url=item.retailer_product_url,
+        comparison_product_url=item.comparison_product_url,
+        original_offer_url=item.original_offer_url,
+        offers=cand_offers,
+        category=item.category_hint[:80] if item.category_hint else None,
+        currency="TRY",
+        original_price_try=orig_price_try,
+        discount_pct=disc_pct,
+        variants=item.variants[:30],
+        availability=clean_avail[:240] if clean_avail else None,
         source_urls=item.source_urls[:12],
         note=item.note[:240],
         evidence=evidence,
@@ -164,8 +339,42 @@ def _merge_into_existing(existing: Candidate, incoming: Candidate,
         existing.image_url = incoming.image_url
     if not existing.seller and incoming.seller:
         existing.seller = incoming.seller
+    if not existing.retailer_name and incoming.retailer_name:
+        existing.retailer_name = incoming.retailer_name
+    if not existing.retailer_product_url and incoming.retailer_product_url:
+        existing.retailer_product_url = incoming.retailer_product_url
+    if not existing.comparison_product_url and incoming.comparison_product_url:
+        existing.comparison_product_url = incoming.comparison_product_url
+    if not existing.original_offer_url and incoming.original_offer_url:
+        existing.original_offer_url = incoming.original_offer_url
+    if incoming.offers:
+        by_ret: dict[str, CandidateOffer] = {o.retailer_name.casefold(): o for o in existing.offers}
+        for o in incoming.offers:
+            rk = o.retailer_name.casefold()
+            cur = by_ret.get(rk)
+            if cur is None or (o.is_direct and not cur.is_direct) or (o.is_direct == cur.is_direct and o.price_try < cur.price_try):
+                by_ret[rk] = o
+                added += 1
+        existing.offers = sorted(by_ret.values(), key=lambda o: (o.price_try, not o.is_direct))[:6]
+    if not existing.discovery_source and incoming.discovery_source:
+        existing.discovery_source = incoming.discovery_source
+    existing.discovery_sources = list(dict.fromkeys([*existing.discovery_sources, *incoming.discovery_sources]))
     if not existing.product_url and incoming.product_url:
         existing.product_url = incoming.product_url
+    if existing.retailer_product_url:
+        existing.product_url = existing.retailer_product_url
+    if not existing.source_name and incoming.source_name:
+        existing.source_name = incoming.source_name
+    if not existing.category and incoming.category:
+        existing.category = incoming.category
+    if not existing.availability and incoming.availability:
+        existing.availability = incoming.availability
+    if existing.original_price_try is None and incoming.original_price_try is not None:
+        existing.original_price_try = incoming.original_price_try
+    if existing.discount_pct is None and incoming.discount_pct is not None:
+        existing.discount_pct = incoming.discount_pct
+    if incoming.variants:
+        existing.variants = list(dict.fromkeys([*existing.variants, *incoming.variants]))[:30]
     existing.source_urls = list(dict.fromkeys([*existing.source_urls, *incoming.source_urls]))[:12]
 
     ev_sigs = {(e.field, e.value, e.source_url) for e in existing.evidence}
@@ -179,9 +388,9 @@ def _merge_into_existing(existing: Candidate, incoming: Candidate,
                     continue
                 if float(ev.value) < float(lowest.value or 0):
                     offer_val = f"{lowest.source_label}: {lowest.value:,.0f} TL"[:240]
-                    offer_sig = ("seller_offer", offer_val.casefold(), lowest.source_url)
-                    if offer_sig not in attr_sigs:
-                        attr_sigs.add(offer_sig)
+                    offer_sig = ("seller_offer", offer_val.casefold())
+                    if offer_sig not in {(a.key, a.value.casefold()) for a in existing.attributes if a.key == "seller_offer"}:
+                        attr_sigs.add(("seller_offer", offer_val.casefold(), lowest.source_url))
                         existing.attributes.append(
                             AttributeEvidence(
                                 id=_evidence_id(existing.id, "offer", lowest.source_url or "", str(lowest.value)),
@@ -197,13 +406,17 @@ def _merge_into_existing(existing: Candidate, incoming: Candidate,
                         )
                     existing.evidence.remove(lowest)
                     existing.evidence.append(ev)
-                    existing.seller = ev.source_label
+                    if incoming.retailer_name:
+                        existing.retailer_name = incoming.retailer_name
+                        existing.seller = incoming.retailer_name
+                    if incoming.retailer_product_url:
+                        existing.retailer_product_url = incoming.retailer_product_url
+                        existing.product_url = incoming.retailer_product_url
                     added += 1
                 else:
                     offer_val = f"{ev.source_label}: {ev.value:,.0f} TL"[:240]
-                    offer_sig = ("seller_offer", offer_val.casefold(), ev.source_url)
-                    if offer_sig not in attr_sigs:
-                        attr_sigs.add(offer_sig)
+                    if ("seller_offer", offer_val.casefold()) not in {(a.key, a.value.casefold()) for a in existing.attributes if a.key == "seller_offer"}:
+                        attr_sigs.add(("seller_offer", offer_val.casefold(), ev.source_url))
                         existing.attributes.append(
                             AttributeEvidence(
                                 id=_evidence_id(existing.id, "offer", ev.source_url or "", str(ev.value)),
@@ -378,48 +591,141 @@ class DiscoveryCoordinator:
                 progress(f"Checking {adapter.meta.name}")
                 s_start = utcnow()
                 req_start = client.requests_made
-                budget = RequestBudget(step.max_pages + step.detail_limit + 2)
+                budget = RequestBudget(step.max_pages * 2 + step.detail_limit * 3 + 8)
                 listings: list[RawProductListing] = []
                 notes: list[str] = []
                 empty_result = False
                 status = "operational"
                 error_msg: str | None = None
+                error_kind: str | None = None
+                stage = "search"
+                rejected_products: list[dict[str, str]] = []
+                norm_items: list[NormalizedCandidate] = []
+                diag = ScrapeDiagnosticsTracker(
+                    website_name=src.name,
+                    source_key=src.key,
+                    search_query=step.queries[0] if step.queries else step.category,
+                    scraper_type="generic" if src.adapter == "generic" else ("official_api" if step.method == "api_search" else "site_specific"),
+                )
+                diag.record("scraper_initialization", expected_content_found=True)
+                diag.record("search_request_creation", request_url=src.base_url, expected_content_found=True)
 
                 try:
-                    listings, notes = await adapter.discover(client, src, step, budget)
+                    raw_listings, notes = await adapter.discover(client, src, step, budget)
+                    meta = client.last_fetch_meta
+                    diag.record(
+                        "search_request_execution",
+                        request_url=str(meta.get("final_url") or meta.get("url") or src.base_url),
+                        http_status=meta.get("status") if isinstance(meta.get("status"), int) else None,
+                        content_type=str(meta.get("content_type") or ""),
+                        expected_content_found=bool(raw_listings),
+                    )
+                    diag.record(
+                        "search_result_retrieval",
+                        request_url=str(meta.get("final_url") or src.base_url),
+                        http_status=meta.get("status") if isinstance(meta.get("status"), int) else None,
+                        content_type=str(meta.get("content_type") or ""),
+                        expected_content_found=bool(raw_listings),
+                        results_discovered=len(raw_listings),
+                    )
+                    diag.record("page_rendering", expected_content_found=True, results_discovered=len(raw_listings))
+                    listings, rejected_products = validate_raw_listings(raw_listings)
+                    listings = _dedupe_source_listings(listings)
+                    if len(listings) > step.max_products:
+                        listings = rank_listings_for_brief(
+                            listings,
+                            state.brief.budget_try,
+                            state.brief.min_screen_inches,
+                            step.queries,
+                            step.max_products,
+                        )
+                    diag.record(
+                        "product_element_discovery",
+                        results_discovered=len(raw_listings),
+                        products_extracted=len(listings),
+                        expected_content_found=bool(listings),
+                    )
+                    diag.record(
+                        "product_information_extraction",
+                        results_discovered=len(raw_listings),
+                        products_extracted=len(listings),
+                        expected_content_found=bool(listings),
+                        error_classification=None if listings else "empty_search_results",
+                        failure_reason=None if listings else ("; ".join(notes) or "Zero valid products remained after validation."),
+                    )
                     if not listings:
                         empty_result = True
                         status = "error"
+                        stage = "product_information_extraction"
+                        error_kind = "empty_search_results"
                         error_msg = "; ".join(notes) if notes else "No valid product records extracted."
                     else:
-                        had_success = True
-                except CredentialsMissingError as exc:
-                    status = "credentials_required"
-                    error_msg = exc.message
-                except RobotsDisallowedError as exc:
-                    status = "robots_blocked"
-                    error_msg = exc.message
-                except AccessRestrictedError as exc:
-                    status = "restricted"
-                    error_msg = exc.message
-                except BudgetExceededError as exc:
-                    status = "partial" if listings else "error"
-                    error_msg = exc.message
-                    if listings:
-                        had_success = True
-                except NetworkFetchError as exc:
-                    status = "error"
-                    error_msg = exc.message
+                        for item in listings:
+                            try:
+                                norm_items.append(normalize_listing(item, src.id))
+                            except Exception as n_exc:  # noqa: BLE001
+                                rejected_products.append({"name": item.name[:80], "url": item.url, "reason": f"normalization_error:{type(n_exc).__name__}"})
+                        diag.record(
+                            "product_normalization",
+                            results_discovered=len(raw_listings),
+                            products_extracted=len(listings),
+                            products_normalized=len(norm_items),
+                            expected_content_found=bool(norm_items),
+                            error_classification=None if norm_items else "product_normalization_failure",
+                            failure_reason=None if norm_items else "All extracted listings failed normalization.",
+                        )
+                        if norm_items:
+                            stage = "completed"
+                            had_success = True
+                            diag.record("final_result_delivery", products_extracted=len(listings), products_normalized=len(norm_items), expected_content_found=True)
+                        else:
+                            status = "error"
+                            stage = "product_normalization"
+                            error_kind = "product_normalization_failure"
+                            error_msg = "All extracted listings failed normalization."
+                except (CredentialsMissingError, RobotsDisallowedError, AccessRestrictedError, BudgetExceededError, NetworkFetchError) as exc:
+                    meta = client.last_fetch_meta
+                    error_kind, error_msg = classify_scraping_exception(
+                        exc,
+                        http_status=getattr(exc, "status", None) or (meta.get("status") if isinstance(meta.get("status"), int) else None),
+                    )
+                    stage = getattr(exc, "stage", "search_request_execution")
+                    diag.record(
+                        stage,
+                        request_url=str(getattr(exc, "url", None) or meta.get("final_url") or src.base_url),
+                        http_status=getattr(exc, "status", None),
+                        content_type=str(meta.get("content_type") or ""),
+                        expected_content_found=False,
+                        error_classification=error_kind,
+                        failure_reason=error_msg,
+                    )
+                    if isinstance(exc, CredentialsMissingError):
+                        status = "credentials_required"
+                    elif isinstance(exc, RobotsDisallowedError):
+                        status = "robots_blocked"
+                    elif isinstance(exc, AccessRestrictedError):
+                        status = "temporarily_unavailable" if exc.status in (429, 503) else "restricted"
+                    elif isinstance(exc, BudgetExceededError):
+                        status = "partial" if listings else "error"
+                        if listings:
+                            had_success = True
+                    else:
+                        status = "error"
                 except Exception as exc:  # noqa: BLE001
                     status = "error"
-                    error_msg = f"{type(exc).__name__}: {exc}"
+                    stage = "product_information_extraction"
+                    error_kind, error_msg = classify_scraping_exception(exc)
+                    diag.record(stage, expected_content_found=False, error_classification=error_kind, failure_reason=error_msg)
 
                 reqs_used = client.requests_made - req_start
                 s_end = utcnow()
+                duration_ms = max(0, int((s_end - s_start).total_seconds() * 1000))
                 ext_failures = 0 if listings else (1 if status == "error" else 0)
                 spec_count = sum(len(l.specs) for l in listings)
                 review_count = sum(len(l.reviews) for l in listings)
                 products_with_reviews = sum(bool(l.reviews) for l in listings)
+                applied_filters = [n.removeprefix("applied_filter:") for n in notes if n.startswith("applied_filter:")]
+                unsupported_filters = [n.removeprefix("unsupported_filter:") for n in notes if n.startswith("unsupported_filter:")]
 
                 self.scraping_store.record_source_run(
                     src.id,
@@ -435,11 +741,32 @@ class DiscoveryCoordinator:
                     validation_summary={"specs_extracted": spec_count, "reviews_extracted": review_count,
                                         "products_with_reviews": products_with_reviews,
                                         "products_discovered": len(listings), "notes": notes},
-                    detail={"queries": step.queries, "paths": step.paths, "notes": notes},
+                    detail={
+                        "queries": step.queries,
+                        "paths": step.paths,
+                        "scraping_strategy": step.scraping_strategy,
+                        "stage": stage,
+                        "error_kind": error_kind,
+                        "error_classification": error_kind,
+                        "duration_ms": duration_ms,
+                        "products_normalized": len(norm_items),
+                        "rejected_products": rejected_products[:20],
+                        "applied_filters": applied_filters,
+                        "unsupported_filters": unsupported_filters,
+                        "notes": notes,
+                        "stages": diag.to_list(),
+                    },
                     error=error_msg,
                     cooldown_minutes=self.cooldown_minutes,
                     started_at=s_start,
                     finished_at=s_end,
+                )
+                event_status = (
+                    "completed"
+                    if listings
+                    else "no_products"
+                    if empty_result
+                    else ("blocked" if status in ("restricted", "robots_blocked") else "failed")
                 )
                 self.scraping_store.record_agent_event(
                     job_id=job_id,
@@ -448,9 +775,23 @@ class DiscoveryCoordinator:
                     step=f"source_scraping:{src.key}",
                     agent_name=f"Adapter:{adapter.meta.name}",
                     parent_step="research_planner",
-                    status="completed" if listings else "no_products" if empty_result else "failed",
-                    input_data={"source_key": src.key, "method": step.method, "queries": step.queries, "paths": step.paths},
-                    output_data={"products_extracted": len(listings), "specs_extracted": spec_count, "notes": notes},
+                    status=event_status,
+                    input_data={
+                        "source_key": src.key,
+                        "method": step.method,
+                        "scraping_strategy": step.scraping_strategy,
+                        "queries": step.queries,
+                        "paths": step.paths,
+                    },
+                    output_data={
+                        "products_extracted": len(listings),
+                        "specs_extracted": spec_count,
+                        "stage": stage,
+                        "duration_ms": duration_ms,
+                        "applied_filters": applied_filters,
+                        "unsupported_filters": unsupported_filters,
+                        "notes": notes,
+                    },
                     tools_called=[f"http.get:{src.key}" if step.method != "api_search" else f"api.search:{src.key}"],
                     sources_retrieved=[{"source_key": src.key, "url": src.base_url, "count": len(listings)}],
                     validation={"valid_products": len(listings), "failures": ext_failures},
@@ -463,6 +804,12 @@ class DiscoveryCoordinator:
                         source_key=src.key,
                         status=status,
                         method=step.method,
+                        scraping_strategy=step.scraping_strategy,
+                        stage=stage,
+                        error_kind=error_kind,
+                        duration_ms=duration_ms,
+                        applied_filters=applied_filters,
+                        unsupported_filters=unsupported_filters,
                         requests_made=reqs_used,
                         products_discovered=len(listings),
                         products_extracted=len(listings),
@@ -471,8 +818,9 @@ class DiscoveryCoordinator:
                         notes=notes,
                     )
                 )
-                for item in listings:
-                    all_normalized.append(normalize_listing(item, src.id))
+                all_normalized.extend(norm_items)
+
+            await client.aclose()
 
             # Step 3: AI-assisted classification of unmapped fields (strictly guarded)
             seq += 1
@@ -536,6 +884,19 @@ class DiscoveryCoordinator:
 
             local = matching_offers(self.store.engine, latest_state, owner)
             if created_cands:
+                # Prioritize viable & preference-matching candidates and apply overall result cap
+                if len(created_cands) > DEFAULT_OVERALL_RESULT_LIMIT:
+                    _status_rank = {"shortlisted": 0, "active": 1, "pending": 2, "eliminated": 3}
+                    for cand in created_cands:
+                        _evaluate(latest_state, cand)
+                    created_cands.sort(
+                        key=lambda c: (
+                            _status_rank.get(c.status, 3),
+                            -len(c.preference_matches),
+                            0 if c.retailer_product_url else 1,
+                        )
+                    )
+                    created_cands = created_cands[:DEFAULT_OVERALL_RESULT_LIMIT]
                 src_names = ", ".join(r.source_key for r in source_results if r.products_extracted > 0) or "configured sources"
                 complete_research(latest_state, created_cands, source_label=src_names)
             elif updated_count > 0 or not latest_state.researched:
@@ -707,20 +1068,56 @@ class DiscoveryCoordinator:
         client = self.make_client()
         t0 = utcnow()
         req0 = client.requests_made
+        diag = ScrapeDiagnosticsTracker(
+            website_name=src.name,
+            source_key=src.key,
+            search_query=query or category,
+            scraper_type="generic" if src.adapter == "generic" else "site_specific",
+        )
+        diag.record("scraper_initialization", expected_content_found=True)
         try:
             report = await adapter.test_connection(client, src, category=category, query=query)
+            meta = client.last_fetch_meta
+            if "http_status" not in report and isinstance(meta.get("status"), int):
+                report["http_status"] = meta["status"]
+            if "url" not in report and meta.get("final_url"):
+                report["url"] = meta["final_url"]
+            diag.record(
+                "search_result_retrieval",
+                request_url=str(report.get("url") or src.base_url),
+                http_status=report.get("http_status") if isinstance(report.get("http_status"), int) else None,
+                content_type=str(meta.get("content_type") or ""),
+                expected_content_found=bool(report.get("ok")),
+                results_discovered=int(report.get("listings_found") or 0),
+                products_extracted=int(report.get("listings_found") or 0),
+                error_classification=None if report.get("ok") else "empty_search_results",
+                failure_reason=report.get("error"),
+            )
         except CredentialsMissingError as exc:
-            report = {"ok": False, "status": "credentials_required", "robots_allowed": True, "listings_found": 0, "sample_products": [], "error": exc.message}
+            ek, em = classify_scraping_exception(exc)
+            diag.record("search_request_execution", request_url=src.base_url, expected_content_found=False, error_classification=ek, failure_reason=em)
+            report = {"ok": False, "status": "credentials_required", "robots_allowed": True, "listings_found": 0, "sample_products": [], "error": exc.message, "error_classification": ek, "stage": "search_request_execution"}
         except RobotsDisallowedError as exc:
-            report = {"ok": False, "status": "robots_blocked", "robots_allowed": False, "listings_found": 0, "sample_products": [], "error": exc.message}
+            ek, em = classify_scraping_exception(exc)
+            diag.record("search_request_execution", request_url=exc.url or src.base_url, expected_content_found=False, error_classification=ek, failure_reason=em)
+            report = {"ok": False, "status": "robots_blocked", "robots_allowed": False, "listings_found": 0, "sample_products": [], "error": exc.message, "error_classification": ek, "stage": exc.stage}
         except AccessRestrictedError as exc:
             status_val = "temporarily_unavailable" if exc.status in (429, 503) else "restricted"
-            report = {"ok": False, "status": status_val, "robots_allowed": True, "http_status": exc.status, "listings_found": 0, "sample_products": [], "error": exc.message}
+            ek, em = classify_scraping_exception(exc, http_status=exc.status)
+            diag.record(exc.stage, request_url=exc.url or src.base_url, http_status=exc.status, expected_content_found=False, error_classification=ek, failure_reason=em)
+            report = {"ok": False, "status": status_val, "robots_allowed": True, "http_status": exc.status, "listings_found": 0, "sample_products": [], "error": exc.message, "error_classification": ek, "stage": exc.stage}
         except NetworkFetchError as exc:
             status_val = "temporarily_unavailable" if exc.status in (502, 503, 504) else "error"
-            report = {"ok": False, "status": status_val, "robots_allowed": True, "http_status": exc.status, "listings_found": 0, "sample_products": [], "error": exc.message}
+            ek, em = classify_scraping_exception(exc, http_status=exc.status)
+            diag.record(exc.stage, request_url=exc.url or src.base_url, http_status=exc.status, expected_content_found=False, error_classification=ek, failure_reason=em)
+            report = {"ok": False, "status": status_val, "robots_allowed": True, "http_status": exc.status, "listings_found": 0, "sample_products": [], "error": exc.message, "error_classification": ek, "stage": exc.stage}
         except Exception as exc:  # noqa: BLE001
-            report = {"ok": False, "status": "error", "listings_found": 0, "sample_products": [], "error": f"{type(exc).__name__}: {exc}"}
+            ek, em = classify_scraping_exception(exc)
+            diag.record("product_information_extraction", expected_content_found=False, error_classification=ek, failure_reason=em)
+            report = {"ok": False, "status": "error", "listings_found": 0, "sample_products": [], "error": em, "error_classification": ek, "stage": "product_information_extraction"}
+        finally:
+            await client.aclose()
+        report.setdefault("stages", diag.to_list())
 
         t1 = utcnow()
         status = str(report.get("status") or ("operational" if report.get("ok") else "error"))

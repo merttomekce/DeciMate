@@ -85,7 +85,10 @@ def _match_fact_value(need: Requirement, observed_value: str) -> bool | None:
             if exp_bool is not None and obs_bool is not None:
                 return exp_bool == obs_bool
     if direct is False and need.comparison == "match" and canon in (
-        "processor", "gpu", "panel_type", "resolution", "operating_system", "hdr", "connectivity", "display", "camera", "comfort",
+        "processor", "gpu", "panel_type", "resolution", "operating_system", "hdr",
+        "connectivity", "display", "camera", "comfort",
+        "switch_type", "keyboard_layout", "finish", "coverage", "skin_type",
+        "product_form", "ingredients", "skin_concerns", "shade", "color",
     ):
         want = " ".join(normalized(need.value).split())
         have = " ".join(normalized(observed_value).split())

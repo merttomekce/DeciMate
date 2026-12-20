@@ -1,8 +1,9 @@
 from typing import Any
 
 from ..compatibility import PRICE_MAX_AGE, resolve_observation
-from ..research_models import Research, now
+from ..research_models import Research, normalize_availability_label, now
 from .attributes import attribute_display_label, canonical_attribute_key, category_attributes
+from .normalize import _is_noisy_unmapped_spec
 
 
 def build_comparison(research: Research) -> dict[str, Any]:
@@ -18,7 +19,8 @@ def build_comparison(research: Research) -> dict[str, Any]:
         attr.key or canonical_attribute_key(attr.name) or attr.name.casefold()
         for c in selected
         for attr in c.attributes
-        if attr.key != "seller_offer"
+        if attr.key not in ("seller_offer", "original_price", "discount_pct", "variants")
+        and not _is_noisy_unmapped_spec(attr.name, attr.value)
     ]
     all_attr_keys = list(dict.fromkeys([*cat_keys, *req_keys, *observed_keys]))
     # Ensure price & screen are always first standard rows if applicable
@@ -34,10 +36,12 @@ def build_comparison(research: Research) -> dict[str, Any]:
     for c in selected:
         obs = resolve_observation(c, "price_try", at=at)
         ev = next((e for e in c.evidence if e.id in obs.evidence_ids), None)
+        retailer = c.retailer_name or c.seller
+        link = c.retailer_product_url or (ev.source_url if ev else None) or c.comparison_product_url or c.product_url
         if obs.value is not None:
-            price_cells[c.id] = _cell(f"{obs.value:,.0f} TL", "verified", ev.source_url if ev else None, c.seller or (ev.source_label if ev else None))
+            price_cells[c.id] = _cell(f"{obs.value:,.0f} TL", "verified", link, retailer or (ev.source_label if ev else None))
         elif obs.issue and "conflicting" in obs.issue.lower():
-            price_cells[c.id] = _cell("Conflicting", "conflicting", ev.source_url if ev else None, ev.source_label if ev else None)
+            price_cells[c.id] = _cell("Conflicting", "conflicting", link, ev.source_label if ev else None)
         elif obs.issue and "historical" in obs.issue.lower():
             old = next((e for e in c.evidence if e.field == "price_try" and e.value is not None), None)
             price_cells[c.id] = _cell(f"{old.value:,.0f} TL (historical)" if old and old.value else "Historical", "unverified", old.source_url if old else None, old.source_label if old else None)
@@ -52,7 +56,12 @@ def build_comparison(research: Research) -> dict[str, Any]:
 
     # Seller row
     seller_cells = {
-        c.id: _cell(c.seller or "—", "verified" if c.seller else "unavailable", c.product_url, c.seller)
+        c.id: _cell(
+            c.retailer_name or c.seller or "—",
+            "verified" if (c.retailer_name or c.seller) else "unavailable",
+            c.retailer_product_url or c.comparison_product_url or c.product_url,
+            c.retailer_name or c.seller,
+        )
         for c in selected
     }
     rows.append({
@@ -102,7 +111,11 @@ def build_comparison(research: Research) -> dict[str, Any]:
                 cells[c.id] = _cell(f"Conflicting ({vals})", "conflicting", conflicts[0].source_url, conflicts[0].source_label)
             else:
                 best = next((m for m in matches if m.verification == "verified"), matches[0])
-                cells[c.id] = _cell(best.value, best.verification, best.source_url, best.source_label)
+                display = normalize_availability_label(best.value) if key == "availability" else best.value
+                if not display:
+                    cells[c.id] = _cell("Unavailable", "unavailable")
+                else:
+                    cells[c.id] = _cell(display, best.verification, best.source_url, best.source_label)
         # Keep category rows even when partially unavailable; drop unrequested non-category rows if wholly unavailable
         if any_present or key in category_attributes(research.brief.category) or key in req_keys:
             rows.append({

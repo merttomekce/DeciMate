@@ -118,7 +118,10 @@ def pending_field(research: Research, payload: NeedsAnswer, *, model_chat: bool 
     return research.needs_field or next_question(research)[0] or "model"
 
 
-def _merge(original: Brief, extracted: Brief, intent: BudgetIntent, message: str, *, clear_ceiling: bool) -> Brief:
+_CHANGE_CATEGORY = re.compile(r"\b(?:instead|actually|switch to|change to|vazgeçtim|yerine|artık)\b")
+
+
+def _merge(original: Brief, extracted: Brief, intent: BudgetIntent, message: str, *, clear_ceiling: bool, field: NeedsField | None = None) -> Brief:
     additions = budget_reading(_optional_reading(extracted, message), intent)
     floor = additions.min_budget_try if additions.min_budget_try is not None else original.min_budget_try
     ceiling = additions.budget_try if additions.budget_try is not None else original.budget_try
@@ -140,8 +143,16 @@ def _merge(original: Brief, extracted: Brief, intent: BudgetIntent, message: str
     if replace_use:
         replaced = set(original.use_cases) - set(uses)
         preferences = [item for item in preferences if item not in replaced]
+    keep_existing_category = (
+        original.category != "other"
+        and field != "category"
+        and not _CHANGE_CATEGORY.search(normalized(message))
+    )
+    next_category = original.category if keep_existing_category else (
+        additions.category if additions.category != "other" else original.category
+    )
     return Brief(
-        category=additions.category if additions.category != "other" else original.category,
+        category=next_category,
         min_budget_try=floor, budget_try=ceiling, min_screen_inches=screen,
         preferences=list(dict.fromkeys(preferences))[:12],
         use_cases=distinct_uses(uses),
@@ -171,7 +182,7 @@ def record_reply(
         return
     intent = read_budget(converted, reply=field == "budget")
     original = research.pending_brief or research.brief
-    updated = _merge(original, extracted, intent, message, clear_ceiling=payload.answer is None and field == "budget")
+    updated = _merge(original, extracted, intent, message, clear_ceiling=payload.answer is None and field == "budget", field=field)
     conflict = _price_conflict(updated, intent)
     turn = NeedsTurn(field=field, question=question, answer=payload.answer)
     if field == "budget" and (intent.no_maximum or payload.answer is None):

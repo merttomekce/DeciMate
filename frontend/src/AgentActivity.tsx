@@ -14,7 +14,7 @@ const labels: Record<string, string> = {
 
 const stepStatus: Record<string, string> = {
   no_products: "No products",
-  completed: "Done", failed: "Failed", unavailable: "Unavailable", skipped: "Skipped",
+  completed: "Done", failed: "Failed", blocked: "Blocked", unavailable: "Unavailable", skipped: "Skipped",
 };
 
 function elapsed(milliseconds: number) {

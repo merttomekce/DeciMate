@@ -5,15 +5,68 @@ from __future__ import annotations
 import re
 from urllib.parse import urlparse
 
-from .attributes import attribute_display_label, canonical_attribute_key, normalize_attribute_value
-from ..research_models import SourceDocument
+from .attributes import (
+    attribute_display_label,
+    canonical_attribute_key,
+    extract_structured_text_specs,
+    normalize_attribute_value,
+)
+from ..research_models import DISCOVERY_SOURCE_NAMES, SourceDocument, normalize_availability_label
 from .models import NormalizedCandidate, NormalizedOffer, NormalizedSpec, RawProductListing, RawSpec, UnmappedSpec
+from .redirects import COMPARISON_HOSTS, INVALID_RETAILER_HOST_RE, canonical_retailer_name, verify_retailer_product_url
+
+AGGREGATOR_HOSTS = set(COMPARISON_HOSTS)
+
+_NOISY_SPEC_LABEL_RE = re.compile(
+    r"(?:veri\s+kategorisi|işleme\s+amaç|isleme\s+amac|çerez|cerez|cookie|kvkk|gizlilik|"
+    r"aydınlatma|aydinlatma|kargo|teslimat|iade|taksit|ödeme\s+seçenek|odeme\s+secenek|"
+    r"^(?:tags|etiketler|ürün|urun|market|stok\s+durumu|sku|asin|barkod|gtin|ean|category)$)",
+    re.I,
+)
+_NOISY_SPEC_VALUE_RE = re.compile(r"^(?:https?://|[-–—]+$|yok$|n/a$|belirtilmemiş$|belirtilmemis$)|schema\.org", re.I)
+_PROMO_NOTE_RE = re.compile(
+    r"(?:en\s+ucuz\s+.+?\s+fiyatlar[ıi]|taksit\s+ve\s+indirimleri\s+ka[çc][ıi]rma|"
+    r"akak[çc]e'?de\s+kar[şs][ıi]la[şs]t[ıi]r|fiyatlar[ıi]n[ıi]\s+kar[şs][ıi]la[şs]t[ıi]r)",
+    re.I,
+)
+
+
+def _is_noisy_unmapped_spec(label: str, value: str) -> bool:
+    l = label.strip()
+    v = value.strip()
+    if not l or not v or len(v) > 120:
+        return True
+    if _NOISY_SPEC_LABEL_RE.search(l):
+        return True
+    if _NOISY_SPEC_VALUE_RE.search(v):
+        return True
+    if v.startswith("{") or v.startswith("["):
+        return True
+    return False
+
+
+def _canonical_discovery_source(source_key: str, source_name: str | None) -> str:
+    clean = (source_name or source_key or "").strip()
+    return DISCOVERY_SOURCE_NAMES.get(clean.casefold(), DISCOVERY_SOURCE_NAMES.get((source_key or "").casefold(), clean))
+
+
+def _classify_offer_url(url: str | None, *, seller: str | None) -> tuple[bool, str]:
+    """Return (is_verified_direct_retailer_url, host). Comparison-site redirects are never direct."""
+    if not url:
+        return False, ""
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    is_direct = verify_retailer_product_url(url, expected_seller=seller, skip_dns=True)
+    return is_direct, host
 
 
 def normalize_listing(raw: RawProductListing, source_id: str) -> NormalizedCandidate:
+    is_aggregator = raw.aggregator or ((urlparse(raw.url or raw.page_url).hostname or "").lower() in AGGREGATOR_HOSTS)
+    disc_source = _canonical_discovery_source(raw.source_key, raw.source_name)
     specs: list[NormalizedSpec] = []
     unmapped: list[UnmappedSpec] = []
     seen_specs: set[tuple[str, str, str]] = set()
+    structured_keys: set[str] = set()
 
     # Adapters extract the catalog brand separately from the specification table.
     # Retain the original page and observation time for the same evidence rules.
@@ -36,6 +89,8 @@ def normalize_listing(raw: RawProductListing, source_id: str) -> NormalizedCandi
                 sig = (ckey, display_val.casefold(), raw.page_url)
                 if sig not in seen_specs:
                     seen_specs.add(sig)
+                    if ver == "verified":
+                        structured_keys.add(ckey)
                     specs.append(
                         NormalizedSpec(
                             key=ckey,
@@ -46,18 +101,20 @@ def normalize_listing(raw: RawProductListing, source_id: str) -> NormalizedCandi
                             raw_name=sp.label,
                             raw_value=sp.value,
                             source_id=source_id,
-                            source_label=raw.source_name or raw.source_key,
+                            source_label=disc_source,
                             source_url=raw.page_url,
                             checked_at=raw.retrieved_at,
                             verification=ver,
-                            confidence=0.80 if raw.aggregator else 0.88,
+                            confidence=0.80 if is_aggregator else 0.88,
                         )
                     )
                 continue
+        if _is_noisy_unmapped_spec(sp.label, sp.value):
+            continue
         unmapped.append(
             UnmappedSpec(
                 source_id=source_id,
-                source_label=raw.source_name or raw.source_key,
+                source_label=disc_source,
                 source_url=raw.page_url,
                 raw_name=sp.label,
                 raw_value=sp.value,
@@ -65,39 +122,136 @@ def normalize_listing(raw: RawProductListing, source_id: str) -> NormalizedCandi
             )
         )
 
-    offers: list[NormalizedOffer] = []
-    seen_offers: set[tuple[float, str, str]] = set()
+    # Extract explicit cosmetics/peripheral specs from unstructured title/description as inferred (never overriding structured data).
+    for label, value in extract_structured_text_specs(raw.name, raw.description):
+        ckey = canonical_attribute_key(label)
+        if not ckey or ckey in structured_keys:
+            continue
+        display_val, scalar, unit = normalize_attribute_value(ckey, value)
+        if not display_val:
+            continue
+        sig = (ckey, display_val.casefold(), raw.page_url)
+        if sig in seen_specs:
+            continue
+        seen_specs.add(sig)
+        specs.append(
+            NormalizedSpec(
+                key=ckey,
+                display_label=attribute_display_label(ckey),
+                display_value=display_val,
+                normalized_value=scalar,
+                unit=unit,
+                raw_name=label,
+                raw_value=value,
+                source_id=source_id,
+                source_label=disc_source,
+                source_url=raw.page_url,
+                checked_at=raw.retrieved_at,
+                verification="inferred",
+                confidence=0.68,
+            )
+        )
+
+    comparison_url: str | None = (raw.url or raw.page_url) if is_aggregator else None
+    offers_by_retailer: dict[str, NormalizedOffer] = {}
+    availability = normalize_availability_label(raw.availability)
     for off in raw.offers:
+        if not availability and off.availability:
+            availability = normalize_availability_label(off.availability)
         if off.price is None or off.price <= 0:
             continue
         cur = (off.currency or "TRY").upper()
         if cur not in ("TRY", "TL", "₺", ""):
             continue
-        offer_url = off.url or raw.url
-        seller = off.seller or raw.source_name or raw.source_key
-        sig = (round(float(off.price), 2), seller, offer_url)
-        if sig in seen_offers:
-            continue
-        seen_offers.add(sig)
-        offers.append(
-            NormalizedOffer(
-                price_try=float(off.price),
-                raw_value=f"{off.price} {cur}",
-                seller=seller,
-                offer_url=offer_url,
-                source_id=source_id,
-                source_label=seller,
-                observed_on=raw.page_url,
-                checked_at=raw.retrieved_at,
-                verification="verified",
-                confidence=0.82 if not raw.aggregator else 0.80,
-            )
+        raw_offer_url = off.url or (None if is_aggregator else raw.url)
+        orig_offer_url = off.original_url or raw_offer_url
+        clean_seller = off.seller.strip() if off.seller and off.seller.strip() else None
+        if is_aggregator:
+            if clean_seller and clean_seller.casefold() in {disc_source.casefold(), raw.source_key.casefold()}:
+                clean_seller = None
+            is_direct, off_host = _classify_offer_url(raw_offer_url, seller=clean_seller)
+            if not clean_seller and is_direct and off_host and off_host not in AGGREGATOR_HOSTS:
+                clean_seller = off_host.removeprefix("www.")
+            seller_name = canonical_retailer_name(clean_seller, raw_offer_url if is_direct else None)
+            final_offer_url = raw_offer_url if is_direct else None
+        else:
+            candidate_url = raw_offer_url or raw.url or raw.page_url
+            is_direct = verify_retailer_product_url(candidate_url, expected_seller=None, skip_dns=True)
+            seller_name = canonical_retailer_name(clean_seller or disc_source, candidate_url if is_direct else None)
+            final_offer_url = candidate_url if is_direct else None
+            if not orig_offer_url:
+                orig_offer_url = candidate_url
+        retailer_key = (seller_name or disc_source).casefold()
+        orig_price = float(off.original_price) if off.original_price and off.original_price > 0 else None
+        disc_pct = float(off.discount_pct) if off.discount_pct and 0 < off.discount_pct < 100 else None
+        if orig_price and orig_price > float(off.price) and disc_pct is None:
+            disc_pct = round((1.0 - float(off.price) / orig_price) * 100.0, 1)
+        new_off = NormalizedOffer(
+            price_try=float(off.price),
+            original_price_try=orig_price,
+            discount_pct=disc_pct,
+            raw_value=f"{off.price} {cur}",
+            seller=seller_name,
+            offer_url=final_offer_url,
+            original_offer_url=orig_offer_url,
+            redirect_type=off.redirect_type or ("direct" if is_direct else "unresolved"),
+            source_id=source_id,
+            source_label=seller_name or disc_source,
+            discovery_source=disc_source,
+            is_direct_retailer_url=is_direct,
+            observed_on=raw.page_url,
+            checked_at=raw.retrieved_at,
+            verification="verified",
+            confidence=0.82 if not is_aggregator else 0.80,
         )
+        prev = offers_by_retailer.get(retailer_key)
+        if prev is None:
+            offers_by_retailer[retailer_key] = new_off
+        elif (new_off.is_direct_retailer_url and not prev.is_direct_retailer_url) or (
+            new_off.is_direct_retailer_url == prev.is_direct_retailer_url and new_off.price_try < prev.price_try
+        ):
+            offers_by_retailer[retailer_key] = new_off
 
-    offers.sort(key=lambda o: o.price_try)
-    urls = list(dict.fromkeys(u for u in (raw.url, raw.page_url, *(o.offer_url for o in offers if o.offer_url)) if u))
-    best_seller = offers[0].seller if offers else None
-    note = raw.description[:220] if raw.description else f"Discovered from {raw.source_name or raw.source_key}."
+    offers = sorted(offers_by_retailer.values(), key=lambda o: (o.price_try, not o.is_direct_retailer_url))
+    best_offer = offers[0] if offers else None
+    if is_aggregator:
+        best_direct = next((o for o in offers if o.is_direct_retailer_url and o.offer_url), None)
+        if best_offer and best_offer.is_direct_retailer_url and best_offer.offer_url:
+            retailer_name = best_offer.seller
+            retailer_product_url = best_offer.offer_url
+            original_offer_url = best_offer.original_offer_url
+        elif best_direct is not None:
+            retailer_name = best_offer.seller if (best_offer and best_offer.seller) else best_direct.seller
+            retailer_product_url = best_direct.offer_url if (best_offer and best_offer.seller == best_direct.seller) else None
+            original_offer_url = best_offer.original_offer_url if best_offer else best_direct.original_offer_url
+        else:
+            retailer_name = best_offer.seller if best_offer else None
+            retailer_product_url = None
+            original_offer_url = best_offer.original_offer_url if best_offer else None
+    else:
+        retailer_name = best_offer.seller if best_offer else disc_source
+        direct_fallback = raw.url or raw.page_url
+        retailer_product_url = (best_offer.offer_url if (best_offer and best_offer.is_direct_retailer_url) else None) or (
+            direct_fallback if verify_retailer_product_url(direct_fallback, skip_dns=True) else None
+        )
+        original_offer_url = (best_offer.original_offer_url if best_offer else None) or retailer_product_url
+
+    urls = list(
+        dict.fromkeys(
+            u
+            for u in (retailer_product_url, comparison_url, raw.url, raw.page_url, *(o.offer_url for o in offers[:6] if o.offer_url))
+            if u and not INVALID_RETAILER_HOST_RE.search((urlparse(u).hostname or "").lower())
+        )
+    )
+    desc_clean = (raw.description or "").strip()
+    note = ""
+    if (
+        desc_clean
+        and desc_clean.casefold() != raw.name.strip().casefold()
+        and len(desc_clean) >= 12
+        and not _PROMO_NOTE_RE.search(desc_clean)
+    ):
+        note = desc_clean[:200].rstrip()
 
     model_code = raw.model_code
     if model_code and model_code.isdecimal():
@@ -117,9 +271,18 @@ def normalize_listing(raw: RawProductListing, source_id: str) -> NormalizedCandi
         brand=raw.brand,
         model_code=model_code,
         gtin=raw.gtin,
+        category_hint=raw.category_hint,
+        variants=list(dict.fromkeys(v.strip() for v in raw.variants if v and v.strip()))[:30],
+        availability=availability,
         image_url=raw.image_url,
-        product_url=raw.url or raw.page_url,
-        seller=best_seller,
+        product_url=retailer_product_url or comparison_url or raw.url or raw.page_url,
+        seller=retailer_name,
+        discovery_source=disc_source,
+        discovery_sources=[disc_source],
+        retailer_name=retailer_name,
+        retailer_product_url=retailer_product_url,
+        comparison_product_url=comparison_url,
+        original_offer_url=original_offer_url,
         note=note,
         source_ids=[raw.source_key],
         source_urls=urls,

@@ -455,22 +455,11 @@ class AdapterPlannerNormalizationTests(unittest.IsolatedAsyncioTestCase):
         _merge_into_existing(existing, incoming, ["a.example"])
         self.assertEqual([(item.id, item.value) for item in existing.evidence], [("new", 12000)])
 
-    async def test_cimri_detail_reviews_are_collected(self) -> None:
-        source = SourceConfigRecord(id="cimri", key="cimri", name="Cimri",
-                                    base_url="https://www.cimri.com", adapter="cimri")
-        step = SourcePlanStep(source_key="cimri", adapter="cimri", method="category_listing",
-                              category="television", paths=["/televizyon"], detail_limit=1)
-        product = {"@type": "Product", "name": "LG OLED55C4 55 inç 4K OLED TV",
-                   "model": "OLED55C4", "url": "https://www.cimri.com/televizyon/lg-oled55c4",
-                   "review": [{"reviewBody": "Görüntüsü iyi.", "url": "#review-1"}]}
-        async def get(url, **_kwargs):
-            html = (_cimri_next_data_html() if url.endswith("/televizyon") else
-                    f"<script type='application/ld+json'>{json.dumps(product)}</script>")
-            return SimpleNamespace(text=html, final_url=url, retrieved_at=utcnow())
-        client = SimpleNamespace(get=get)
-        listings, _notes = await get_adapter("cimri").discover(client, source, step, RequestBudget(3))
-        self.assertEqual(len(listings), 1)
-        self.assertEqual([review.text for review in listings[0].reviews], ["Görüntüsü iyi."])
+    async def test_fiyatgetir_adapter_registered_and_removed_absent(self) -> None:
+        self.assertIsNone(get_adapter("cimri"))
+        self.assertIsNone(get_adapter("sephora_tr"))
+        self.assertIsNotNone(get_adapter("fiyatgetir"))
+        self.assertIsNotNone(get_adapter("akakce"))
 
     def test_product_page_reviews_become_attributable_live_documents(self) -> None:
         listing = listing_from_product_jsonld([{
@@ -571,20 +560,8 @@ class AdapterPlannerNormalizationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(amz_items[0].offers[0].price, 44800.0)
             self.assertEqual(amz_items[0].offers[0].seller, "Amazon.com.tr")
 
-        cimri = get_adapter("cimri")
-        assert cimri is not None
-        cimri_src = SourceConfigRecord(
-            id="s2",
-            key="cimri",
-            name="Cimri",
-            base_url="https://www.cimri.com",
-            adapter="cimri",
-            categories=["television"],
-            access_method="html_public",
-        )
-        cimri_test = await cimri.test_connection(client, cimri_src, category="television")
-        self.assertTrue(cimri_test["ok"])
-        self.assertEqual(cimri_test["listings_found"], 1)
+        self.assertIsNone(get_adapter("cimri"))
+        self.assertIsNone(get_adapter("sephora_tr"))
 
     def test_planner_multilingual_normalization_and_matching(self) -> None:
         self.assertEqual(canonical_attribute_key("Yenileme Hızı"), "refresh_rate")
@@ -646,29 +623,29 @@ class AdapterPlannerNormalizationTests(unittest.IsolatedAsyncioTestCase):
         )
         tv55_second = normalize_listing(
             RawProductListing(
-                source_key="cimri",
-                source_name="Cimri",
-                url="https://www.cimri.com/tv-55",
-                page_url="https://www.cimri.com/tv-55",
+                source_key="fiyatgetir",
+                source_name="Fiyatgetir",
+                url="https://fiyatgetir.com/p/tv-55",
+                page_url="https://fiyatgetir.com/p/tv-55",
                 name="LG OLED55C4 55 inç 4K TV",
                 brand="LG",
                 model_code="OLED55C4",
                 specs=[RawSpec(label="Refresh rate", value="144 Hz")],
-                offers=[RawOffer(price=45500, seller="B", url="https://www.cimri.com/tv-55")],
+                offers=[RawOffer(price=45500, seller="Teknosa", url="https://www.teknosa.com/lg-oled55c4-p-1")],
                 retrieved_at=now_dt,
             ),
             "2",
         )
         tv65 = normalize_listing(
             RawProductListing(
-                source_key="cimri",
-                source_name="Cimri",
-                url="https://www.cimri.com/tv-65",
-                page_url="https://www.cimri.com/tv-65",
+                source_key="fiyatgetir",
+                source_name="Fiyatgetir",
+                url="https://fiyatgetir.com/p/tv-65",
+                page_url="https://fiyatgetir.com/p/tv-65",
                 name="LG OLED65C4 65 inç TV",
                 brand="LG",
                 model_code="OLED65C4",
-                offers=[RawOffer(price=65000, seller="B", url="https://www.cimri.com/tv-65")],
+                offers=[RawOffer(price=65000, seller="Teknosa", url="https://www.teknosa.com/lg-oled65c4-p-2")],
                 retrieved_at=now_dt,
             ),
             "2",
@@ -966,7 +943,9 @@ class DiscoveryE2EAndAdminTests(unittest.TestCase):
         self.assertEqual(sources_resp.status_code, 200)
         sources = {s["key"]: s for s in sources_resp.json()["sources"]}
         self.assertEqual(sources["akakce"]["availability"], "untested")
-        self.assertEqual(sources["cimri"]["availability"], "untested")
+        self.assertEqual(sources["fiyatgetir"]["availability"], "untested")
+        self.assertNotIn("cimri", sources)
+        self.assertNotIn("sephora_tr", sources)
         self.assertEqual(sources["amazon_tr"]["availability"], "untested")
 
         for bad_url in ("http://127.0.0.1:8080", "http://169.254.169.254/latest"):

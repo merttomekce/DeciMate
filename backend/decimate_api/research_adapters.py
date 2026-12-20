@@ -94,7 +94,7 @@ _KNOWN_QUERY_BRANDS = (
     "sony", "apple", "flormar", "pastel", "beaulis", "essence", "catrice", "isana", "garnier",
     "nivea", "cerave", "vichy", "bioderma", "the ordinary", "neutrogena", "pantene", "elseve",
     "gliss", "elidor", "technic", "revolution", "sephora", "fenty", "dior", "chanel", "clinique",
-    "nyx", "mac", "note",
+    "nyx", "mac", "note", "edding",
 )
 _KNOWN_BRAND_RE = re.compile(
     r"^(?P<brand>" + "|".join(re.escape(b) for b in _KNOWN_QUERY_BRANDS) + r")\s+(?P<rest>.+)$",
@@ -103,7 +103,7 @@ _KNOWN_BRAND_RE = re.compile(
 
 
 def _strip_filter_modifiers(phrase: str) -> str:
-    cleaned = re.sub(r"\b\d+(?:[.,]\d+)?\s*(?:tl|try|usd|eur|gbp|lira|inç|inch|inches|cm|mm|kg|g|gr|ml|gb|tb|hz|spf|₺)?\b", " ", phrase)
+    cleaned = re.sub(r"\b\d+(?:[.,]\d+)?\s*(?:tl|try|usd|eur|gbp|lira|inç|inch|inches|cm|mm|kg|g|gr|ml|gb|tb|hz|spf|₺)\b", " ", phrase)
     cleaned = re.sub(r"[^\w\sçğıöşüÇĞİÖŞÜ'-]", " ", cleaned)
     tokens = [tok.strip("'-") for tok in cleaned.split() if tok.strip("'-")]
     # Keep product noun words; drop standalone filter adjectives/colors/connectivity/budget/control units.

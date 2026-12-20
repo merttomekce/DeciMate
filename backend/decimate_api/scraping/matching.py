@@ -140,18 +140,21 @@ def merge_normalized_candidates(items: list[NormalizedCandidate]) -> tuple[list[
                 existing_specs.add(sig)
                 target.specs.append(sp)
 
-        by_seller_price: dict[tuple[str, float], int] = {
-            ((o.seller or o.source_label or "").casefold(), round(o.price_try, 2)): idx
+        by_retailer: dict[str, int] = {
+            (o.seller or o.source_label or "").casefold(): idx
             for idx, o in enumerate(target.offers)
         }
         for ov in item.offers:
-            sig = ((ov.seller or ov.source_label or "").casefold(), round(ov.price_try, 2))
-            if sig not in by_seller_price:
-                by_seller_price[sig] = len(target.offers)
+            sig = (ov.seller or ov.source_label or "").casefold()
+            if sig not in by_retailer:
+                by_retailer[sig] = len(target.offers)
                 target.offers.append(ov)
             else:
-                idx = by_seller_price[sig]
-                if ov.is_direct_retailer_url and not target.offers[idx].is_direct_retailer_url:
+                idx = by_retailer[sig]
+                cur = target.offers[idx]
+                if (ov.is_direct_retailer_url and not cur.is_direct_retailer_url) or (
+                    ov.is_direct_retailer_url == cur.is_direct_retailer_url and ov.price_try < cur.price_try
+                ):
                     target.offers[idx] = ov
         target.offers.sort(key=lambda o: (o.price_try, not o.is_direct_retailer_url))
         if not target.comparison_product_url and item.comparison_product_url:
@@ -163,19 +166,21 @@ def merge_normalized_candidates(items: list[NormalizedCandidate]) -> tuple[list[
             best_offer = target.offers[0]
             target.retailer_name = best_offer.seller
             target.seller = best_offer.seller
-            target.retailer_product_url = best_offer.offer_url if best_offer.is_direct_retailer_url else None
+            target.original_offer_url = best_offer.original_offer_url or target.original_offer_url
+            target.retailer_product_url = best_offer.offer_url if (best_offer.is_direct_retailer_url and best_offer.offer_url) else None
             if not target.retailer_product_url:
                 best_direct = next((o for o in target.offers if o.is_direct_retailer_url and o.offer_url), None)
                 if best_direct is not None:
                     target.retailer_product_url = best_direct.offer_url
-                    if not target.retailer_name:
-                        target.retailer_name = best_direct.seller
-                        target.seller = best_direct.seller
+                    target.retailer_name = best_direct.seller
+                    target.seller = best_direct.seller
+                    target.original_offer_url = best_direct.original_offer_url or target.original_offer_url
             target.product_url = target.retailer_product_url or target.comparison_product_url or target.product_url
         elif not target.retailer_product_url and item.retailer_product_url:
             target.retailer_product_url = item.retailer_product_url
             target.retailer_name = target.retailer_name or item.retailer_name
             target.seller = target.retailer_name
+            target.original_offer_url = target.original_offer_url or item.original_offer_url
 
         target.source_ids = list(dict.fromkeys([*target.source_ids, *item.source_ids]))
         target.source_urls = list(dict.fromkeys([*target.source_urls, *item.source_urls]))

@@ -1389,6 +1389,33 @@ button.text-button:hover { text-decoration: underline; }
   font-size: 0.91rem;
 }
 .product-fit .state { text-transform: none; white-space: normal; }
+.product-discovery-attribution { font-size: 0.84rem; color: var(--muted); }
+.card-direct-offers {
+  list-style: none;
+  margin: 0 0 0.65rem;
+  padding: 0;
+  display: grid;
+  gap: 0.25rem;
+}
+.card-direct-offers li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.75rem;
+  padding: 0.35rem 0;
+  border-top: 1px solid var(--line);
+  font-size: 0.88rem;
+}
+.card-direct-offers a {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-weight: 600;
+  color: var(--brand-hover);
+  text-decoration: none;
+}
+.card-direct-offers a:hover { text-decoration: underline; }
+.card-direct-offers a svg { width: 13px; height: 13px; flex-shrink: 0; }
 .product-tools {
   display: flex;
   flex-wrap: wrap;

@@ -68,6 +68,16 @@ export interface RequirementEvaluation {
   evaluated_at: string;
 }
 
+export interface CandidateOffer {
+  retailer_name: string;
+  price_try: number;
+  retailer_product_url?: string | null;
+  original_offer_url?: string | null;
+  discovery_source?: string | null;
+  availability?: string | null;
+  is_direct: boolean;
+}
+
 export interface Candidate {
   id: string;
   listing_id?: string | null;
@@ -86,6 +96,8 @@ export interface Candidate {
   retailer_name?: string | null;
   retailer_product_url?: string | null;
   comparison_product_url?: string | null;
+  original_offer_url?: string | null;
+  offers?: CandidateOffer[];
   category?: Category | null;
   currency?: string;
   original_price_try?: number | null;

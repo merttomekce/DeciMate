@@ -128,8 +128,8 @@ DEFAULT_SOURCES: list[dict[str, Any]] = [
         "config": {
             "min_interval": 3.0,
             "max_pages": 2,
-            "max_products": 12,
-            "detail_limit": 8,
+            "max_products": 10,
+            "detail_limit": 10,
             "category_paths": {
                 "television": "/televizyon.html",
                 "laptop": "/laptop-notebook.html",
@@ -156,50 +156,12 @@ DEFAULT_SOURCES: list[dict[str, Any]] = [
             "min_interval": 2.0,
             "max_pages": 2,
             "max_products": 12,
-            "detail_limit": 5,
+            "detail_limit": 8,
         },
         "notes": (
             "robots.txt permits /Default/SearchSuggest, /products/<slug> (and ?page=2), and /p/<slug> detail pages "
             "while disallowing /Search, /Redirect/, /api/, and filter params. Outbound /Redirect/Market offer links "
-            "are surfaced to users without being fetched by the crawler."
-        ),
-    },
-    {
-        "key": "cimri",
-        "name": "Cimri",
-        "base_url": "https://www.cimri.com",
-        "adapter": "cimri",
-        "enabled": True,
-        "is_default": True,
-        "categories": ["*"],
-        "access_method": "structured_html",
-        "config": {
-            "min_interval": 3.5,
-            "max_pages": 1,
-            "detail_limit": 4,
-            "category_paths": {
-                "television": "/televizyon",
-                "laptop": "/dizustu-bilgisayar",
-                "smartphone": "/cep-telefonlari",
-                "headphones": "/kulaklik",
-                "monitor": "/monitor",
-                "keyboard": "/klavye",
-                "mechanical keyboard": "/klavye",
-                "gaming keyboard": "/oyuncu-klavyesi",
-                "mouse": "/mouse",
-                "foundation": "/fondoten",
-                "mascara": "/maskara",
-                "lipstick": "/ruj",
-                "concealer": "/kapatici",
-                "blush": "/allik",
-                "powder": "/pudra",
-                "skincare": "/cilt-bakimi",
-                "perfume": "/parfum",
-            },
-        },
-        "notes": (
-            "robots.txt disallows /arama, filter params, and /api/. Only category paths are configured; "
-            "Cloudflare security challenges (HTTP 403) are reported honestly without bypass."
+            "are resolved to verified direct retailer product URLs when accessible."
         ),
     },
     {
@@ -246,21 +208,6 @@ DEFAULT_SOURCES: list[dict[str, Any]] = [
         "notes": (
             "robots.txt disallows /catalogsearch/result/*, ?categoryId=, and ?dir=. "
             "Uses permitted category paths, dynamic ?filters[...]= facets (with dir/categoryId stripped), and Product JSON-LD detail pages."
-        ),
-    },
-    {
-        "key": "sephora_tr",
-        "name": "Sephora Türkiye",
-        "base_url": "https://www.sephora.com.tr",
-        "adapter": "sephora_tr",
-        "enabled": True,
-        "is_default": True,
-        "categories": ["*"],
-        "access_method": "structured_html",
-        "config": {"min_interval": 3.5, "detail_limit": 4},
-        "notes": (
-            "Site-specific SFCC cosmetics adapter with shade swatch extraction. Live automated HTTP requests "
-            "are currently blocked by Akamai Bot Manager (HTTP 403) and reported honestly as Access restricted without bypass."
         ),
     },
     {
@@ -333,7 +280,7 @@ def _to_record(row: SourceRow) -> SourceConfigRecord:
     )
 
 
-_REMOVED_SOURCE_KEYS = {"watsons_tr"}
+_REMOVED_SOURCE_KEYS = {"watsons_tr", "cimri", "sephora_tr"}
 
 
 class ScrapingStore:
@@ -349,11 +296,15 @@ class ScrapingStore:
             if legacy is not None:
                 legacy.enabled = False
                 legacy.is_default = False
-            removed_watsons = db.scalar(select(SourceRow).where(SourceRow.key == "watsons_tr"))
-            if removed_watsons is not None:
-                removed_watsons.enabled = False
-                removed_watsons.is_default = False
-                removed_watsons.notes = "Removed from active integration scope."
+            removed_rows = db.scalars(
+                select(SourceRow).where(
+                    SourceRow.key.in_(_REMOVED_SOURCE_KEYS) | SourceRow.adapter.in_(_REMOVED_SOURCE_KEYS)
+                )
+            )
+            for row in removed_rows:
+                row.enabled = False
+                row.is_default = False
+                row.notes = "Removed from active integration scope."
             db.commit()
 
     def ensure_default_sources(self, db: Session) -> list[SourceConfigRecord]:
@@ -381,6 +332,18 @@ class ScrapingStore:
                 if row.is_default and row.key == "amazon_tr" and row.access_method == "official_api":
                     row.access_method = "structured_html"
                     row.updated_at = ts
+                if row.is_default and row.key == "fiyatgetir" and isinstance(row.config, dict) and row.config.get("detail_limit") == 5:
+                    row.config = {**row.config, "detail_limit": 8}
+                    row.updated_at = ts
+                if row.is_default and row.key == "akakce" and isinstance(row.config, dict):
+                    cfg_patch: dict[str, Any] = {}
+                    if row.config.get("detail_limit") in (5, 8, None):
+                        cfg_patch["detail_limit"] = 10
+                    if row.config.get("max_products") in (12, None):
+                        cfg_patch["max_products"] = 10
+                    if cfg_patch:
+                        row.config = {**row.config, **cfg_patch}
+                        row.updated_at = ts
                 continue
             db.add(
                 SourceRow(
@@ -404,7 +367,7 @@ class ScrapingStore:
         return [
             _to_record(r)
             for r in db.scalars(select(SourceRow).order_by(SourceRow.is_default.desc(), SourceRow.created_at))
-            if r.key not in _REMOVED_SOURCE_KEYS
+            if r.key not in _REMOVED_SOURCE_KEYS and r.adapter not in _REMOVED_SOURCE_KEYS
         ]
 
     def list_sources(self, *, include_removed: bool = False) -> list[SourceConfigRecord]:
@@ -422,7 +385,11 @@ class ScrapingStore:
         with Session(self.engine) as db:
             return db.scalar(
                 select(SourceRow.id)
-                .where(SourceRow.enabled.is_(True), SourceRow.key.notin_(_REMOVED_SOURCE_KEYS))
+                .where(
+                    SourceRow.enabled.is_(True),
+                    SourceRow.key.notin_(_REMOVED_SOURCE_KEYS),
+                    SourceRow.adapter.notin_(_REMOVED_SOURCE_KEYS),
+                )
                 .limit(1)
             ) is not None
 
@@ -585,7 +552,8 @@ class ScrapingStore:
                     src.availability_detail = error
                     src.last_error = error
                     src.consecutive_failures += 1
-                    src.blocked_until = t1 + timedelta(minutes=cooldown_minutes)
+                    backoff_mult = min(2 ** max(0, src.consecutive_failures - 1), 24)
+                    src.blocked_until = t1 + timedelta(minutes=cooldown_minutes * backoff_mult)
                 elif status == "temporarily_unavailable":
                     src.availability = "temporarily_unavailable"
                     src.availability_detail = error

@@ -37,6 +37,7 @@ from ..models import (
     RawSpec,
     SourcePlanStep,
 )
+from ..redirects import resolve_offer_redirect
 from .base import AdapterMetadata, SourceConfigRecord, rank_listings_for_brief
 
 DEFAULT_CATEGORY_PATHS: dict[str, str] = {
@@ -265,7 +266,16 @@ def parse_fiyatgetir_category_html(
             if sig in seen_off:
                 continue
             seen_off.add(sig)
-            offers.append(RawOffer(price=price, currency="TRY", seller=seller, url=offer_url, availability=off_avail))
+            offers.append(
+                RawOffer(
+                    price=price,
+                    currency="TRY",
+                    seller=seller,
+                    url=offer_url,
+                    original_url=offer_url,
+                    availability=off_avail,
+                )
+            )
 
         out.append(
             RawProductListing(
@@ -326,7 +336,15 @@ def parse_fiyatgetir_detail_html(
         if sig in seen_off:
             continue
         seen_off.add(sig)
-        offers.append(RawOffer(price=price, currency="TRY", seller=seller, url=offer_url))
+        offers.append(
+            RawOffer(
+                price=price,
+                currency="TRY",
+                seller=seller,
+                url=offer_url,
+                original_url=offer_url,
+            )
+        )
 
     if not offers and fallback and fallback.offers:
         offers = list(fallback.offers)
@@ -372,6 +390,80 @@ def parse_fiyatgetir_detail_html(
         detail_level="detail",
         aggregator=True,
     )
+
+
+def _extract_brand_hint(filters: dict[str, Any] | None) -> str | None:
+    if not filters:
+        return None
+    for req in filters.get("requirements") or []:
+        if isinstance(req, dict) and str(req.get("name") or "").strip().casefold() == "brand":
+            val = str(req.get("value") or "").strip()
+            if val:
+                return val
+    return None
+
+
+def _matches_brand(item: RawProductListing, brand_hint: str | None) -> bool:
+    if not brand_hint:
+        return False
+    b = normalized(brand_hint).strip()
+    if not b:
+        return False
+    hay = normalized(f"{item.brand or ''} {item.name}")
+    return b in hay
+
+
+async def _resolve_listing_offers(
+    client: ScrapingHttpClient,
+    listings: list[RawProductListing],
+    *,
+    budget: RequestBudget | None = None,
+    max_offers_per_product: int = 3,
+    min_interval: float = 0.6,
+) -> list[str]:
+    notes: list[str] = []
+    resolved_count = 0
+    unresolved_count = 0
+    for item in listings:
+        # Resolve lowest-priced offers that have a verified retailer name and redirect URL
+        ordered = sorted(item.offers, key=lambda o: o.price if o.price is not None else 9e9)
+        seen_ret: set[str] = set()
+        attempted = 0
+        for off in ordered:
+            if not off.url or "/redirect/market" not in off.url.lower():
+                continue
+            rk = (off.seller or "").casefold()
+            if rk and rk in seen_ret:
+                off.original_url = off.original_url or off.url
+                off.url = None
+                off.redirect_type = "duplicate_retailer"
+                continue
+            if attempted >= max_offers_per_product:
+                off.original_url = off.original_url or off.url
+                off.url = None
+                off.redirect_type = "skipped_limit"
+                continue
+            if rk:
+                seen_ret.add(rk)
+            attempted += 1
+            off.original_url = off.original_url or off.url
+            res = await resolve_offer_redirect(
+                client,
+                off.original_url,
+                expected_seller=off.seller,
+                min_interval=min_interval,
+                budget=budget,
+            )
+            off.redirect_type = res.redirect_type
+            if res.verified and res.resolved_url:
+                off.url = res.resolved_url
+                resolved_count += 1
+            else:
+                off.url = None
+                unresolved_count += 1
+    if resolved_count or unresolved_count:
+        notes.append(f"fiyatgetir_redirects:resolved={resolved_count},unresolved={unresolved_count}")
+    return notes
 
 
 def _resolve_default_path(category: str, queries: list[str], cat_paths: dict[str, str]) -> str | None:
@@ -424,7 +516,21 @@ class FiyatgetirAdapter:
         path = _resolve_default_path(brief.category, queries, cat_paths)
         max_pages = max(1, min(int(cfg.get("max_pages", DEFAULT_MAX_PAGES_PER_SOURCE)), 2))
         max_prods = max(1, min(int(cfg.get("max_products", DEFAULT_MAX_PRODUCTS_PER_SOURCE)), 25))
-        d_limit = max(0, min(int(cfg.get("detail_limit", detail_limit)), 8))
+        d_limit = max(0, min(int(cfg.get("detail_limit", max(detail_limit, 8))), 8))
+        filters: dict[str, Any] = {
+            "budget_try": brief.budget_try,
+            "min_screen_inches": brief.min_screen_inches,
+        }
+        if brief.requirements:
+            filters["requirements"] = [
+                {
+                    "name": req.name,
+                    "value": req.value,
+                    "required": req.required,
+                    "comparison": req.comparison,
+                }
+                for req in brief.requirements
+            ]
         return SourcePlanStep(
             source_key=source.key,
             adapter=self.meta.key,
@@ -433,7 +539,7 @@ class FiyatgetirAdapter:
             category=brief.category,
             paths=[path] if path else [],
             queries=queries[:2] or [brief.category],
-            filters={"budget_try": brief.budget_try, "min_screen_inches": brief.min_screen_inches},
+            filters=filters,
             max_pages=max_pages,
             max_products=max_prods,
             detail_limit=d_limit,
@@ -452,31 +558,46 @@ class FiyatgetirAdapter:
         base = source.base_url.rstrip("/")
         notes: list[str] = []
         primary_q = (step.queries[0] if step.queries else step.category).strip()
+        brand_hint = _extract_brand_hint(step.filters)
 
         suggest_products: list[RawProductListing] = []
+        suggest_seen: set[str] = set()
         discovered_cat_path: str | None = None
 
-        # 1. Robots-permitted predictive search JSON endpoint
-        suggest_url = f"{base}/Default/SearchSuggest?q={quote_plus(primary_q)}"
-        try:
-            s_res = await client.get(suggest_url, allowed_hosts=hosts, min_interval=min_interval, budget=budget)
-            payload = json.loads(s_res.text)
-            if isinstance(payload, dict):
-                suggest_products, cats = parse_fiyatgetir_suggest(
-                    payload,
-                    base=base,
-                    page_url=s_res.final_url,
-                    source=source,
-                    retrieved_at=s_res.retrieved_at,
-                    category_hint=step.category,
-                )
-                discovered_cat_path = _pick_category_from_suggest(cats, primary_q, step.category)
-                if discovered_cat_path:
-                    notes.append(f"Discovered category path from SearchSuggest: {discovered_cat_path}")
-        except (AccessRestrictedError,):
-            raise
-        except (BudgetExceededError, RobotsDisallowedError, NetworkFetchError, json.JSONDecodeError) as exc:
-            notes.append(f"SearchSuggest skipped/failed: {exc}")
+        # 1. Robots-permitted predictive search JSON endpoint (brand-aware when Brand requirement exists)
+        suggest_queries: list[str] = []
+        if brand_hint and normalized(brand_hint) not in normalized(primary_q):
+            suggest_queries.append(f"{brand_hint} {primary_q}")
+        suggest_queries.append(primary_q)
+
+        for idx, sq in enumerate(suggest_queries):
+            if idx > 0 and len(suggest_products) >= 4:
+                break
+            suggest_url = f"{base}/Default/SearchSuggest?q={quote_plus(sq)}"
+            try:
+                s_res = await client.get(suggest_url, allowed_hosts=hosts, min_interval=min_interval, budget=budget)
+                payload = json.loads(s_res.text)
+                if isinstance(payload, dict):
+                    prods, cats = parse_fiyatgetir_suggest(
+                        payload,
+                        base=base,
+                        page_url=s_res.final_url,
+                        source=source,
+                        retrieved_at=s_res.retrieved_at,
+                        category_hint=step.category,
+                    )
+                    for p in prods:
+                        if p.url not in suggest_seen:
+                            suggest_seen.add(p.url)
+                            suggest_products.append(p)
+                    if not discovered_cat_path:
+                        discovered_cat_path = _pick_category_from_suggest(cats, primary_q, step.category)
+                        if discovered_cat_path:
+                            notes.append(f"Discovered category path from SearchSuggest: {discovered_cat_path}")
+            except AccessRestrictedError:
+                raise
+            except (BudgetExceededError, RobotsDisallowedError, NetworkFetchError, json.JSONDecodeError) as exc:
+                notes.append(f"SearchSuggest skipped/failed ({sq}): {exc}")
 
         # 2. Fetch up to max_pages of the curated or discovered category page
         # Prefer curated leaf categories when SearchSuggest points to a hub or empty slug.
@@ -519,6 +640,7 @@ class FiyatgetirAdapter:
                     step.max_pages >= 2
                     and grid_listings
                     and len(grid_listings) < step.max_products
+                    and not (brand_hint and sum(1 for p in suggest_products if _matches_brand(p, brand_hint)) >= 4)
                     and _PAGE2_RE.search(c_res.text)
                 ):
                     page2_url = f"{cat_url.split('?')[0]}?page=2"
@@ -539,11 +661,18 @@ class FiyatgetirAdapter:
             except (BudgetExceededError, RobotsDisallowedError, NetworkFetchError) as exc:
                 notes.append(f"Category page fetch skipped ({cat_path}): {exc}")
 
-        # 3. Combine grid + SearchSuggest (grid wins because it already carries retailer name & outbound offer URL)
+        # 3. Combine grid + SearchSuggest (grid wins on URL collisions because it already carries seller info;
+        #    brand-matching items are inserted first so generic grid rows never crowd out requested brands).
         by_url: dict[str, RawProductListing] = {}
+        if brand_hint:
+            for item in grid_listings:
+                if _matches_brand(item, brand_hint):
+                    by_url.setdefault(item.url, item)
+            for item in suggest_products:
+                if _matches_brand(item, brand_hint):
+                    by_url.setdefault(item.url, item)
         for item in grid_listings:
             by_url.setdefault(item.url, item)
-        # Supplement with SearchSuggest products when grid is empty or small
         if len(by_url) < step.max_products:
             for item in suggest_products:
                 if item.url not in by_url:
@@ -555,16 +684,21 @@ class FiyatgetirAdapter:
             return [], notes
 
         if step.detail_limit > 0:
-            # Prioritize enriching items missing retailer attribution (e.g. from SearchSuggest) first.
             ranked = rank_listings_for_brief(
                 combined,
                 step.filters.get("budget_try"),
                 step.filters.get("min_screen_inches"),
                 step.queries,
-                max(step.max_products, step.detail_limit),
+                len(combined),
             )
-            ranked.sort(key=lambda it: (0 if not any(o.seller for o in it.offers) else 1))
-            for item in ranked[: step.detail_limit]:
+            # Prioritize brand matches, then items missing retailer attribution (SearchSuggest rows).
+            ranked.sort(key=lambda it: (
+                0 if _matches_brand(it, brand_hint) else 1,
+                0 if not any(o.seller for o in it.offers) else 1,
+            ))
+            unattributed_count = sum(1 for it in ranked if not any(o.seller for o in it.offers))
+            enrich_target = max(step.detail_limit, min(unattributed_count, 8))
+            for item in ranked[:enrich_target]:
                 if not item.url or "/p/" not in item.url:
                     continue
                 try:
@@ -593,9 +727,17 @@ class FiyatgetirAdapter:
             step.filters.get("budget_try"),
             step.filters.get("min_screen_inches"),
             step.queries,
-            step.max_products,
+            len(by_url),
         )
-        return final, notes
+        # Keep brand matches and seller-attributed items ahead of unrelated/un-enriched stubs before capping.
+        final.sort(key=lambda it: (
+            0 if (not brand_hint or _matches_brand(it, brand_hint)) else 1,
+            0 if any(o.seller for o in it.offers) else 1,
+        ))
+        selected = final[: step.max_products]
+        redir_notes = await _resolve_listing_offers(client, selected, budget=budget, max_offers_per_product=3)
+        notes.extend(redir_notes)
+        return selected, notes
 
     async def enrich_url(
         self,
@@ -612,13 +754,16 @@ class FiyatgetirAdapter:
             min_interval=max(float(cfg.get("min_interval", 2.0)), 1.5),
             budget=budget,
         )
-        return parse_fiyatgetir_detail_html(
+        detail = parse_fiyatgetir_detail_html(
             res.text,
             base=base,
             page_url=res.final_url,
             source=source,
             retrieved_at=res.retrieved_at,
         )
+        if detail:
+            await _resolve_listing_offers(client, [detail], budget=budget, max_offers_per_product=3)
+        return detail
 
     async def test_connection(
         self,
@@ -642,7 +787,7 @@ class FiyatgetirAdapter:
             max_products=10,
             detail_limit=2,
         )
-        listings, notes = await self.discover(client, source, step, RequestBudget(6))
+        listings, notes = await self.discover(client, source, step, RequestBudget(14))
         meta = client.last_fetch_meta
         return {
             "ok": len(listings) > 0,

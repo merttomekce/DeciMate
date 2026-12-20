@@ -199,14 +199,12 @@ class SourcePassage(BaseModel):
 DISCOVERY_SOURCE_NAMES: dict[str, str] = {
     "akakce": "Akakçe",
     "fiyatgetir": "Fiyatgetir",
-    "cimri": "Cimri",
     "amazon_tr": "Amazon Türkiye",
     "gratis": "Gratis Türkiye",
     "rossmann_tr": "Rossmann Türkiye",
     "eveshop_tr": "Eve Shop",
-    "sephora_tr": "Sephora Türkiye",
 }
-COMPARISON_SOURCE_NAMES: set[str] = {"akakçe", "akakce", "fiyatgetir", "cimri"}
+COMPARISON_SOURCE_NAMES: set[str] = {"akakçe", "akakce", "fiyatgetir"}
 
 
 def normalize_availability_label(value: str | None) -> str | None:
@@ -232,6 +230,16 @@ def normalize_availability_label(value: str | None) -> str | None:
     return text[:60]
 
 
+class CandidateOffer(BaseModel):
+    retailer_name: ShortText
+    price_try: float
+    retailer_product_url: str | None = None
+    original_offer_url: str | None = None
+    discovery_source: ShortText | None = None
+    availability: ShortText | None = None
+    is_direct: bool = False
+
+
 class Candidate(BaseModel):
     id: str
     listing_id: str | None = None
@@ -250,6 +258,8 @@ class Candidate(BaseModel):
     retailer_name: ShortText | None = None
     retailer_product_url: str | None = None
     comparison_product_url: str | None = None
+    original_offer_url: str | None = None
+    offers: list[CandidateOffer] = Field(default_factory=list)
     category: Category | None = None
     currency: str = "TRY"
     original_price_try: float | None = None

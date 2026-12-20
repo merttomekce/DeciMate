@@ -176,17 +176,19 @@ class CosmeticsNormalizationAndEvaluationTests(unittest.TestCase):
 
 
 class AdaptersAndIsolationTests(unittest.IsolatedAsyncioTestCase):
-    async def test_default_sources_registered_and_watsons_removed(self) -> None:
+    async def test_default_sources_registered_and_removed_sources_absent(self) -> None:
         adapter_keys = {m.key for m in list_adapters()}
-        for expected in ("akakce", "fiyatgetir", "cimri", "amazon_tr", "gratis", "rossmann_tr", "sephora_tr", "eveshop_tr", "generic"):
+        for expected in ("akakce", "fiyatgetir", "amazon_tr", "gratis", "rossmann_tr", "eveshop_tr", "generic"):
             self.assertIn(expected, adapter_keys)
-        self.assertNotIn("watsons_tr", adapter_keys)
+        for removed in ("watsons_tr", "cimri", "sephora_tr"):
+            self.assertNotIn(removed, adapter_keys)
         default_keys = {s["key"] for s in DEFAULT_SOURCES}
         self.assertEqual(
             default_keys,
-            {"akakce", "fiyatgetir", "cimri", "amazon_tr", "gratis", "rossmann_tr", "sephora_tr", "eveshop_tr"},
+            {"akakce", "fiyatgetir", "amazon_tr", "gratis", "rossmann_tr", "eveshop_tr"},
         )
-        self.assertNotIn("watsons_tr", default_keys)
+        for removed in ("watsons_tr", "cimri", "sephora_tr"):
+            self.assertNotIn(removed, default_keys)
 
     async def test_robots_403_reports_access_restricted_not_robots_blocked(self) -> None:
         def handler(req: httpx.Request) -> httpx.Response:
@@ -353,17 +355,15 @@ class AdaptersAndIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(e_items[0].offers[0].original_price, 600.0)
         self.assertEqual(e_items[0].availability, "InStock")
 
-        # 5. Sephora Akamai 403 -> AccessRestrictedError (Watsons removed from active registry)
-        adp = get_adapter("sephora_tr")
-        assert adp is not None
-        src = SourceConfigRecord(id="sephora_tr", key="sephora_tr", name="Sephora Türkiye", base_url="https://www.sephora.com.tr", adapter="sephora_tr", categories=["*"])
-        with self.assertRaises(AccessRestrictedError):
-            await adp.test_connection(client, src, category="foundation")
+        # 5. Removed sources (Watsons, Cimri, Sephora) are not registered
+        self.assertIsNone(get_adapter("watsons_tr"))
+        self.assertIsNone(get_adapter("cimri"))
+        self.assertIsNone(get_adapter("sephora_tr"))
 
     async def test_multisite_failure_isolation_in_coordinator(self) -> None:
         def handler(req: httpx.Request) -> httpx.Response:
             host = req.url.host
-            if host == "www.sephora.com.tr":
+            if host == "www.rossmann.com.tr":
                 return httpx.Response(403, text="Access Denied")
             if req.url.path == "/robots.txt":
                 return httpx.Response(200, text="User-agent: *\nAllow: /\n")
@@ -384,9 +384,9 @@ class AdaptersAndIsolationTests(unittest.IsolatedAsyncioTestCase):
                 rstore.start()
                 sstore = ScrapingStore(rstore.engine)
                 sstore.start()
-                # Keep only sephora_tr (403), gratis (empty), eveshop (ok) enabled
+                # Keep only rossmann_tr (403), gratis (empty), eveshop (ok) enabled
                 for s in sstore.list_sources():
-                    sstore.update_source(s.id, {"enabled": s.key in ("sephora_tr", "gratis", "eveshop_tr")})
+                    sstore.update_source(s.id, {"enabled": s.key in ("rossmann_tr", "gratis", "eveshop_tr")})
 
                 state = Research(request="Foundation under 500 TL", brief=Brief(category="foundation", budget_try=500), confirmed=True)
                 rstore.create(state, "owner-1")
@@ -407,7 +407,7 @@ class AdaptersAndIsolationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(updated.candidates[0].retailer_name, "Eve Shop")
                 self.assertEqual(updated.candidates[0].availability, "In stock")
                 runs = {r["source_key"]: r["status"] for r in sstore.list_runs(research_id=state.id)}
-                self.assertEqual(runs["sephora_tr"], "restricted")
+                self.assertEqual(runs["rossmann_tr"], "restricted")
                 self.assertEqual(runs["gratis"], "error")
                 self.assertEqual(runs["eveshop_tr"], "operational")
                 eve_run = next(r for r in sstore.list_runs(research_id=state.id) if r["source_key"] == "eveshop_tr")
@@ -463,12 +463,76 @@ class AdaptersAndIsolationTests(unittest.IsolatedAsyncioTestCase):
         )
         det = parse_fiyatgetir_detail_html(det_html, base="https://fiyatgetir.com", page_url="https://fiyatgetir.com/p/razerbwv4", source=fg_src, retrieved_at=now_ts, fallback=grid[0])
         assert det is not None
+        # Unresolved /Redirect/Market must NOT be treated as a verified direct retailer link
+        norm_unresolved = normalize_listing(det, "fg1")
+        self.assertEqual(norm_unresolved.discovery_source, "Fiyatgetir")
+        self.assertEqual(norm_unresolved.retailer_name, "Pazarama")
+        self.assertIsNone(norm_unresolved.retailer_product_url)
+        self.assertEqual(norm_unresolved.original_offer_url, "https://fiyatgetir.com/Redirect/Market?productId=1")
+        self.assertEqual(norm_unresolved.comparison_product_url, "https://fiyatgetir.com/p/razerbwv4")
+        self.assertEqual(norm_unresolved.availability, "In stock")
+
+        # Redirect resolution: 302 -> Pazarama direct URL; loop/SSRF/mismatch rejected
+        from decimate_api.scraping.adapters.fiyatgetir import _resolve_listing_offers
+        from decimate_api.scraping.redirects import resolve_offer_redirect
+        from decimate_api.scraping.adapters.base import listing_from_product_jsonld
+
+        def redir_handler(req: httpx.Request) -> httpx.Response:
+            u = str(req.url)
+            if "productId=1" in u:
+                return httpx.Response(302, headers={"Location": "https://www.pazarama.com/razer-blackwidow-v4-x-p-12345"})
+            if "productId=2" in u:
+                return httpx.Response(302, headers={"Location": "https://www.teknosa.com/razer-blackwidow-v4-x-p-99"})
+            if "productId=ssrf" in u:
+                return httpx.Response(302, headers={"Location": "http://127.0.0.1:8000/internal"})
+            if "productId=loop" in u:
+                return httpx.Response(302, headers={"Location": u})
+            if "productId=mismatch" in u:
+                return httpx.Response(302, headers={"Location": "https://www.wrongshop.com/product/123"})
+            return httpx.Response(404)
+
+        r_client = ScrapingHttpClient(transport=httpx.MockTransport(redir_handler), sleep=lambda _: None)
+        await _resolve_listing_offers(r_client, [det], budget=RequestBudget(5), min_interval=0.0)
         norm_fg = normalize_listing(det, "fg1")
-        self.assertEqual(norm_fg.discovery_source, "Fiyatgetir")
-        self.assertEqual(norm_fg.retailer_name, "Pazarama")
-        self.assertEqual(norm_fg.retailer_product_url, "https://fiyatgetir.com/Redirect/Market?productId=1")
-        self.assertEqual(norm_fg.comparison_product_url, "https://fiyatgetir.com/p/razerbwv4")
-        self.assertEqual(norm_fg.availability, "In stock")
+        self.assertEqual(norm_fg.retailer_product_url, "https://www.pazarama.com/razer-blackwidow-v4-x-p-12345")
+        self.assertEqual(norm_fg.original_offer_url, "https://fiyatgetir.com/Redirect/Market?productId=1")
+        self.assertTrue(all(o.is_direct_retailer_url for o in norm_fg.offers))
+
+        ssrf_res = await resolve_offer_redirect(r_client, "https://fiyatgetir.com/Redirect/Market?productId=ssrf", expected_seller="Pazarama", min_interval=0.0)
+        self.assertFalse(ssrf_res.verified)
+        self.assertEqual(ssrf_res.redirect_type, "invalid_target")
+        loop_res = await resolve_offer_redirect(r_client, "https://fiyatgetir.com/Redirect/Market?productId=loop", expected_seller="Pazarama", min_interval=0.0)
+        self.assertFalse(loop_res.verified)
+        self.assertEqual(loop_res.redirect_type, "loop")
+        mismatch_res = await resolve_offer_redirect(r_client, "https://fiyatgetir.com/Redirect/Market?productId=mismatch", expected_seller="Trendyol", min_interval=0.0)
+        self.assertFalse(mismatch_res.verified)
+        self.assertEqual(mismatch_res.redirect_type, "invalid_target")
+
+        # Akakce ProductGroup JSON-LD offers supported (Edding 780 / Logitech POP Keys style)
+        pg_listing = listing_from_product_jsonld(
+            [{
+                "@type": "ProductGroup",
+                "name": "Edding 780 Gümüş Marker",
+                "brand": {"name": "Edding"},
+                "offers": {
+                    "@type": "AggregateOffer",
+                    "offers": [
+                        {"price": "266.00", "priceCurrency": "TRY", "seller": {"name": "Ofisostim.com"}, "url": "https://www.ofisostim.com/urun/edding-780"},
+                        {"price": "350.00", "priceCurrency": "TRY", "seller": {"name": "Hepsiburada/Pozitif"}, "url": "https://www.hepsiburada.com/edding-780-p-HBV001"},
+                    ],
+                },
+            }],
+            source_key="akakce",
+            source_name="Akakçe",
+            page_url="https://www.akakce.com/marker-kalem/en-ucuz-edding-780,1.html",
+            retrieved_at=now_ts,
+            aggregator=True,
+        )
+        assert pg_listing is not None
+        pg_norm = normalize_listing(pg_listing, "ak1")
+        self.assertEqual(len(pg_norm.offers), 2)
+        self.assertEqual(pg_norm.offers[1].seller, "Hepsiburada")
+        self.assertTrue(pg_norm.offers[1].is_direct_retailer_url)
 
         # Suggest JSON parsing
         s_prods, s_cats = parse_fiyatgetir_suggest(
@@ -525,10 +589,35 @@ class AdaptersAndIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(c_merged), 2)
         self.assertEqual(c_dupes, 1)
 
-        # Centralized planner caps
+        # Centralized planner caps & brand-aware query terms (incl. preserving model numbers like 780)
+        apple_brief = extract_demo_brief("Apple EarPods")
+        self.assertEqual(apple_brief.category, "earpods")
+        self.assertTrue(any(r.name == "Brand" and r.value == "Apple" for r in apple_brief.requirements))
+        edding_brief = extract_demo_brief("Edding 780 marker")
+        self.assertIn("780", edding_brief.category)
+        self.assertTrue(any(r.name == "Brand" and r.value == "Edding" for r in edding_brief.requirements))
+        self.assertEqual(build_category_queries(extract_demo_brief("Facial moisturizer"))[0], "yüz nemlendirici")
         plan = plan_discovery(Brief(category="mechanical keyboard"), [fg_src])
         self.assertEqual(plan.steps[0].max_pages, DEFAULT_MAX_PAGES_PER_SOURCE)
         self.assertEqual(plan.steps[0].max_products, DEFAULT_MAX_PRODUCTS_PER_SOURCE)
+
+        # Staging retailer URLs rejected (fall through to comparison URL) & SEO promo notes stripped
+        staging_raw = RawProductListing(
+            source_key="akakce",
+            source_name="Akakçe",
+            name="Test Keyboard",
+            url="https://www.akakce.com/klavye/en-ucuz-test,999.html",
+            page_url="https://www.akakce.com/klavye/en-ucuz-test,999.html",
+            description="En ucuz Test Keyboard fiyatları için 4 taksit ve indirimleri kaçırma!",
+            offers=[RawOffer(price=1500.0, seller="Gaming.Gen.TR", url="https://testgaming.mystagingwebsite.com/urun/506051/")],
+            retrieved_at=now_ts,
+            aggregator=True,
+        )
+        staging_norm = normalize_listing(staging_raw, "ak1")
+        self.assertIsNone(staging_norm.retailer_product_url)
+        self.assertEqual(staging_norm.comparison_product_url, "https://www.akakce.com/klavye/en-ucuz-test,999.html")
+        self.assertNotIn("mystagingwebsite.com", " ".join(staging_norm.source_urls))
+        self.assertEqual(staging_norm.note, "")
 
         # Legacy Watsons row deactivated on start() without deleting ScrapeRunRow history
         with tempfile.TemporaryDirectory() as tmp:
@@ -537,20 +626,46 @@ class AdaptersAndIsolationTests(unittest.IsolatedAsyncioTestCase):
                 rstore.start()
                 sstore = ScrapingStore(rstore.engine)
                 sstore.start()
+                # Legacy Watsons / Cimri / Sephora rows deactivated on start() without deleting ScrapeRunRow history
                 with Session(rstore.engine) as db:
                     db.add(SourceRow(id="w-old", key="watsons_tr", name="Watsons Türkiye", base_url="https://www.watsons.com.tr", adapter="watsons_tr", enabled=True, categories=["*"], access_method="structured_html", config={}, notes="", is_default=True, availability="restricted", last_test_report={}, created_at=now_ts, updated_at=now_ts))
+                    db.add(SourceRow(id="c-old", key="cimri", name="Cimri", base_url="https://www.cimri.com", adapter="cimri", enabled=True, categories=["*"], access_method="structured_html", config={}, notes="", is_default=True, availability="restricted", last_test_report={}, created_at=now_ts, updated_at=now_ts))
+                    db.add(SourceRow(id="s-old", key="sephora_tr", name="Sephora Türkiye", base_url="https://www.sephora.com.tr", adapter="sephora_tr", enabled=True, categories=["*"], access_method="structured_html", config={}, notes="", is_default=True, availability="restricted", last_test_report={}, created_at=now_ts, updated_at=now_ts))
                     db.add(ScrapeRunRow(id="run-hist-1", job_id=None, research_id="res-old", source_id="w-old", source_key="watsons_tr", purpose="research", status="restricted", method="category_listing", requests_made=1, products_discovered=0, products_extracted=0, extraction_failures=1, validation_summary={}, detail={}, error="HTTP 403", started_at=now_ts, finished_at=now_ts))
                     db.commit()
                 sstore.start()
                 active_keys = {s.key for s in sstore.list_sources()}
-                self.assertNotIn("watsons_tr", active_keys)
+                for rem in ("watsons_tr", "cimri", "sephora_tr"):
+                    self.assertNotIn(rem, active_keys)
                 self.assertIn("fiyatgetir", active_keys)
                 with Session(rstore.engine) as db:
-                    w_row = db.get(SourceRow, "w-old")
-                    assert w_row is not None
-                    self.assertFalse(w_row.enabled)
-                    self.assertFalse(w_row.is_default)
+                    for old_id in ("w-old", "c-old", "s-old"):
+                        old_row = db.get(SourceRow, old_id)
+                        assert old_row is not None
+                        self.assertFalse(old_row.enabled)
+                        self.assertFalse(old_row.is_default)
                     self.assertIsNotNone(db.get(ScrapeRunRow, "run-hist-1"))
+                # Exponential cooldown backoff for repeated restricted/blocked failures
+                ross = next(s for s in sstore.list_sources() if s.key == "rossmann_tr")
+                t0 = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+                sstore.record_source_run(
+                    ross.id, job_id=None, research_id=None, purpose="research", status="restricted",
+                    method="category_listing", requests_made=1, products_discovered=0, products_extracted=0,
+                    extraction_failures=0, validation_summary={}, detail={}, error="HTTP 403",
+                    cooldown_minutes=60, started_at=t0, finished_at=t0,
+                )
+                c1_after = sstore.get_source(ross.id)
+                assert c1_after and c1_after.blocked_until
+                self.assertEqual(int((c1_after.blocked_until - t0).total_seconds() // 60), 60)
+                sstore.record_source_run(
+                    ross.id, job_id=None, research_id=None, purpose="research", status="restricted",
+                    method="category_listing", requests_made=1, products_discovered=0, products_extracted=0,
+                    extraction_failures=0, validation_summary={}, detail={}, error="HTTP 403",
+                    cooldown_minutes=60, started_at=t0, finished_at=t0,
+                )
+                c2_after = sstore.get_source(ross.id)
+                assert c2_after and c2_after.blocked_until
+                self.assertEqual(int((c2_after.blocked_until - t0).total_seconds() // 60), 120)
             finally:
                 rstore.engine.dispose()
 
@@ -586,13 +701,13 @@ class AdaptersAndIsolationTests(unittest.IsolatedAsyncioTestCase):
                 sstore = ScrapingStore(rstore.engine)
                 sstore.start()
                 with Session(rstore.engine) as db:
-                    for row in db.query(SourceRow).filter(SourceRow.key.in_(("amazon_tr", "sephora_tr"))).all():
+                    for row in db.query(SourceRow).filter(SourceRow.key.in_(("amazon_tr", "gratis"))).all():
                         row.adapter = "generic"
                         row.availability = "error"
                     db.commit()
                 healed = {s.key: s for s in sstore.list_sources()}
                 self.assertEqual(healed["amazon_tr"].adapter, "amazon_tr")
-                self.assertEqual(healed["sephora_tr"].adapter, "sephora_tr")
+                self.assertEqual(healed["gratis"].adapter, "gratis")
                 self.assertEqual(healed["amazon_tr"].availability, "untested")
             finally:
                 rstore.engine.dispose()

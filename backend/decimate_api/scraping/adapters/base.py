@@ -172,7 +172,7 @@ def _parse_offers(offers: Any, base: str) -> list[RawOffer]:
         seller = _name_of(offers.get("seller"))
         url = _abs_url(base, offers.get("url"))
         avail = str(offers.get("availability") or "") or None
-        return [RawOffer(price=price, currency=currency, seller=seller, url=url, availability=avail)]
+        return [RawOffer(price=price, currency=currency, seller=seller, url=url, original_url=url, availability=avail)]
     if isinstance(offers, list):
         out = []
         for entry in offers:
@@ -286,7 +286,7 @@ def listings_from_itemlist(
                 continue
             ptypes = _types_of(prod)
             # Storefronts also publish menus as ItemLists of named links.
-            if "product" not in ptypes and not any(prod.get(k) for k in (
+            if not ({"product", "productgroup"} & ptypes) and not any(prod.get(k) for k in (
                 "offers", "sku", "mpn", "model", "gtin", "gtin8", "gtin12", "gtin13", "gtin14", "additionalProperty",
             )):
                 continue
@@ -315,7 +315,7 @@ def listing_from_product_jsonld(
     aggregator: bool = False,
 ) -> RawProductListing | None:
     for obj in objs:
-        if "product" in _types_of(obj):
+        if {"product", "productgroup"} & _types_of(obj):
             item = listing_from_product_dict(
                 obj,
                 source_key=source_key,

@@ -31,6 +31,8 @@ class RawOffer(BaseModel):
     currency: str = "TRY"
     seller: str | None = None
     url: str | None = None
+    original_url: str | None = None
+    redirect_type: str | None = None
     availability: str | None = None
 
 
@@ -112,10 +114,12 @@ class NormalizedOffer(BaseModel):
     raw_value: str
     seller: str | None = None
     offer_url: str | None = None
+    original_offer_url: str | None = None
+    redirect_type: str | None = None
     source_id: str
     source_label: str
     discovery_source: str | None = None
-    is_direct_retailer_url: bool = True
+    is_direct_retailer_url: bool = False
     observed_on: str
     checked_at: datetime
     verification: Literal["verified", "conflicting"] = "verified"
@@ -147,6 +151,7 @@ class NormalizedCandidate(BaseModel):
     retailer_name: str | None = None
     retailer_product_url: str | None = None
     comparison_product_url: str | None = None
+    original_offer_url: str | None = None
     note: str = ""
     source_ids: list[str] = Field(default_factory=list)
     source_urls: list[str] = Field(default_factory=list)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+import re
 
 from ..research_models import Brief
 from .adapters import get_adapter
@@ -23,6 +24,8 @@ _CAT_TERMS: dict[str, tuple[str, str]] = {
     "laptop": ("laptop", "laptop"),
     "smartphone": ("akıllı telefon", "smartphone"),
     "headphones": ("kulaklık", "headphones"),
+    "earpods": ("earpods", "earpods"),
+    "airpods": ("airpods", "airpods"),
     "monitor": ("monitör", "monitor"),
     "keyboard": ("klavye", "keyboard"),
     "mechanical keyboard": ("mekanik klavye", "mechanical keyboard"),
@@ -39,6 +42,8 @@ _CAT_TERMS: dict[str, tuple[str, str]] = {
     "skincare": ("cilt bakımı", "skincare"),
     "skincare moisturizer": ("nemlendirici", "moisturizer"),
     "moisturizer": ("nemlendirici", "moisturizer"),
+    "facial moisturizer": ("yüz nemlendirici", "facial moisturizer"),
+    "face moisturizer": ("yüz nemlendirici", "face moisturizer"),
     "face cream": ("yüz kremi", "face cream"),
     "shampoo": ("şampuan", "shampoo"),
     "conditioner": ("saç kremi", "conditioner"),
@@ -55,6 +60,7 @@ _CAT_TERMS: dict[str, tuple[str, str]] = {
     "makeup": ("makyaj", "makeup"),
     "coffee machine": ("kahve makinesi", "coffee machine"),
     "office chair": ("ofis koltuğu", "office chair"),
+    "marker": ("marker kalem", "marker"),
     "other": ("ürün", "product"),
 }
 
@@ -69,11 +75,12 @@ def build_category_queries(brief: Brief, max_queries: int = 3) -> list[str]:
             queries.append(en_cat)
     else:
         queries = [brief.category.strip()]
-        # Translate known English product noun suffixes for Turkish retail catalogs
-        for en_term, (tr_term, _) in _CAT_TERMS.items():
-            if len(en_term) >= 4 and en_term in key and tr_term.casefold() != en_term:
-                queries.insert(0, tr_term)
-                break
+        # Translate known English product noun suffixes for Turkish retail catalogs (preserve explicit model numbers!)
+        if not re.search(r"\d", key):
+            for en_term, (tr_term, _) in _CAT_TERMS.items():
+                if len(en_term) >= 4 and en_term in key and tr_term.casefold() != en_term:
+                    queries.insert(0, tr_term)
+                    break
     return list(dict.fromkeys(q for q in queries if q and q.casefold() not in {"other", "product", "ürün"}))[:max_queries] or [brief.category]
 
 

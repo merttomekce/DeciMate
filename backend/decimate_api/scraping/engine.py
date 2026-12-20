@@ -13,7 +13,7 @@ from ..listings import matching_offers
 from ..model_connection.config import ModelConnection
 from ..model_connection.gateway import ModelGatewayPort
 from ..research_models import (
-    AttributeEvidence, Candidate, DecisionEvent, Evidence, Research,
+    AttributeEvidence, Candidate, CandidateOffer, DecisionEvent, Evidence, Research,
     normalize_availability_label, now as utcnow,
 )
 from ..research_store import ResearchStore
@@ -265,6 +265,25 @@ def _candidate_to_domain(item: NormalizedCandidate) -> Candidate:
 
     disc_source = item.discovery_source or (item.source_ids[0] if item.source_ids else None)
     disc_sources = list(dict.fromkeys([*item.discovery_sources, *([disc_source] if disc_source else [])]))
+    cand_offers: list[CandidateOffer] = []
+    seen_offer_ret: set[str] = set()
+    for ov in sorted(item.offers, key=lambda o: (o.price_try, not o.is_direct_retailer_url)):
+        ret_label = (ov.seller or ov.discovery_source or ov.source_label or "Retailer")[:240]
+        rk = ret_label.casefold()
+        if rk in seen_offer_ret or len(cand_offers) >= 6:
+            continue
+        seen_offer_ret.add(rk)
+        cand_offers.append(
+            CandidateOffer(
+                retailer_name=ret_label,
+                price_try=float(ov.price_try),
+                retailer_product_url=ov.offer_url if (ov.is_direct_retailer_url and ov.offer_url) else None,
+                original_offer_url=ov.original_offer_url,
+                discovery_source=(ov.discovery_source or disc_source or "")[:240] or None,
+                availability=clean_avail[:240] if clean_avail else None,
+                is_direct=bool(ov.is_direct_retailer_url and ov.offer_url),
+            )
+        )
     return Candidate(
         id=cid,
         name=item.name[:240],
@@ -280,6 +299,8 @@ def _candidate_to_domain(item: NormalizedCandidate) -> Candidate:
         retailer_name=item.retailer_name[:240] if item.retailer_name else None,
         retailer_product_url=item.retailer_product_url,
         comparison_product_url=item.comparison_product_url,
+        original_offer_url=item.original_offer_url,
+        offers=cand_offers,
         category=item.category_hint[:80] if item.category_hint else None,
         currency="TRY",
         original_price_try=orig_price_try,
@@ -324,6 +345,17 @@ def _merge_into_existing(existing: Candidate, incoming: Candidate,
         existing.retailer_product_url = incoming.retailer_product_url
     if not existing.comparison_product_url and incoming.comparison_product_url:
         existing.comparison_product_url = incoming.comparison_product_url
+    if not existing.original_offer_url and incoming.original_offer_url:
+        existing.original_offer_url = incoming.original_offer_url
+    if incoming.offers:
+        by_ret: dict[str, CandidateOffer] = {o.retailer_name.casefold(): o for o in existing.offers}
+        for o in incoming.offers:
+            rk = o.retailer_name.casefold()
+            cur = by_ret.get(rk)
+            if cur is None or (o.is_direct and not cur.is_direct) or (o.is_direct == cur.is_direct and o.price_try < cur.price_try):
+                by_ret[rk] = o
+                added += 1
+        existing.offers = sorted(by_ret.values(), key=lambda o: (o.price_try, not o.is_direct))[:6]
     if not existing.discovery_source and incoming.discovery_source:
         existing.discovery_source = incoming.discovery_source
     existing.discovery_sources = list(dict.fromkeys([*existing.discovery_sources, *incoming.discovery_sources]))
@@ -559,7 +591,7 @@ class DiscoveryCoordinator:
                 progress(f"Checking {adapter.meta.name}")
                 s_start = utcnow()
                 req_start = client.requests_made
-                budget = RequestBudget(step.max_pages * 2 + step.detail_limit + 3)
+                budget = RequestBudget(step.max_pages * 2 + step.detail_limit * 3 + 8)
                 listings: list[RawProductListing] = []
                 notes: list[str] = []
                 empty_result = False
@@ -729,6 +761,13 @@ class DiscoveryCoordinator:
                     started_at=s_start,
                     finished_at=s_end,
                 )
+                event_status = (
+                    "completed"
+                    if listings
+                    else "no_products"
+                    if empty_result
+                    else ("blocked" if status in ("restricted", "robots_blocked") else "failed")
+                )
                 self.scraping_store.record_agent_event(
                     job_id=job_id,
                     research_id=research_id,
@@ -736,7 +775,7 @@ class DiscoveryCoordinator:
                     step=f"source_scraping:{src.key}",
                     agent_name=f"Adapter:{adapter.meta.name}",
                     parent_step="research_planner",
-                    status="completed" if listings else "no_products" if empty_result else "failed",
+                    status=event_status,
                     input_data={
                         "source_key": src.key,
                         "method": step.method,

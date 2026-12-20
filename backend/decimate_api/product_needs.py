@@ -267,15 +267,17 @@ def parse_optional_needs(request: str) -> tuple[list[str], list[Requirement]]:
     elif not any(it.name == "Brand" for it in items):
         lead_brand = re.match(
             r"^\s*(?:i\s+(?:want|need)\s+(?:a|an)\s+)?(la\s+roche\s+posay|estee\s+lauder|golden\s+rose|rival\s+de\s+loop|rare\s+beauty|"
-            r"maybelline|l'or[eé]al|loreal|logitech|razer|corsair|steelseries|keychron|hyperx|rampage|"
+            r"the\s+ordinary|maybelline|l'or[eé]al|loreal|logitech|razer|corsair|steelseries|keychron|hyperx|rampage|"
+            r"apple|samsung|philips|lenovo|asus|msi|dell|acer|sony|jbl|huawei|xiaomi|anker|"
             r"flormar|pastel|beaulis|essence|catrice|isana|garnier|nivea|cerave|vichy|bioderma|"
-            r"neutrogena|pantene|elseve|gliss|elidor|technic|revolution|sephora|fenty|dior|chanel|clinique|nyx)\s+\w+",
+            r"neutrogena|pantene|elseve|gliss|elidor|technic|revolution|sephora|fenty|dior|chanel|clinique|nyx|"
+            r"mac|note|nuxe|embryolisse|svr|edding)\s+\w+",
             request,
             re.I,
         )
         if lead_brand:
             b_val = lead_brand.group(1).strip().title()
-            if b_val.casefold() in ("nyx",):
+            if b_val.casefold() in ("nyx", "msi", "jbl", "mac", "svr"):
                 b_val = b_val.upper()
             ctx = _near(text, lead_brand.start(), lead_brand.end())
             items.append(Requirement(name="Brand", value=b_val, required=bool(_REQUIRED.search(ctx))))

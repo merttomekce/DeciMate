@@ -8,22 +8,21 @@ import { evidenceValue, type AttributeEvidence, type Candidate, type Evidence, t
 const COMPARISON_HOSTS = new Set([
   "akakce.com", "www.akakce.com",
   "fiyatgetir.com", "www.fiyatgetir.com",
-  "cimri.com", "www.cimri.com",
 ]);
 
 const SOURCE_LABELS: Record<string, string> = {
   akakce: "Akakçe",
   "akakçe": "Akakçe",
   fiyatgetir: "Fiyatgetir",
-  cimri: "Cimri",
   amazon_tr: "Amazon Türkiye",
   gratis: "Gratis Türkiye",
   rossmann_tr: "Rossmann Türkiye",
   eveshop_tr: "Eve Shop",
-  sephora_tr: "Sephora Türkiye",
 };
 
-const COMPARISON_NAMES = new Set(["akakce", "akakçe", "fiyatgetir", "cimri"]);
+const COMPARISON_NAMES = new Set(["akakce", "akakçe", "fiyatgetir"]);
+const INVALID_RETAILER_HOST_RE = /(?:mystagingwebsite\.com|\.staging\.|^example\.(?:com|org|net)$|\.invalid$|\.local$|^localhost$)/i;
+const PROMO_NOTE_RE = /(?:en\s+ucuz\s+.+?\s+fiyatlar[ıi]|taksit\s+ve\s+indirimleri\s+ka[çc][ıi]rma|akak[çc]e'?de\s+kar[şs][ıi]la[şs]t[ıi]r|fiyatlar[ıi]n[ıi]\s+kar[şs][ıi]la[şs]t[ıi]r)/i;
 const HIDDEN_SPEC_KEYS = new Set(["seller_offer", "original_price", "discount_pct", "availability", "variants", "tags", "category", "brand"]);
 const NOISY_SPEC_LABEL_RE = /(veri\s+kategorisi|işleme\s+amaç|isleme\s+amac|çerez|cerez|cookie|kvkk|gizlilik|aydınlatma|kargo|teslimat|iade|taksit|^(?:tags|etiketler|ürün|urun|market|stok\s+durumu|sku|asin|barkod|gtin|ean)$)/i;
 
@@ -71,20 +70,38 @@ function safeHttpUrl(url?: string | null): string | null {
   }
 }
 
+function isInvalidStagingHost(url: string | null): boolean {
+  if (!url) return false;
+  try { return INVALID_RETAILER_HOST_RE.test(new URL(url).hostname.toLowerCase()); }
+  catch { return false; }
+}
+
 function isComparisonHost(url: string | null): boolean {
   if (!url) return false;
   try { return COMPARISON_HOSTS.has(new URL(url).hostname.toLowerCase()); }
   catch { return false; }
 }
 
-function isDirectOfferUrl(url: string | null): boolean {
+function isComparisonRedirectUrl(url: string | null): boolean {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    return COMPARISON_HOSTS.has(parsed.hostname.toLowerCase()) && parsed.pathname.toLowerCase().startsWith("/redirect/market");
+  } catch {
+    return false;
+  }
+}
+
+function isTrueDirectOfferUrl(url: string | null): boolean {
   if (!url) return false;
   try {
     const parsed = new URL(url);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
     const host = parsed.hostname.toLowerCase();
-    if (!COMPARISON_HOSTS.has(host)) return true;
-    return parsed.pathname.toLowerCase().startsWith("/redirect/market");
+    if (INVALID_RETAILER_HOST_RE.test(host)) return false;
+    if (COMPARISON_HOSTS.has(host)) return false;
+    return parsed.pathname.replace(/\/+$/, "").length > 0;
   } catch {
     return false;
   }
@@ -136,7 +153,25 @@ type OfferRow = {
   priceText: string;
   url: string | null;
   isDirect: boolean;
+  availability?: string | null;
 };
+
+function parseOfferPrice(raw: unknown): number | null {
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (typeof raw !== "string") return null;
+  const m = raw.match(/(\d[\d.,]*)\s*TL/i);
+  if (!m) return null;
+  const rawNum = m[1];
+  const normalized = rawNum.includes(",") && rawNum.includes(".")
+    ? rawNum.replace(/\./g, "").replace(",", ".")
+    : /,\d{3}(?:$|\D)/.test(rawNum)
+      ? rawNum.replace(/,/g, "")
+      : /\.\d{3}(?:$|\D)/.test(rawNum)
+        ? rawNum.replace(/\./g, "")
+        : rawNum.replace(",", ".");
+  const num = Number(normalized);
+  return Number.isFinite(num) ? num : null;
+}
 
 function resolveOffersAndProvenance(item: Candidate, price?: Evidence) {
   const priceUrl = safeHttpUrl(price?.source_url);
@@ -144,13 +179,9 @@ function resolveOffersAndProvenance(item: Candidate, price?: Evidence) {
   const explicitDirect = safeHttpUrl(item.retailer_product_url);
   const explicitComp = safeHttpUrl(item.comparison_product_url);
 
-  const directUrl = explicitDirect && isDirectOfferUrl(explicitDirect)
-    ? explicitDirect
-    : [priceUrl, itemUrl].find((u): u is string => Boolean(u && isDirectOfferUrl(u))) ?? null;
-
-  const comparisonUrl = explicitComp && isComparisonHost(explicitComp)
+  const comparisonUrl = explicitComp && isComparisonHost(explicitComp) && !isComparisonRedirectUrl(explicitComp)
     ? explicitComp
-    : [itemUrl, priceUrl, ...(item.source_urls ?? []).map(safeHttpUrl)].find((u): u is string => Boolean(u && isComparisonHost(u))) ?? null;
+    : [itemUrl, priceUrl, ...(item.source_urls ?? []).map(safeHttpUrl)].find((u): u is string => Boolean(u && isComparisonHost(u) && !isComparisonRedirectUrl(u))) ?? null;
 
   const rawRetailer = (item.retailer_name || item.seller || "").trim();
   const retailerName = rawRetailer && !COMPARISON_NAMES.has(rawRetailer.toLowerCase()) ? rawRetailer : null;
@@ -165,52 +196,85 @@ function resolveOffersAndProvenance(item: Candidate, price?: Evidence) {
     .filter((v): v is string => Boolean(v));
   const discoverySources = [...new Set(discoveredList)];
   if (!discoverySources.length && retailerName) discoverySources.push(retailerName);
+  const comparisonDiscoverySources = discoverySources.filter(s => COMPARISON_NAMES.has(s.toLowerCase()));
 
   const rawAvail = item.availability ?? item.attributes.find(a => a.key === "availability" && a.verification === "verified")?.value;
   const verifiedAvailability = cleanAvailability(rawAvail);
 
-  const mainKey = `${(retailerName ?? "").toLowerCase()}|${price?.value != null ? Math.round(price.value) : ""}`;
-  const seenOfferKeys = new Set<string>([mainKey]);
-  const otherOffers: OfferRow[] = [];
+  const offersByRetailer = new Map<string, OfferRow>();
+  const addOffer = (row: OfferRow) => {
+    const key = row.retailer.trim().toLowerCase();
+    if (!key || COMPARISON_NAMES.has(key)) return;
+    const prev = offersByRetailer.get(key);
+    if (!prev) {
+      offersByRetailer.set(key, row);
+      return;
+    }
+    const betterLink = row.isDirect && !prev.isDirect;
+    const sameLinkCheaper = row.isDirect === prev.isDirect && (row.priceValue ?? Number.MAX_SAFE_INTEGER) < (prev.priceValue ?? Number.MAX_SAFE_INTEGER);
+    if (betterLink || sameLinkCheaper) {
+      offersByRetailer.set(key, row);
+    }
+  };
 
-  for (const attr of item.attributes) {
-    if (attr.key !== "seller_offer") continue;
-    const retailer = (attr.source_label || attr.value.split(":")[0] || "").trim();
-    if (!retailer) continue;
-    const parsedPrice = typeof attr.normalized_value === "number" && Number.isFinite(attr.normalized_value)
-      ? attr.normalized_value
-      : typeof attr.value === "string"
-        ? (() => {
-          const m = attr.value.match(/(\d[\d.,]*)\s*TL/i);
-          if (!m) return null;
-          const rawNum = m[1];
-          // Backend formats seller_offer with Python US commas ("3,479 TL"), while Turkish uses dots ("3.479,00 TL").
-          const normalized = rawNum.includes(",") && rawNum.includes(".")
-            ? rawNum.replace(/\./g, "").replace(",", ".")
-            : /,\d{3}(?:$|\D)/.test(rawNum)
-              ? rawNum.replace(/,/g, "")
-              : /\.\d{3}(?:$|\D)/.test(rawNum)
-                ? rawNum.replace(/\./g, "")
-                : rawNum.replace(",", ".");
-          const num = Number(normalized);
-          return Number.isFinite(num) ? num : null;
-        })()
-        : null;
-    const rounded = parsedPrice && Number.isFinite(parsedPrice) ? Math.round(parsedPrice) : null;
-    const sig = `${retailer.toLowerCase()}|${rounded ?? ""}`;
-    if (seenOfferKeys.has(sig)) continue;
-    seenOfferKeys.add(sig);
-    const url = safeHttpUrl(attr.source_url);
-    otherOffers.push({
-      retailer,
-      priceValue: parsedPrice,
-      priceText: rounded ? formatTry(rounded) : attr.value,
-      url,
-      isDirect: isDirectOfferUrl(url),
-    });
+  if (item.offers && item.offers.length > 0) {
+    for (const off of item.offers) {
+      const candidateUrl = safeHttpUrl(off.retailer_product_url);
+      const isDirect = Boolean(off.is_direct && candidateUrl && isTrueDirectOfferUrl(candidateUrl));
+      const cleanName = off.retailer_name?.trim();
+      if (!cleanName) continue;
+      addOffer({
+        retailer: cleanName,
+        priceValue: Number.isFinite(off.price_try) ? off.price_try : null,
+        priceText: Number.isFinite(off.price_try) ? formatTry(off.price_try) : "Price unavailable",
+        url: isDirect ? candidateUrl : null,
+        isDirect,
+        availability: cleanAvailability(off.availability),
+      });
+    }
+  } else {
+    const directUrl = explicitDirect && isTrueDirectOfferUrl(explicitDirect)
+      ? explicitDirect
+      : [priceUrl, itemUrl].find((u): u is string => Boolean(u && isTrueDirectOfferUrl(u))) ?? null;
+    if (retailerName || directUrl) {
+      addOffer({
+        retailer: retailerName || sourceName(directUrl!),
+        priceValue: price?.value ?? null,
+        priceText: price && price.value !== null ? formatTry(price.value) : "Price unavailable",
+        url: directUrl,
+        isDirect: Boolean(directUrl),
+        availability: verifiedAvailability,
+      });
+    }
+    for (const attr of item.attributes) {
+      if (attr.key !== "seller_offer") continue;
+      const retailer = (attr.source_label || attr.value.split(":")[0] || "").trim();
+      if (!retailer) continue;
+      const parsedPrice = parseOfferPrice(attr.normalized_value ?? attr.value);
+      const rounded = parsedPrice && Number.isFinite(parsedPrice) ? Math.round(parsedPrice) : null;
+      const rawOfferUrl = safeHttpUrl(attr.source_url);
+      const isDirect = Boolean(rawOfferUrl && isTrueDirectOfferUrl(rawOfferUrl));
+      addOffer({
+        retailer,
+        priceValue: parsedPrice,
+        priceText: rounded ? formatTry(rounded) : attr.value,
+        url: isDirect ? rawOfferUrl : null,
+        isDirect,
+      });
+    }
   }
-  otherOffers.sort((a, b) => (a.priceValue ?? Number.MAX_SAFE_INTEGER) - (b.priceValue ?? Number.MAX_SAFE_INTEGER));
-  const limitedOffers = otherOffers.slice(0, 5);
+
+  const allOffers = [...offersByRetailer.values()].sort(
+    (a, b) => (a.priceValue ?? Number.MAX_SAFE_INTEGER) - (b.priceValue ?? Number.MAX_SAFE_INTEGER)
+      || (a.isDirect === b.isDirect ? 0 : a.isDirect ? -1 : 1),
+  );
+  const directOffers = allOffers.filter(o => o.isDirect && o.url);
+  const primaryOffer = allOffers[0] ?? null;
+  const bestDirectOffer = directOffers[0] ?? null;
+  const comparisonSource = (comparisonUrl ? prettySourceName(sourceName(comparisonUrl).split(".")[0]) : null)
+    || comparisonDiscoverySources[0]
+    || discoverySources[0]
+    || "comparison site";
 
   // Deduplicated price history (separate from current offer)
   const historyMap = new Map<string, { dateLabel: string; priceLabel: string; timestamp: number }>();
@@ -232,12 +296,16 @@ function resolveOffersAndProvenance(item: Candidate, price?: Evidence) {
   const showPriceHistory = priceHistory.length >= 2 || (priceHistory.length === 1 && Date.now() - priceHistory[0].timestamp > 86_400_000);
 
   return {
-    retailerName,
-    directUrl,
+    retailerName: primaryOffer?.retailer ?? retailerName,
+    primaryOffer,
+    bestDirectOffer,
+    allOffers: allOffers.slice(0, 6),
+    directOffers: directOffers.slice(0, 3),
     comparisonUrl,
+    comparisonSource,
     discoverySources,
+    comparisonDiscoverySources,
     verifiedAvailability,
-    otherOffers: limitedOffers,
     priceHistory: showPriceHistory ? priceHistory : [],
   };
 }
@@ -327,19 +395,12 @@ export function ProductOption({
   const reason = item.status === "pending" && pending.length
     ? `Verify ${new Intl.ListFormat("en").format(fields)} before choosing.`
     : !canChoose ? readable(item.reason) : "";
-  const allRetailerNames = [...new Set([
-    ...(offerInfo.retailerName ? [offerInfo.retailerName] : []),
-    ...offerInfo.otherOffers.map(o => o.retailer),
-  ])];
   const sourceSummary = (() => {
-    const srcText = offerInfo.discoverySources.length ? formatList(offerInfo.discoverySources) : "configured sources";
-    const isDirectOnly = offerInfo.discoverySources.length === 1 && allRetailerNames.length === 1
-      && offerInfo.discoverySources[0].toLowerCase() === allRetailerNames[0].toLowerCase();
-    if (isDirectOnly) return `Price and product details collected directly from ${srcText}.`;
-    if (allRetailerNames.length > 0) {
-      return `Price information collected from ${srcText} (retailer${allRetailerNames.length > 1 ? "s" : ""}: ${formatList(allRetailerNames)}).`;
+    if (offerInfo.comparisonDiscoverySources.length > 0) {
+      return `Price discovered via ${formatList(offerInfo.comparisonDiscoverySources)}.`;
     }
-    return `Price information collected from ${srcText}.`;
+    const srcText = offerInfo.discoverySources.length ? formatList(offerInfo.discoverySources) : "configured sources";
+    return `Direct retailer source: ${srcText}.`;
   })();
 
   async function submitEvidence(event: React.FormEvent) {
@@ -378,8 +439,8 @@ export function ProductOption({
           {item.listing_id ? item.product_url ?
             <a href={item.product_url + "&research=" + research.id}>Second-hand listing</a> : <span>Withdrawn</span>
             : (offerInfo.retailerName
-              ? <span>{offerInfo.retailerName}</span>
-              : offerInfo.discoverySources[0] && <span>via {offerInfo.discoverySources[0]}</span>)}
+              ? <span>Retailer: {offerInfo.retailerName}</span>
+              : offerInfo.comparisonDiscoverySources[0] && <span>via {offerInfo.comparisonDiscoverySources[0]}</span>)}
         </div>
       </div>
       {item.listing_id && !item.withdrawn && <small>Condition and specifications are reported by the seller.</small>}
@@ -388,17 +449,35 @@ export function ProductOption({
         {reason && <span>{reason}</span>}
         {conflicts.length > 0 && <span>Sources disagree on {conflicts.join(", ")}.</span>}
         {item.preference_matches.length > 0 && <span>Matches your preferences for {item.preference_matches.map(readable).join(", ")}.</span>}
+        {!item.listing_id && offerInfo.comparisonDiscoverySources.length > 0 && (
+          <span className="product-discovery-attribution">
+            Price discovered via {formatList(offerInfo.comparisonDiscoverySources)}
+          </span>
+        )}
       </div>
+      {!item.listing_id && offerInfo.directOffers.length > 1 && (
+        <ul className="card-direct-offers" aria-label="Direct retailer offers">
+          {offerInfo.directOffers.map((off) => (
+            <li key={`${off.retailer}-${off.priceText}`}>
+              <span className="offer-row-retailer">{off.retailer}</span>
+              <strong className="offer-row-price">{off.priceText}</strong>
+              <a href={off.url!} target="_blank" rel="noopener noreferrer">
+                Visit {off.retailer} <WorkspaceIcon name="external" />
+              </a>
+            </li>
+          ))}
+        </ul>
+      )}
       <div className="product-tools">
         {!item.listing_id && (
-          offerInfo.directUrl ? (
+          offerInfo.bestDirectOffer?.url ? (
             <a
               className="product-store-cta"
-              href={offerInfo.directUrl}
+              href={offerInfo.bestDirectOffer.url}
               target="_blank"
               rel="noopener noreferrer"
             >
-              Visit Store{offerInfo.retailerName ? ` · ${offerInfo.retailerName}` : ""} <WorkspaceIcon name="external" />
+              Visit {offerInfo.bestDirectOffer.retailer} <WorkspaceIcon name="external" />
             </a>
           ) : offerInfo.comparisonUrl ? (
             <a
@@ -407,7 +486,7 @@ export function ProductOption({
               target="_blank"
               rel="noopener noreferrer"
             >
-              Compare on {offerInfo.discoverySources[0] || sourceName(offerInfo.comparisonUrl)} <WorkspaceIcon name="external" />
+              View on {offerInfo.comparisonSource} (comparison site) <WorkspaceIcon name="external" />
             </a>
           ) : (
             <span className="product-store-unavailable muted">Direct store link unavailable</span>
@@ -447,14 +526,23 @@ export function ProductOption({
       </div>
       <div id={detailsId} className="product-breakdown" hidden={!inspectOpen}>
         {inspectOpen && <>
-          {item.note && <p>{item.note}</p>}
+          {item.note && !PROMO_NOTE_RE.test(item.note) && <p>{item.note}</p>}
           {checks.length > 0 && <section>
             <h4>How it fits</h4>
             <ul className="product-checks">
               {Array.from(groupChecks(checks), ([name, group]) => {
                 const failed = group.some(check => check.outcome === "fail");
                 const unknown = group.some(check => check.outcome === "pending");
-                const urls = [...new Set(group.flatMap(check => check.source_urls))];
+                const seenDomains = new Set<string>();
+                const urls = group
+                  .flatMap(check => check.source_urls)
+                  .filter(url => safeHttpUrl(url) && !isInvalidStagingHost(url))
+                  .filter(url => {
+                    const dom = sourceName(url);
+                    if (seenDomains.has(dom)) return false;
+                    seenDomains.add(dom);
+                    return true;
+                  });
                 return (
                   <li key={name}>
                     <strong>{name}</strong>
@@ -534,50 +622,47 @@ export function ProductOption({
 
           {!item.listing_id && (
             <section className="detail-section">
-              <h4>Main offer</h4>
-              <div className="detail-offer-card">
-                <div className="detail-offer-copy">
-                  <strong>{offerInfo.retailerName ?? (offerInfo.discoverySources[0] ? `Listed on ${offerInfo.discoverySources[0]}` : "Retailer not specified")}</strong>
-                  <span className="detail-offer-price">
-                    {price ? evidenceValue(price) : "Price unavailable"}
-                    {origPriceAttr && <s className="muted">{formatTry(origPriceAttr)}</s>}
-                    {item.discount_pct && item.discount_pct > 0 && <span className="detail-discount">-{Math.round(item.discount_pct)}%</span>}
-                  </span>
-                  {offerInfo.verifiedAvailability && <small className="muted">{offerInfo.verifiedAvailability}</small>}
-                </div>
-                {offerInfo.directUrl ? (
-                  <a className="detail-offer-link" href={offerInfo.directUrl} target="_blank" rel="noopener noreferrer">
-                    Visit Store <WorkspaceIcon name="external" />
-                  </a>
-                ) : offerInfo.comparisonUrl ? (
-                  <a className="detail-offer-link" href={offerInfo.comparisonUrl} target="_blank" rel="noopener noreferrer">
-                    {offerInfo.discoverySources[0] || sourceName(offerInfo.comparisonUrl)} comparison page <WorkspaceIcon name="external" />
-                  </a>
-                ) : (
-                  <span className="muted">Link unavailable</span>
-                )}
-              </div>
-            </section>
-          )}
-
-          {!item.listing_id && offerInfo.otherOffers.length > 0 && (
-            <section className="detail-section">
-              <h4>Other relevant offers</h4>
-              <ul className="offer-row-list">
-                {offerInfo.otherOffers.map((off) => (
-                  <li key={`${off.retailer}-${off.priceText}`}>
-                    <span className="offer-row-retailer">{off.retailer}</span>
-                    <strong className="offer-row-price">{off.priceText}</strong>
-                    {off.url ? (
-                      <a href={off.url} target="_blank" rel="noopener noreferrer">
-                        {off.isDirect ? "Visit Store" : "Comparison page"} <WorkspaceIcon name="external" />
-                      </a>
-                    ) : (
-                      <span className="muted">Unavailable</span>
-                    )}
-                  </li>
-                ))}
-              </ul>
+              <h4>Retailer offers</h4>
+              {offerInfo.allOffers.length > 0 ? (
+                <ul className="offer-row-list">
+                  {offerInfo.allOffers.map((off, idx) => (
+                    <li key={`${off.retailer}-${off.priceText}`}>
+                      <span className="offer-row-retailer">
+                        {off.retailer}
+                        {idx === 0 && origPriceAttr && (
+                          <small className="muted"> · <s>{formatTry(origPriceAttr)}</s></small>
+                        )}
+                        {idx === 0 && item.discount_pct && item.discount_pct > 0 && (
+                          <span className="detail-discount">-{Math.round(item.discount_pct)}%</span>
+                        )}
+                        {(off.availability || (idx === 0 ? offerInfo.verifiedAvailability : null)) && (
+                          <small className="muted"> · {off.availability || offerInfo.verifiedAvailability}</small>
+                        )}
+                      </span>
+                      <strong className="offer-row-price">{off.priceText}</strong>
+                      {off.isDirect && off.url ? (
+                        <a href={off.url} target="_blank" rel="noopener noreferrer">
+                          Visit {off.retailer} <WorkspaceIcon name="external" />
+                        </a>
+                      ) : offerInfo.comparisonUrl ? (
+                        <a href={offerInfo.comparisonUrl} target="_blank" rel="noopener noreferrer">
+                          View on {offerInfo.comparisonSource} (comparison site) <WorkspaceIcon name="external" />
+                        </a>
+                      ) : (
+                        <span className="muted">Link unavailable</span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="muted">
+                  {offerInfo.comparisonUrl ? (
+                    <a href={offerInfo.comparisonUrl} target="_blank" rel="noopener noreferrer">
+                      View on {offerInfo.comparisonSource} (comparison site) <WorkspaceIcon name="external" />
+                    </a>
+                  ) : "Direct store link unavailable."}
+                </p>
+              )}
             </section>
           )}
 
@@ -596,14 +681,14 @@ export function ProductOption({
           )}
 
           <section className="detail-section">
-            <h4>Source transparency</h4>
+            <h4>Comparison source</h4>
             <p className="product-source-summary muted">
               {sourceSummary}
-              {!demo && offerInfo.comparisonUrl && offerInfo.directUrl && offerInfo.comparisonUrl !== offerInfo.directUrl && (
+              {!demo && offerInfo.comparisonUrl && offerInfo.bestDirectOffer?.url && offerInfo.comparisonUrl !== offerInfo.bestDirectOffer.url && (
                 <>
                   {" "}
                   <a href={offerInfo.comparisonUrl} target="_blank" rel="noopener noreferrer">
-                    View {offerInfo.discoverySources[0] || sourceName(offerInfo.comparisonUrl)} comparison page
+                    Original comparison page
                   </a>
                 </>
               )}

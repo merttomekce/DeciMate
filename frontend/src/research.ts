@@ -51,6 +51,7 @@ export interface AttributeEvidence {
   key?: string | null;
   raw_name?: string | null;
   raw_value?: string | null;
+  normalized_value?: number | string | boolean | null;
   unit?: string | null;
   checked_at?: string | null;
   confidence?: number | null;
@@ -80,6 +81,11 @@ export interface Candidate {
   seller?: string | null;
   product_url?: string | null;
   source_name?: string | null;
+  discovery_source?: string | null;
+  discovery_sources?: string[];
+  retailer_name?: string | null;
+  retailer_product_url?: string | null;
+  comparison_product_url?: string | null;
   category?: Category | null;
   currency?: string;
   original_price_try?: number | null;

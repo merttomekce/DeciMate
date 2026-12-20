@@ -8,7 +8,15 @@ from ..research_models import Brief
 from .adapters import get_adapter
 from .adapters.base import SourceConfigRecord
 from .attributes import canonical_attribute_key, category_attributes
-from .models import DiscoveryPlan, SkippedSourceInfo, SourcePlanStep
+from .models import (
+    DEFAULT_MAX_PAGES_PER_SOURCE,
+    DEFAULT_MAX_PRODUCTS_PER_SOURCE,
+    MAX_PAGES_CAP,
+    MAX_PRODUCTS_PER_SOURCE_CAP,
+    DiscoveryPlan,
+    SkippedSourceInfo,
+    SourcePlanStep,
+)
 
 _CAT_TERMS: dict[str, tuple[str, str]] = {
     "television": ("televizyon", "smart TV"),
@@ -108,6 +116,18 @@ def plan_discovery(
         if step is None:
             skipped.append(SkippedSourceInfo(source_key=src.key, reason=f"no_method_for_category:{brief.category}"))
             continue
+        # Apply centralized pagination & per-source unique product caps (overridable via source.config)
+        cfg = src.config or {}
+        raw_pages = cfg.get("max_pages", DEFAULT_MAX_PAGES_PER_SOURCE)
+        raw_prods = cfg.get("max_products", DEFAULT_MAX_PRODUCTS_PER_SOURCE)
+        try:
+            step.max_pages = max(1, min(int(raw_pages), MAX_PAGES_CAP))
+        except (TypeError, ValueError):
+            step.max_pages = DEFAULT_MAX_PAGES_PER_SOURCE
+        try:
+            step.max_products = max(1, min(int(raw_prods), MAX_PRODUCTS_PER_SOURCE_CAP))
+        except (TypeError, ValueError):
+            step.max_products = DEFAULT_MAX_PRODUCTS_PER_SOURCE
         if src.adapter == "generic":
             step.scraping_strategy = "general"
             step.filters = {}

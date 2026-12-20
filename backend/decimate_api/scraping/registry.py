@@ -127,8 +127,9 @@ DEFAULT_SOURCES: list[dict[str, Any]] = [
         "access_method": "structured_html",
         "config": {
             "min_interval": 3.0,
-            "max_pages": 1,
-            "detail_limit": 5,
+            "max_pages": 2,
+            "max_products": 12,
+            "detail_limit": 8,
             "category_paths": {
                 "television": "/televizyon.html",
                 "laptop": "/laptop-notebook.html",
@@ -140,6 +141,27 @@ DEFAULT_SOURCES: list[dict[str, Any]] = [
         "notes": (
             "robots.txt allows category pages (/televizyon.html etc.) and /arama/?q=, while disallowing filter params "
             "(?s=, ?c=, ?f=, ?p1=, ?p2=, ?sayfa=). Polite rate-limited requests with original retailer/product links."
+        ),
+    },
+    {
+        "key": "fiyatgetir",
+        "name": "Fiyatgetir",
+        "base_url": "https://fiyatgetir.com",
+        "adapter": "fiyatgetir",
+        "enabled": True,
+        "is_default": True,
+        "categories": ["*"],
+        "access_method": "structured_html",
+        "config": {
+            "min_interval": 2.0,
+            "max_pages": 2,
+            "max_products": 12,
+            "detail_limit": 5,
+        },
+        "notes": (
+            "robots.txt permits /Default/SearchSuggest, /products/<slug> (and ?page=2), and /p/<slug> detail pages "
+            "while disallowing /Search, /Redirect/, /api/, and filter params. Outbound /Redirect/Market offer links "
+            "are surfaced to users without being fetched by the crawler."
         ),
     },
     {
@@ -205,25 +227,10 @@ DEFAULT_SOURCES: list[dict[str, Any]] = [
         "is_default": True,
         "categories": ["*"],
         "access_method": "structured_html",
-        "config": {"min_interval": 2.5, "max_pages": 1, "detail_limit": 5},
+        "config": {"min_interval": 2.5, "max_pages": 2, "max_products": 12, "detail_limit": 5},
         "notes": (
             "robots.txt disallows /search and filter query params (?query=, ?brand=, ?priceRange=, ?finish=). "
             "Uses permitted category pages (...-c-<id>) and Product JSON-LD detail pages (...-p-<id>)."
-        ),
-    },
-    {
-        "key": "watsons_tr",
-        "name": "Watsons Türkiye",
-        "base_url": "https://www.watsons.com.tr",
-        "adapter": "watsons_tr",
-        "enabled": True,
-        "is_default": True,
-        "categories": ["*"],
-        "access_method": "structured_html",
-        "config": {"min_interval": 3.5, "detail_limit": 4},
-        "notes": (
-            "Site-specific SAP Commerce cosmetics adapter. Live automated HTTP requests are currently "
-            "blocked by Akamai Bot Manager (HTTP 403) and reported honestly as Access restricted without bypass."
         ),
     },
     {
@@ -326,6 +333,9 @@ def _to_record(row: SourceRow) -> SourceConfigRecord:
     )
 
 
+_REMOVED_SOURCE_KEYS = {"watsons_tr"}
+
+
 class ScrapingStore:
     def __init__(self, engine: Engine) -> None:
         self.engine = engine
@@ -339,6 +349,11 @@ class ScrapingStore:
             if legacy is not None:
                 legacy.enabled = False
                 legacy.is_default = False
+            removed_watsons = db.scalar(select(SourceRow).where(SourceRow.key == "watsons_tr"))
+            if removed_watsons is not None:
+                removed_watsons.enabled = False
+                removed_watsons.is_default = False
+                removed_watsons.notes = "Removed from active integration scope."
             db.commit()
 
     def ensure_default_sources(self, db: Session) -> list[SourceConfigRecord]:
@@ -386,17 +401,30 @@ class ScrapingStore:
                 )
             )
         db.flush()
-        return [_to_record(r) for r in db.scalars(select(SourceRow).order_by(SourceRow.is_default.desc(), SourceRow.created_at))]
+        return [
+            _to_record(r)
+            for r in db.scalars(select(SourceRow).order_by(SourceRow.is_default.desc(), SourceRow.created_at))
+            if r.key not in _REMOVED_SOURCE_KEYS
+        ]
 
-    def list_sources(self) -> list[SourceConfigRecord]:
+    def list_sources(self, *, include_removed: bool = False) -> list[SourceConfigRecord]:
         with Session(self.engine) as db:
             rows = self.ensure_default_sources(db)
+            if include_removed:
+                rows = [
+                    _to_record(r)
+                    for r in db.scalars(select(SourceRow).order_by(SourceRow.is_default.desc(), SourceRow.created_at))
+                ]
             db.commit()
             return rows
 
     def has_enabled_sources(self) -> bool:
         with Session(self.engine) as db:
-            return db.scalar(select(SourceRow.id).where(SourceRow.enabled.is_(True)).limit(1)) is not None
+            return db.scalar(
+                select(SourceRow.id)
+                .where(SourceRow.enabled.is_(True), SourceRow.key.notin_(_REMOVED_SOURCE_KEYS))
+                .limit(1)
+            ) is not None
 
     def get_source(self, source_id: str) -> SourceConfigRecord | None:
         with Session(self.engine) as db:

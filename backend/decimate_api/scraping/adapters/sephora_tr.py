@@ -71,6 +71,20 @@ def _extract_shades(raw_html: str) -> list[str]:
     return out
 
 
+def _resolve_category_path(category: str, queries: list[str], cat_paths: dict[str, str]) -> str | None:
+    keys = [category, *queries]
+    for k in keys:
+        kn = normalized(k).strip()
+        if kn in cat_paths:
+            return cat_paths[kn]
+    for k in keys:
+        kn = normalized(k).strip()
+        for map_key, path in cat_paths.items():
+            if len(map_key) >= 3 and (map_key in kn or kn in map_key):
+                return path
+    return None
+
+
 class SephoraTrAdapter:
     meta = AdapterMetadata(
         key="sephora_tr",
@@ -101,7 +115,7 @@ class SephoraTrAdapter:
             return None
         cfg = source.config or {}
         cat_paths = {**DEFAULT_CATEGORY_PATHS, **(cfg.get("category_paths") or {})}
-        path = cat_paths.get(normalized(brief.category).strip())
+        path = _resolve_category_path(brief.category, queries, cat_paths)
         return SourcePlanStep(
             source_key=source.key,
             adapter=self.meta.key,
@@ -118,7 +132,7 @@ class SephoraTrAdapter:
                     for r in brief.requirements
                 ],
             },
-            max_pages=1,
+            max_pages=max(1, min(int(cfg.get("max_pages", 2)), 2)),
             detail_limit=max(1, min(int(cfg.get("detail_limit", detail_limit)), 5)),
         )
 

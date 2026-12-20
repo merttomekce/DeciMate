@@ -196,6 +196,42 @@ class SourcePassage(BaseModel):
     text: str
 
 
+DISCOVERY_SOURCE_NAMES: dict[str, str] = {
+    "akakce": "Akakçe",
+    "fiyatgetir": "Fiyatgetir",
+    "cimri": "Cimri",
+    "amazon_tr": "Amazon Türkiye",
+    "gratis": "Gratis Türkiye",
+    "rossmann_tr": "Rossmann Türkiye",
+    "eveshop_tr": "Eve Shop",
+    "sephora_tr": "Sephora Türkiye",
+}
+COMPARISON_SOURCE_NAMES: set[str] = {"akakçe", "akakce", "fiyatgetir", "cimri"}
+
+
+def normalize_availability_label(value: str | None) -> str | None:
+    if not value:
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    low = text.casefold()
+    # Map schema.org URIs and raw tokens to clean user-facing labels.
+    if low.endswith("/instock") or low in ("instock", "in stock", "in_stock", "stokta", "available"):
+        return "In stock"
+    if low.endswith("/outofstock") or low.endswith("/soldout") or low in ("outofstock", "out of stock", "out_of_stock", "soldout", "sold out", "stokta yok", "tükendi"):
+        return "Out of stock"
+    if low.endswith("/limitedavailability") or low in ("limitedavailability", "limited stock", "sınırlı stok"):
+        return "Limited stock"
+    if low.endswith("/preorder") or low in ("preorder", "pre-order", "ön sipariş"):
+        return "Pre-order"
+    if "stokta" in low and "yok" not in low:
+        return "In stock"
+    if low.startswith(("http://", "https://")) or "schema.org" in low:
+        return None
+    return text[:60]
+
+
 class Candidate(BaseModel):
     id: str
     listing_id: str | None = None
@@ -209,6 +245,11 @@ class Candidate(BaseModel):
     seller: ShortText | None = None
     product_url: str | None = None
     source_name: ShortText | None = None
+    discovery_source: ShortText | None = None
+    discovery_sources: list[ShortText] = Field(default_factory=list)
+    retailer_name: ShortText | None = None
+    retailer_product_url: str | None = None
+    comparison_product_url: str | None = None
     category: Category | None = None
     currency: str = "TRY"
     original_price_try: float | None = None
@@ -226,6 +267,24 @@ class Candidate(BaseModel):
     can_undo: bool = False
     on_shortlist: bool = False
     dismissed: bool = False
+
+    @model_validator(mode="after")
+    def _sync_provenance_and_availability(self) -> "Candidate":
+        self.availability = normalize_availability_label(self.availability)
+        if not self.discovery_source and self.source_name:
+            self.discovery_source = DISCOVERY_SOURCE_NAMES.get(self.source_name.casefold(), self.source_name)
+        if self.discovery_source:
+            self.discovery_source = DISCOVERY_SOURCE_NAMES.get(self.discovery_source.casefold(), self.discovery_source)
+            self.source_name = self.discovery_source
+            if self.discovery_source not in self.discovery_sources:
+                self.discovery_sources = [self.discovery_source, *self.discovery_sources]
+        if self.retailer_name:
+            self.seller = self.retailer_name
+        elif self.seller and self.seller.casefold() in COMPARISON_SOURCE_NAMES:
+            self.seller = None
+        if not self.listing_id and (self.retailer_product_url or self.comparison_product_url):
+            self.product_url = self.retailer_product_url or self.comparison_product_url
+        return self
 
 
 class DecisionEvent(BaseModel):

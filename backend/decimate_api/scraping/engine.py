@@ -6,15 +6,19 @@ import asyncio
 from collections.abc import Callable
 from hashlib import sha256
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
-from ..decisions import _record_evaluation, complete_research
+from ..decisions import _evaluate, _record_evaluation, complete_research
 from ..listings import matching_offers
 from ..model_connection.config import ModelConnection
 from ..model_connection.gateway import ModelGatewayPort
-from ..research_models import AttributeEvidence, Candidate, DecisionEvent, Evidence, Research, now as utcnow
+from ..research_models import (
+    AttributeEvidence, Candidate, DecisionEvent, Evidence, Research,
+    normalize_availability_label, now as utcnow,
+)
 from ..research_store import ResearchStore
 from .adapters import get_adapter
+from .adapters.base import rank_listings_for_brief
 from .classifier import classify_unmapped_specs
 from .diagnostics import ScrapeDiagnosticsTracker, classify_scraping_exception, validate_raw_listings
 from .http import (
@@ -28,10 +32,33 @@ from .http import (
     ScrapingHttpClient,
 )
 from .matching import merge_normalized_candidates, same_normalized_product
-from .models import NormalizedCandidate, RawProductListing, SourceExecutionResult
-from .normalize import normalize_listing
+from .models import DEFAULT_OVERALL_RESULT_LIMIT, NormalizedCandidate, RawProductListing, SourceExecutionResult
+from .normalize import _is_noisy_unmapped_spec, normalize_listing
 from .planner import plan_discovery
 from .registry import ScrapingStore
+
+_TRACKING_PARAMS = {"utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "tag", "linkcode", "psc", "th", "comparisonoffers", "ref", "qid", "sr"}
+
+
+def _canonical_listing_url(url: str) -> str:
+    parsed = urlparse(url)
+    kept = [(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=False) if k.casefold() not in _TRACKING_PARAMS]
+    return urlunparse((parsed.scheme.lower(), parsed.netloc.lower(), parsed.path.rstrip("/"), "", urlencode(kept), ""))
+
+
+def _dedupe_source_listings(listings: list[RawProductListing]) -> list[RawProductListing]:
+    out: list[RawProductListing] = []
+    seen_urls: set[str] = set()
+    seen_names: set[tuple[str, str]] = set()
+    for item in listings:
+        cu = _canonical_listing_url(item.url)
+        nk = ((item.brand or "").strip().casefold(), " ".join(item.name.casefold().split()))
+        if cu in seen_urls or nk in seen_names:
+            continue
+        seen_urls.add(cu)
+        seen_names.add(nk)
+        out.append(item)
+    return out
 
 
 def _evidence_id(candidate_id: str, field: str, source_url: str, suffix: str = "") -> str:
@@ -46,9 +73,13 @@ def _candidate_to_domain(item: NormalizedCandidate) -> Candidate:
     orig_price_try: float | None = None
     disc_pct: float | None = None
     # Lowest current offer drives deterministic budget check; additional retailer offers stay visible with provenance
+    seen_alt_offers: set[tuple[str, float]] = set()
+    alt_offer_count = 0
     for idx, ov in enumerate(item.offers):
-        url = ov.offer_url or ov.observed_on
+        url = (ov.offer_url if ov.is_direct_retailer_url else None) or ov.observed_on
+        label = ov.seller or ov.discovery_source or ov.source_label
         if idx == 0:
+            seen_alt_offers.add((label.casefold(), round(ov.price_try, 2)))
             orig_price_try = ov.original_price_try
             disc_pct = ov.discount_pct
             evidence.append(
@@ -59,10 +90,10 @@ def _candidate_to_domain(item: NormalizedCandidate) -> Candidate:
                     raw_value=ov.raw_value,
                     unit="TL",
                     verification=ov.verification,
-                    source_label=ov.seller or ov.source_label,
+                    source_label=label,
                     source_url=url,
                     source_id=ov.source_id,
-                    quote=f"{ov.price_try:,.0f} TL ({ov.seller or ov.source_label})",
+                    quote=f"{ov.price_try:,.0f} TL ({label})",
                     checked_at=ov.checked_at,
                     mode="live",
                     confidence=ov.confidence,
@@ -75,7 +106,7 @@ def _candidate_to_domain(item: NormalizedCandidate) -> Candidate:
                         name="Original price",
                         value=f"{orig_price_try:,.2f} TL"[:240],
                         verification="verified",
-                        source_label=ov.seller or ov.source_label,
+                        source_label=label,
                         source_url=url,
                         key="original_price",
                         raw_name="Original price",
@@ -94,7 +125,7 @@ def _candidate_to_domain(item: NormalizedCandidate) -> Candidate:
                         name="Discount",
                         value=f"{disc_pct:g}%"[:240],
                         verification="verified",
-                        source_label=ov.seller or ov.source_label,
+                        source_label=label,
                         source_url=url,
                         key="discount_pct",
                         raw_name="Discount",
@@ -107,14 +138,19 @@ def _candidate_to_domain(item: NormalizedCandidate) -> Candidate:
                     )
                 )
         else:
+            sig = (label.casefold(), round(ov.price_try, 2))
+            if sig in seen_alt_offers or alt_offer_count >= 6:
+                continue
+            seen_alt_offers.add(sig)
+            alt_offer_count += 1
             attributes.append(
                 AttributeEvidence(
-                    id=_evidence_id(cid, "offer", url, str(idx)),
+                    id=_evidence_id(cid, "offer", url, f"{idx}-{ov.price_try}"),
                     name="Retailer offer",
-                    value=f"{ov.seller or ov.source_label}: {ov.price_try:,.0f} TL"[:240],
+                    value=f"{label}: {ov.price_try:,.0f} TL"[:240],
                     verification="verified",
-                    source_label=ov.seller or ov.source_label,
-                    source_url=url,
+                    source_label=label,
+                    source_url=ov.offer_url if ov.is_direct_retailer_url else ov.observed_on,
                     quote=f"{ov.price_try:,.0f} TL"[:240],
                     key="seller_offer",
                     raw_name="Retailer offer",
@@ -166,19 +202,20 @@ def _candidate_to_domain(item: NormalizedCandidate) -> Candidate:
             )
         )
 
-    if item.availability:
+    clean_avail = normalize_availability_label(item.availability)
+    if clean_avail in ("In stock", "Out of stock", "Limited stock", "Pre-order"):
         attributes.append(
             AttributeEvidence(
-                id=_evidence_id(cid, "availability", item.product_url or "", item.availability),
+                id=_evidence_id(cid, "availability", item.product_url or "", clean_avail),
                 name="Availability",
-                value=item.availability[:240],
+                value=clean_avail,
                 verification="verified",
-                source_label=item.seller or (item.source_ids[0] if item.source_ids else "source"),
-                source_url=item.product_url,
+                source_label=item.retailer_name or item.discovery_source or (item.source_ids[0] if item.source_ids else "source"),
+                source_url=item.retailer_product_url or item.comparison_product_url or item.product_url,
                 key="availability",
                 raw_name="Availability",
-                raw_value=item.availability[:240],
-                normalized_value=item.availability[:240],
+                raw_value=clean_avail,
+                normalized_value=clean_avail,
                 source_id=item.source_ids[0] if item.source_ids else None,
             )
         )
@@ -190,8 +227,8 @@ def _candidate_to_domain(item: NormalizedCandidate) -> Candidate:
                 name="Available variants",
                 value=joined_variants,
                 verification="verified",
-                source_label=item.seller or (item.source_ids[0] if item.source_ids else "source"),
-                source_url=item.product_url,
+                source_label=item.retailer_name or item.discovery_source or (item.source_ids[0] if item.source_ids else "source"),
+                source_url=item.retailer_product_url or item.comparison_product_url or item.product_url,
                 key="variants",
                 raw_name="Available variants",
                 raw_value=joined_variants,
@@ -202,7 +239,7 @@ def _candidate_to_domain(item: NormalizedCandidate) -> Candidate:
 
     existing_attr_keys = {(a.key or a.name.casefold(), a.source_url) for a in attributes}
     for unm in item.unmapped[:16]:
-        if not unm.raw_name or not unm.raw_value:
+        if _is_noisy_unmapped_spec(unm.raw_name, unm.raw_value):
             continue
         raw_name_clean = unm.raw_name.strip()[:60]
         sig = (raw_name_clean.casefold(), unm.source_url)
@@ -226,6 +263,8 @@ def _candidate_to_domain(item: NormalizedCandidate) -> Candidate:
             )
         )
 
+    disc_source = item.discovery_source or (item.source_ids[0] if item.source_ids else None)
+    disc_sources = list(dict.fromkeys([*item.discovery_sources, *([disc_source] if disc_source else [])]))
     return Candidate(
         id=cid,
         name=item.name[:240],
@@ -233,15 +272,20 @@ def _candidate_to_domain(item: NormalizedCandidate) -> Candidate:
         model_code=item.model_code[:240] if item.model_code else None,
         gtin=item.gtin,
         image_url=item.image_url,
-        seller=item.seller[:240] if item.seller else None,
-        product_url=item.product_url,
-        source_name=item.source_ids[0] if item.source_ids else None,
+        seller=item.retailer_name[:240] if item.retailer_name else None,
+        product_url=item.retailer_product_url or item.comparison_product_url or item.product_url,
+        source_name=disc_source[:240] if disc_source else None,
+        discovery_source=disc_source[:240] if disc_source else None,
+        discovery_sources=[s[:240] for s in disc_sources],
+        retailer_name=item.retailer_name[:240] if item.retailer_name else None,
+        retailer_product_url=item.retailer_product_url,
+        comparison_product_url=item.comparison_product_url,
         category=item.category_hint[:80] if item.category_hint else None,
         currency="TRY",
         original_price_try=orig_price_try,
         discount_pct=disc_pct,
         variants=item.variants[:30],
-        availability=item.availability[:240] if item.availability else None,
+        availability=clean_avail[:240] if clean_avail else None,
         source_urls=item.source_urls[:12],
         note=item.note[:240],
         evidence=evidence,
@@ -274,8 +318,19 @@ def _merge_into_existing(existing: Candidate, incoming: Candidate,
         existing.image_url = incoming.image_url
     if not existing.seller and incoming.seller:
         existing.seller = incoming.seller
+    if not existing.retailer_name and incoming.retailer_name:
+        existing.retailer_name = incoming.retailer_name
+    if not existing.retailer_product_url and incoming.retailer_product_url:
+        existing.retailer_product_url = incoming.retailer_product_url
+    if not existing.comparison_product_url and incoming.comparison_product_url:
+        existing.comparison_product_url = incoming.comparison_product_url
+    if not existing.discovery_source and incoming.discovery_source:
+        existing.discovery_source = incoming.discovery_source
+    existing.discovery_sources = list(dict.fromkeys([*existing.discovery_sources, *incoming.discovery_sources]))
     if not existing.product_url and incoming.product_url:
         existing.product_url = incoming.product_url
+    if existing.retailer_product_url:
+        existing.product_url = existing.retailer_product_url
     if not existing.source_name and incoming.source_name:
         existing.source_name = incoming.source_name
     if not existing.category and incoming.category:
@@ -301,9 +356,9 @@ def _merge_into_existing(existing: Candidate, incoming: Candidate,
                     continue
                 if float(ev.value) < float(lowest.value or 0):
                     offer_val = f"{lowest.source_label}: {lowest.value:,.0f} TL"[:240]
-                    offer_sig = ("seller_offer", offer_val.casefold(), lowest.source_url)
-                    if offer_sig not in attr_sigs:
-                        attr_sigs.add(offer_sig)
+                    offer_sig = ("seller_offer", offer_val.casefold())
+                    if offer_sig not in {(a.key, a.value.casefold()) for a in existing.attributes if a.key == "seller_offer"}:
+                        attr_sigs.add(("seller_offer", offer_val.casefold(), lowest.source_url))
                         existing.attributes.append(
                             AttributeEvidence(
                                 id=_evidence_id(existing.id, "offer", lowest.source_url or "", str(lowest.value)),
@@ -319,13 +374,17 @@ def _merge_into_existing(existing: Candidate, incoming: Candidate,
                         )
                     existing.evidence.remove(lowest)
                     existing.evidence.append(ev)
-                    existing.seller = ev.source_label
+                    if incoming.retailer_name:
+                        existing.retailer_name = incoming.retailer_name
+                        existing.seller = incoming.retailer_name
+                    if incoming.retailer_product_url:
+                        existing.retailer_product_url = incoming.retailer_product_url
+                        existing.product_url = incoming.retailer_product_url
                     added += 1
                 else:
                     offer_val = f"{ev.source_label}: {ev.value:,.0f} TL"[:240]
-                    offer_sig = ("seller_offer", offer_val.casefold(), ev.source_url)
-                    if offer_sig not in attr_sigs:
-                        attr_sigs.add(offer_sig)
+                    if ("seller_offer", offer_val.casefold()) not in {(a.key, a.value.casefold()) for a in existing.attributes if a.key == "seller_offer"}:
+                        attr_sigs.add(("seller_offer", offer_val.casefold(), ev.source_url))
                         existing.attributes.append(
                             AttributeEvidence(
                                 id=_evidence_id(existing.id, "offer", ev.source_url or "", str(ev.value)),
@@ -500,7 +559,7 @@ class DiscoveryCoordinator:
                 progress(f"Checking {adapter.meta.name}")
                 s_start = utcnow()
                 req_start = client.requests_made
-                budget = RequestBudget(step.max_pages + step.detail_limit + 2)
+                budget = RequestBudget(step.max_pages * 2 + step.detail_limit + 3)
                 listings: list[RawProductListing] = []
                 notes: list[str] = []
                 empty_result = False
@@ -539,6 +598,15 @@ class DiscoveryCoordinator:
                     )
                     diag.record("page_rendering", expected_content_found=True, results_discovered=len(raw_listings))
                     listings, rejected_products = validate_raw_listings(raw_listings)
+                    listings = _dedupe_source_listings(listings)
+                    if len(listings) > step.max_products:
+                        listings = rank_listings_for_brief(
+                            listings,
+                            state.brief.budget_try,
+                            state.brief.min_screen_inches,
+                            step.queries,
+                            step.max_products,
+                        )
                     diag.record(
                         "product_element_discovery",
                         results_discovered=len(raw_listings),
@@ -777,6 +845,19 @@ class DiscoveryCoordinator:
 
             local = matching_offers(self.store.engine, latest_state, owner)
             if created_cands:
+                # Prioritize viable & preference-matching candidates and apply overall result cap
+                if len(created_cands) > DEFAULT_OVERALL_RESULT_LIMIT:
+                    _status_rank = {"shortlisted": 0, "active": 1, "pending": 2, "eliminated": 3}
+                    for cand in created_cands:
+                        _evaluate(latest_state, cand)
+                    created_cands.sort(
+                        key=lambda c: (
+                            _status_rank.get(c.status, 3),
+                            -len(c.preference_matches),
+                            0 if c.retailer_product_url else 1,
+                        )
+                    )
+                    created_cands = created_cands[:DEFAULT_OVERALL_RESULT_LIMIT]
                 src_names = ", ".join(r.source_key for r in source_results if r.products_extracted > 0) or "configured sources"
                 complete_research(latest_state, created_cands, source_label=src_names)
             elif updated_count > 0 or not latest_state.researched:

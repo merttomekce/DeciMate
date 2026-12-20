@@ -108,8 +108,12 @@ async def _run_site_query(
                     "name": c.name,
                     "brand": c.brand,
                     "price": next((e.value for e in c.evidence if e.field == "price_try"), None),
+                    "discovery_source": c.discovery_source,
+                    "retailer_name": c.retailer_name,
+                    "retailer_product_url": c.retailer_product_url,
+                    "comparison_product_url": c.comparison_product_url,
+                    "availability": c.availability,
                     "url": c.product_url,
-                    "source": src.name,
                 }
                 for c in domain_cands[:3]
             ],
@@ -161,25 +165,25 @@ async def run_diagnostics() -> dict[str, Any]:
             sstore = ScrapingStore(rstore.engine)
             sstore.start()
             sources = {s.key: s for s in sstore.list_sources()}
+            print("ACTIVE_SOURCES:", sorted(sources.keys()), "WATSONS_ACTIVE:", "watsons_tr" in sources)
             client = ScrapingHttpClient(limiter=HostRateLimiter(), timeout_seconds=18.0)
             try:
                 site_tests = [
-                    ("akakce", "Mechanical keyboard", 1),
+                    ("akakce", "Mechanical keyboard", 3),
+                    ("fiyatgetir", "Mechanical keyboard", 2),
+                    ("fiyatgetir", "Wireless headphones", 2),
+                    ("fiyatgetir", "Laptop", 2),
+                    ("fiyatgetir", "Foundation", 2),
+                    ("fiyatgetir", "Moisturizer", 2),
                     ("cimri", "Mechanical keyboard", 0),
+                    ("cimri", "Wireless headphones", 0),
+                    ("sephora_tr", "Lipstick", 0),
+                    ("sephora_tr", "Foundation", 0),
+                    ("sephora_tr", "Mascara", 0),
                     ("amazon_tr", "Mechanical keyboard", 1),
                     ("gratis", "Foundation", 2),
-                    ("gratis", "Maybelline foundation", 2),
-                    ("gratis", "Mascara", 1),
-                    ("gratis", "Lipstick", 1),
-                    ("watsons_tr", "Mascara", 0),
                     ("rossmann_tr", "Moisturizer", 1),
-                    ("rossmann_tr", "Foundation", 1),
-                    ("rossmann_tr", "Face cream", 1),
-                    ("rossmann_tr", "Shampoo", 1),
-                    ("sephora_tr", "Lipstick", 0),
                     ("eveshop_tr", "Foundation", 0),
-                    ("eveshop_tr", "Mascara", 0),
-                    ("eveshop_tr", "Skincare moisturizer", 0),
                 ]
                 site_results = []
                 for key, q, dl in site_tests:

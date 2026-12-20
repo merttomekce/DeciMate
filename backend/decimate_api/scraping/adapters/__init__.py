@@ -15,17 +15,17 @@ from .base import (
 )
 from .cimri import CimriAdapter
 from .eveshop import EveShopAdapter
+from .fiyatgetir import FiyatgetirAdapter
 from .generic import GenericAdapter
 from .gratis import GratisAdapter
 from .rossmann import RossmannAdapter
 from .sephora_tr import SephoraTrAdapter
-from .watsons import WatsonsAdapter
 
 register_adapter(AkakceAdapter())
+register_adapter(FiyatgetirAdapter())
 register_adapter(CimriAdapter())
 register_adapter(AmazonTrAdapter())
 register_adapter(GratisAdapter())
-register_adapter(WatsonsAdapter())
 register_adapter(RossmannAdapter())
 register_adapter(SephoraTrAdapter())
 register_adapter(EveShopAdapter())
@@ -38,13 +38,13 @@ __all__ = [
     "AmazonTrAdapter",
     "CimriAdapter",
     "EveShopAdapter",
+    "FiyatgetirAdapter",
     "GenericAdapter",
     "GratisAdapter",
     "RossmannAdapter",
     "SephoraTrAdapter",
     "SourceAdapter",
     "SourceConfigRecord",
-    "WatsonsAdapter",
     "get_adapter",
     "list_adapters",
     "register_adapter",

@@ -11,17 +11,37 @@ _STOP = {
     "tv", "smart", "inch", "inches", "in", "4k", "uhd", "led", "hd", "fhd", "the", "and", "with",
     "televizyon", "akilli", "akıllı", "ekran", "cm", "gb", "tb", "ram", "ssd", "laptop", "notebook",
     "dizustu", "dizüstü", "bilgisayar", "kulaklik", "kulaklık", "bluetooth", "wireless", "uydu", "alicili",
+    "adet", "urun", "ürün", "fiyati", "fiyatı", "en", "ucuz", "turkiye", "türkiye", "garantili",
+    "orijinal", "kargo", "bedava", "yeni", "set", "serisi",
 }
+_UNIT_TOKEN_RE = re.compile(r"^\d+(?:ml|gr|g|kg|cm|mm|m|gb|tb|mb|hz|mah|spf|in|inc|inch|saat|h|w|v|adet|li|lu|yas|p|k)$")
+_GENERIC_TECH_MODEL_TOKENS = {"ddr4", "ddr5", "wifi6", "hdmi2", "ip67", "ip68", "usb3", "typec", "rgb"}
 
 
 def _tokens(text: str) -> list[str]:
-    return [t for t in re.findall(r"[a-z0-9]+", normalized(text)) if t not in _STOP]
+    clean = (
+        normalized(text)
+        .replace("l'oréal", "loreal")
+        .replace("l’oréal", "loreal")
+        .replace("l'oreal", "loreal")
+        .replace("l’oreal", "loreal")
+        .replace("é", "e")
+        .replace("è", "e")
+        .replace("ê", "e")
+        .replace("'", "")
+        .replace("’", "")
+    )
+    clean = re.sub(r"(\d)(ml|gr|kg|cm|mm|gb|tb|mb|hz|mah|spf|in|inc|inch|adet)\b", r"\1 \2", clean)
+    return [t for t in re.findall(r"[a-z0-9]+", clean) if t not in _STOP]
 
 
 def _model_tokens(*texts: str | None) -> set[str]:
     out: set[str] = set()
     for text in texts:
-        for tok in _tokens(text or ""):
+        raw_clean = normalized(text or "").replace("'", "")
+        for tok in re.findall(r"[a-z0-9]+", raw_clean):
+            if tok in _STOP or tok in _GENERIC_TECH_MODEL_TOKENS or _UNIT_TOKEN_RE.match(tok):
+                continue
             if len(tok) >= 4 and re.search(r"\d", tok) and re.search(r"[a-z]", tok):
                 out.add(tok)
     return out
@@ -35,13 +55,20 @@ def _storage_sizes(name: str) -> set[str]:
     return {m.group(1) for m in re.finditer(r"\b(\d{2,4})\s*(?:gb|tb)\b", normalized(name))}
 
 
+def _volume_sizes(name: str) -> set[str]:
+    return {m.group(1) for m in re.finditer(r"\b(\d{1,4})\s*(?:ml|gr|g)\b", normalized(name))}
+
+
 def same_normalized_product(a: NormalizedCandidate, b: NormalizedCandidate) -> bool:
-    """True only when identifiers match reliably and key variants (screen size, storage) agree."""
+    """True only when identifiers match reliably and key variants (screen size, storage, volume) agree."""
     sa, sb = _screen_sizes(a.name), _screen_sizes(b.name)
     if sa and sb and sa != sb:
         return False
     sta, stb = _storage_sizes(a.name), _storage_sizes(b.name)
     if sta and stb and sta != stb:
+        return False
+    va, vb = _volume_sizes(a.name), _volume_sizes(b.name)
+    if va and vb and va != vb:
         return False
 
     ga = re.sub(r"\D", "", a.gtin or "")
@@ -61,7 +88,12 @@ def same_normalized_product(a: NormalizedCandidate, b: NormalizedCandidate) -> b
     ta, tb = set(_tokens(a.name)), set(_tokens(b.name))
     if not ta or not tb:
         return False
-    return (len(ta & tb) / len(ta | tb)) >= 0.80
+    jaccard = len(ta & tb) / len(ta | tb)
+    brands_match = bool(
+        a.brand and b.brand
+        and _tokens(a.brand) == _tokens(b.brand)
+    )
+    return jaccard >= (0.75 if brands_match else 0.80)
 
 
 def _spec_sig_val(val: float | str | bool | None, display: str) -> str:
@@ -108,15 +140,42 @@ def merge_normalized_candidates(items: list[NormalizedCandidate]) -> tuple[list[
                 existing_specs.add(sig)
                 target.specs.append(sp)
 
-        existing_offers = {(round(o.price_try, 2), o.seller or "", o.offer_url or o.observed_on) for o in target.offers}
+        by_seller_price: dict[tuple[str, float], int] = {
+            ((o.seller or o.source_label or "").casefold(), round(o.price_try, 2)): idx
+            for idx, o in enumerate(target.offers)
+        }
         for ov in item.offers:
-            sig = (round(ov.price_try, 2), ov.seller or "", ov.offer_url or ov.observed_on)
-            if sig not in existing_offers:
-                existing_offers.add(sig)
+            sig = ((ov.seller or ov.source_label or "").casefold(), round(ov.price_try, 2))
+            if sig not in by_seller_price:
+                by_seller_price[sig] = len(target.offers)
                 target.offers.append(ov)
-        target.offers.sort(key=lambda o: o.price_try)
+            else:
+                idx = by_seller_price[sig]
+                if ov.is_direct_retailer_url and not target.offers[idx].is_direct_retailer_url:
+                    target.offers[idx] = ov
+        target.offers.sort(key=lambda o: (o.price_try, not o.is_direct_retailer_url))
+        if not target.comparison_product_url and item.comparison_product_url:
+            target.comparison_product_url = item.comparison_product_url
+        if not target.discovery_source and item.discovery_source:
+            target.discovery_source = item.discovery_source
+        target.discovery_sources = list(dict.fromkeys([*target.discovery_sources, *item.discovery_sources]))
         if target.offers:
-            target.seller = target.offers[0].seller
+            best_offer = target.offers[0]
+            target.retailer_name = best_offer.seller
+            target.seller = best_offer.seller
+            target.retailer_product_url = best_offer.offer_url if best_offer.is_direct_retailer_url else None
+            if not target.retailer_product_url:
+                best_direct = next((o for o in target.offers if o.is_direct_retailer_url and o.offer_url), None)
+                if best_direct is not None:
+                    target.retailer_product_url = best_direct.offer_url
+                    if not target.retailer_name:
+                        target.retailer_name = best_direct.seller
+                        target.seller = best_direct.seller
+            target.product_url = target.retailer_product_url or target.comparison_product_url or target.product_url
+        elif not target.retailer_product_url and item.retailer_product_url:
+            target.retailer_product_url = item.retailer_product_url
+            target.retailer_name = target.retailer_name or item.retailer_name
+            target.seller = target.retailer_name
 
         target.source_ids = list(dict.fromkeys([*target.source_ids, *item.source_ids]))
         target.source_urls = list(dict.fromkeys([*target.source_urls, *item.source_urls]))

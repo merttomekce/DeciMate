@@ -115,19 +115,20 @@ DeciMate separates **general web scraping** (`GenericAdapter`, `scraping_strateg
 
 | Source | Adapter | Strategy | Live Status (2026-12-20) & Compliance Notes |
 | --- | --- | --- | --- |
-| Akakçe | `akakce` | `site_specific` | Operational (`HTTP 200`, category paths + `/arama/?q=` for arbitrary categories). Respects `robots.txt` parameter bans. |
-| Amazon Türkiye | `amazon_tr` | `official_api` / `site_specific` | Operational (`public_html` mode via robots-permitted `/s?k=`, dynamic `#s-refinements` filters, `/dp/<ASIN>` detail specs). Uses Creators API v1 automatically when `DECIMATE_AMAZON_CREATORS_*` secrets are configured. |
-| Gratis Türkiye | `gratis` | `site_specific` | Operational (`HTTP 200`, category `...-c-<id>` pages + Product JSON-LD detail enrichment). Never calls disallowed `/search` or `?query=`/`?brand=` params. |
-| Rossmann Türkiye | `rossmann_tr` | `site_specific` | Operational (`HTTP 200`, category pages + dynamic `?filters[...]` facets with disallowed `dir=`/`categoryId=` stripped + detail JSON-LD). |
-| Eve Shop | `eveshop_tr` | `site_specific` | Operational (`HTTP 200`, Shopify predictive search `/search/suggest.json` with 4s spacing to avoid HTML burst 429 limits). |
-| Cimri | `cimri` | `site_specific` | Access restricted (`HTTP 403` Cloudflare verification challenge; `robots.txt` also disallows `/arama` and `/api/`). Stopped without bypass. |
-| Watsons Türkiye | `watsons_tr` | `site_specific` | Access restricted (`HTTP 403` Akamai WAF on `/robots.txt`). Stopped without bypass; adapter ready if access is permitted. |
-| Sephora Türkiye | `sephora_tr` | `site_specific` | Access restricted (`HTTP 403` Akamai WAF on `/robots.txt`). Stopped without bypass; adapter ready if access is permitted. |
+| Akakçe | `akakce` | `site_specific` | Working (`HTTP 200`, category paths + `/arama/?q=` for arbitrary categories). Separates `discovery_source` from direct retailer offers & `comparison_product_url`; respects `robots.txt` parameter bans. |
+| Fiyatgetir | `fiyatgetir` | `site_specific` | Working (`HTTP 200`, robots-permitted `/Default/SearchSuggest`, `/products/<slug>`, and `/p/<slug>` detail offers/specs). Outbound `/Redirect/Market` offer links are surfaced without being crawled. |
+| Amazon Türkiye | `amazon_tr` | `official_api` / `site_specific` | Working (`public_html` mode via robots-permitted `/s?k=`, dynamic `#s-refinements` filters, `/dp/<ASIN>` detail specs). Uses Creators API v1 automatically when `DECIMATE_AMAZON_CREATORS_*` secrets are configured. |
+| Gratis Türkiye | `gratis` | `site_specific` | Working (`HTTP 200`, category `...-c-<id>` pages + Product JSON-LD detail enrichment). Never calls disallowed `/search` or `?query=`/`?brand=` params. |
+| Rossmann Türkiye | `rossmann_tr` | `site_specific` | Working (`HTTP 200`, category pages + dynamic `?filters[...]` facets with disallowed `dir=`/`categoryId=` stripped + detail JSON-LD). |
+| Eve Shop | `eveshop_tr` | `site_specific` | Working (`HTTP 200`, Shopify predictive search `/search/suggest.json` with 4s spacing to avoid HTML burst 429 limits). |
+| Cimri | `cimri` | `site_specific` | Blocked (`HTTP 403` Cloudflare verification challenge `cf-mitigated: challenge`; `robots.txt` disallows `/arama` and `/api/`). Stopped without bypass. |
+| Sephora Türkiye | `sephora_tr` | `site_specific` | Blocked (`HTTP 403` Akamai WAF on `/robots.txt` and category pages). Stopped without bypass. |
+| Watsons Türkiye | `watsons_tr` | — | Removed from active integration scope (historical SQLite records preserved, source deactivated). |
 | Custom sites | `generic` | `general` | Dynamically locates JSON-LD `SearchAction` or HTML `<form>` search endpoints without predefined category restrictions. |
 
-### Normalization, cosmetics attributes & adding new adapters
+### Normalization, provenance, pagination & adding new adapters
 
-All adapters emit `RawProductListing` records normalized into `NormalizedCandidate` and backward-compatible `Candidate` fields (`brand`, `currency`, `original_price_try`, `discount_pct`, `product_url`, `source_name`, `category`, `variants`, `availability`). Bilingual aliases in `backend/decimate_api/scraping/attributes.py` support general electronics/peripherals (`switch_type`, `keyboard_layout`, `hot_swappable`, `connectivity`) and cosmetics (`shade`, `skin_type`, `coverage`, `finish`, `product_form`, `volume`, `spf`, `ingredients`, `skin_concerns`). Missing values remain `pending` and are never treated as failures or fabricated.
+All adapters emit `RawProductListing` records normalized into `NormalizedCandidate` and backward-compatible `Candidate` fields (`discovery_source`, `discovery_sources`, `retailer_name`, `retailer_product_url`, `comparison_product_url`, `brand`, `currency`, `original_price_try`, `discount_pct`, `product_url`, `source_name`, `category`, `variants`, `availability`). Centralized defaults in `backend/decimate_api/scraping/models.py` cap discovery at `2` pages and `12` unique products per source (`45` overall per run), configurable via `source.config`. Bilingual aliases in `backend/decimate_api/scraping/attributes.py` support general electronics/peripherals (`switch_type`, `keyboard_layout`, `hot_swappable`, `connectivity`) and cosmetics (`shade`, `skin_type`, `coverage`, `finish`, `product_form`, `volume`, `spf`, `ingredients`, `skin_concerns`). Missing values remain `pending` and are never treated as failures or fabricated.
 
 To add a new website: implement the `SourceAdapter` protocol in `backend/decimate_api/scraping/adapters/<site>.py`, register it in `adapters/__init__.py`, and add it via Admin Web Scraping Management (or `DEFAULT_SOURCES` in `scraping/registry.py`). Errors classify cleanly by stage and kind (`connection_error`, `timeout`, `access_restricted`, `robots_blocked`, `empty_results`, `extraction_failure`) so one blocked site never stops other sources.
 

@@ -163,7 +163,7 @@ class CosmeticsNormalizationAndEvaluationTests(unittest.TestCase):
         self.assertEqual(cand.original_price_try, 400.0)
         self.assertEqual(cand.discount_pct, 25.0)
         self.assertEqual(cand.variants, ["110 Ivory", "120 Beige"])
-        self.assertEqual(cand.availability, "InStock")
+        self.assertEqual(cand.availability, "In stock")
 
         # Missing required finish must produce pending, NEVER incompatible/excluded!
         brief = Brief(
@@ -176,15 +176,17 @@ class CosmeticsNormalizationAndEvaluationTests(unittest.TestCase):
 
 
 class AdaptersAndIsolationTests(unittest.IsolatedAsyncioTestCase):
-    async def test_all_eight_default_sources_registered(self) -> None:
+    async def test_default_sources_registered_and_watsons_removed(self) -> None:
         adapter_keys = {m.key for m in list_adapters()}
-        for expected in ("akakce", "cimri", "amazon_tr", "gratis", "watsons_tr", "rossmann_tr", "sephora_tr", "eveshop_tr", "generic"):
+        for expected in ("akakce", "fiyatgetir", "cimri", "amazon_tr", "gratis", "rossmann_tr", "sephora_tr", "eveshop_tr", "generic"):
             self.assertIn(expected, adapter_keys)
+        self.assertNotIn("watsons_tr", adapter_keys)
         default_keys = {s["key"] for s in DEFAULT_SOURCES}
         self.assertEqual(
             default_keys,
-            {"akakce", "cimri", "amazon_tr", "gratis", "watsons_tr", "rossmann_tr", "sephora_tr", "eveshop_tr"},
+            {"akakce", "fiyatgetir", "cimri", "amazon_tr", "gratis", "rossmann_tr", "sephora_tr", "eveshop_tr"},
         )
+        self.assertNotIn("watsons_tr", default_keys)
 
     async def test_robots_403_reports_access_restricted_not_robots_blocked(self) -> None:
         def handler(req: httpx.Request) -> httpx.Response:
@@ -192,7 +194,7 @@ class AdaptersAndIsolationTests(unittest.IsolatedAsyncioTestCase):
 
         client = ScrapingHttpClient(transport=httpx.MockTransport(handler), sleep=lambda _: None)
         with self.assertRaises(AccessRestrictedError) as caught:
-            await client.get("https://www.watsons.com.tr/makyaj", allowed_hosts={"www.watsons.com.tr"})
+            await client.get("https://www.sephora.com.tr/makyaj", allowed_hosts={"www.sephora.com.tr"})
         self.assertEqual(caught.exception.status, 403)
         self.assertEqual(caught.exception.stage, "robots_check")
 
@@ -351,18 +353,17 @@ class AdaptersAndIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(e_items[0].offers[0].original_price, 600.0)
         self.assertEqual(e_items[0].availability, "InStock")
 
-        # 5. Watsons & Sephora Akamai 403 -> AccessRestrictedError
-        for key, base_url in (("watsons_tr", "https://www.watsons.com.tr"), ("sephora_tr", "https://www.sephora.com.tr")):
-            adp = get_adapter(key)
-            assert adp is not None
-            src = SourceConfigRecord(id=key, key=key, name=key, base_url=base_url, adapter=key, categories=["*"])
-            with self.assertRaises(AccessRestrictedError):
-                await adp.test_connection(client, src, category="foundation")
+        # 5. Sephora Akamai 403 -> AccessRestrictedError (Watsons removed from active registry)
+        adp = get_adapter("sephora_tr")
+        assert adp is not None
+        src = SourceConfigRecord(id="sephora_tr", key="sephora_tr", name="Sephora Türkiye", base_url="https://www.sephora.com.tr", adapter="sephora_tr", categories=["*"])
+        with self.assertRaises(AccessRestrictedError):
+            await adp.test_connection(client, src, category="foundation")
 
     async def test_multisite_failure_isolation_in_coordinator(self) -> None:
         def handler(req: httpx.Request) -> httpx.Response:
             host = req.url.host
-            if host == "www.watsons.com.tr":
+            if host == "www.sephora.com.tr":
                 return httpx.Response(403, text="Access Denied")
             if req.url.path == "/robots.txt":
                 return httpx.Response(200, text="User-agent: *\nAllow: /\n")
@@ -383,9 +384,9 @@ class AdaptersAndIsolationTests(unittest.IsolatedAsyncioTestCase):
                 rstore.start()
                 sstore = ScrapingStore(rstore.engine)
                 sstore.start()
-                # Keep only watsons (403), gratis (empty), eveshop (ok) enabled
+                # Keep only sephora_tr (403), gratis (empty), eveshop (ok) enabled
                 for s in sstore.list_sources():
-                    sstore.update_source(s.id, {"enabled": s.key in ("watsons_tr", "gratis", "eveshop_tr")})
+                    sstore.update_source(s.id, {"enabled": s.key in ("sephora_tr", "gratis", "eveshop_tr")})
 
                 state = Research(request="Foundation under 500 TL", brief=Brief(category="foundation", budget_try=500), confirmed=True)
                 rstore.create(state, "owner-1")
@@ -402,13 +403,154 @@ class AdaptersAndIsolationTests(unittest.IsolatedAsyncioTestCase):
                 assert updated is not None
                 self.assertEqual(len(updated.candidates), 1)
                 self.assertEqual(updated.candidates[0].name, "Working Foundation")
+                self.assertEqual(updated.candidates[0].discovery_source, "Eve Shop")
+                self.assertEqual(updated.candidates[0].retailer_name, "Eve Shop")
+                self.assertEqual(updated.candidates[0].availability, "In stock")
                 runs = {r["source_key"]: r["status"] for r in sstore.list_runs(research_id=state.id)}
-                self.assertEqual(runs["watsons_tr"], "restricted")
+                self.assertEqual(runs["sephora_tr"], "restricted")
                 self.assertEqual(runs["gratis"], "error")
                 self.assertEqual(runs["eveshop_tr"], "operational")
                 eve_run = next(r for r in sstore.list_runs(research_id=state.id) if r["source_key"] == "eveshop_tr")
                 self.assertGreaterEqual(len(eve_run["detail"].get("stages") or []), 7)
                 self.assertEqual(eve_run["detail"].get("products_normalized"), 1)
+            finally:
+                rstore.engine.dispose()
+
+    async def test_fiyatgetir_provenance_dedupe_and_limits(self) -> None:
+        from decimate_api.scraping.adapters.fiyatgetir import (
+            parse_fiyatgetir_category_html,
+            parse_fiyatgetir_detail_html,
+            parse_fiyatgetir_suggest,
+        )
+        from decimate_api.scraping.engine import _candidate_to_domain
+        from decimate_api.scraping.matching import merge_normalized_candidates
+        from decimate_api.scraping.models import DEFAULT_MAX_PAGES_PER_SOURCE, DEFAULT_MAX_PRODUCTS_PER_SOURCE, RawSpec
+        from decimate_api.scraping.normalize import normalize_listing
+        from decimate_api.scraping.planner import plan_discovery
+        from decimate_api.scraping.registry import SourceRow, ScrapeRunRow
+        from sqlalchemy.orm import Session
+
+        fg_src = SourceConfigRecord(id="fg1", key="fiyatgetir", name="Fiyatgetir", base_url="https://fiyatgetir.com", adapter="fiyatgetir", categories=["*"])
+        now_ts = datetime.now(UTC)
+
+        # Navbar search dropdown /p/ link must be ignored; only article.product-comparison-row extracted
+        cat_html = (
+            '<div id="O25searchResults"><a href="/p/navnoise123">Navbar Noise</a></div>'
+            '<article class="product-comparison-row catalog-comparison-row">'
+            '<a class="product-comparison-title" href="/p/razerbwv4?comparisonOffers=true">Razer BlackWidow V4 X</a>'
+            '<img class="product-comparison-image" src="https://cdn.fiyatgetir.com/kb.webp" />'
+            '<div class="product-comparison-offers">'
+            '<div class="product-comparison-offer">'
+            '<div class="product-comparison-offer-label">Stokta</div>'
+            '<div class="product-comparison-price">1.899,00TL</div>'
+            '<a class="product-comparison-market" href="/Redirect/Market?productId=1&amp;marketId=5">'
+            '<img class="product-comparison-market-logo" src="/logos/pazarama.png" alt="Pazarama" />'
+            '</a></div></div></article>'
+        )
+        grid = parse_fiyatgetir_category_html(cat_html, base="https://fiyatgetir.com", page_url="https://fiyatgetir.com/products/klavye", source=fg_src, retrieved_at=now_ts, category_hint="mechanical keyboard")
+        self.assertEqual(len(grid), 1)
+        self.assertEqual(grid[0].url, "https://fiyatgetir.com/p/razerbwv4")
+        self.assertEqual(grid[0].offers[0].seller, "Pazarama")
+        self.assertEqual(grid[0].offers[0].url, "https://fiyatgetir.com/Redirect/Market?productId=1&marketId=5")
+
+        det_html = (
+            '<h1>Razer BlackWidow V4 X RZ03-04701200-R3L1</h1>'
+            '<li class="pl-item" data-offer-market="Pazarama" data-offer-price="1899"><a href="/Redirect/Market?productId=1">Go</a></li>'
+            '<li class="pl-item" data-offer-market="Teknosa" data-offer-price="2109"><a href="/Redirect/Market?productId=2">Go</a></li>'
+            '<table class="product-specification__table"><tr><th>Marka</th><td>Razer</td></tr>'
+            '<tr><th>Stok Durumu</th><td>Stokta +10</td></tr>'
+            '<tr><th>Bağlantı</th><td>Kablolu</td></tr></table>'
+        )
+        det = parse_fiyatgetir_detail_html(det_html, base="https://fiyatgetir.com", page_url="https://fiyatgetir.com/p/razerbwv4", source=fg_src, retrieved_at=now_ts, fallback=grid[0])
+        assert det is not None
+        norm_fg = normalize_listing(det, "fg1")
+        self.assertEqual(norm_fg.discovery_source, "Fiyatgetir")
+        self.assertEqual(norm_fg.retailer_name, "Pazarama")
+        self.assertEqual(norm_fg.retailer_product_url, "https://fiyatgetir.com/Redirect/Market?productId=1")
+        self.assertEqual(norm_fg.comparison_product_url, "https://fiyatgetir.com/p/razerbwv4")
+        self.assertEqual(norm_fg.availability, "In stock")
+
+        # Suggest JSON parsing
+        s_prods, s_cats = parse_fiyatgetir_suggest(
+            {"categories": [{"name": "Mekanik Klavye", "url": "/products/klavye-k58031-mekanik-klavye"}], "products": [{"name": "Test KB", "url": "/p/testkb", "price": 1200}]},
+            base="https://fiyatgetir.com",
+            page_url="https://fiyatgetir.com/Default/SearchSuggest?q=test",
+            source=fg_src,
+            retrieved_at=now_ts,
+            category_hint="mechanical keyboard",
+        )
+        self.assertEqual(len(s_prods), 1)
+        self.assertEqual(len(s_cats), 1)
+
+        # Akakce provenance separation + schema.org availability cleanup + noisy spec dropping
+        ak_raw = RawProductListing(
+            source_key="akakce",
+            source_name="Akakçe",
+            name="Razer BlackWidow V4 X Mechanical Gaming Keyboard",
+            url="https://www.akakce.com/klavye/en-ucuz-razer-blackwidow-v4-x,123.html",
+            page_url="https://www.akakce.com/klavye/en-ucuz-razer-blackwidow-v4-x,123.html",
+            brand="Razer",
+            model_code="RZ03-04701200-R3L1",
+            availability="https://schema.org/InStock",
+            specs=[
+                RawSpec(label="Veri Kategorisi İşleme Amaçları", value="Cookie consent notice"),
+                RawSpec(label="Availability", value="https://schema.org/InStock"),
+            ],
+            offers=[RawOffer(price=1869.0, seller="Gaming.Gen.TR", url="https://www.gaming.gen.tr/urun/506051/")],
+            retrieved_at=now_ts,
+            aggregator=True,
+        )
+        ak_norm = normalize_listing(ak_raw, "ak1")
+        self.assertEqual(ak_norm.discovery_source, "Akakçe")
+        self.assertEqual(ak_norm.retailer_name, "Gaming.Gen.TR")
+        self.assertEqual(ak_norm.retailer_product_url, "https://www.gaming.gen.tr/urun/506051/")
+        self.assertEqual(ak_norm.comparison_product_url, "https://www.akakce.com/klavye/en-ucuz-razer-blackwidow-v4-x,123.html")
+        self.assertEqual(ak_norm.availability, "In stock")
+        self.assertEqual(len(ak_norm.unmapped), 0)
+
+        merged, dupes, _ = merge_normalized_candidates([norm_fg, ak_norm])
+        self.assertEqual(len(merged), 1)
+        self.assertEqual(dupes, 1)
+        dom = _candidate_to_domain(merged[0])
+        self.assertEqual(dom.retailer_name, "Gaming.Gen.TR")
+        self.assertEqual(dom.retailer_product_url, "https://www.gaming.gen.tr/urun/506051/")
+        self.assertCountEqual(dom.discovery_sources, ["Fiyatgetir", "Akakçe"])
+        self.assertEqual(dom.availability, "In stock")
+
+        # Cosmetics 30ml vs 30 ml deduplication & 30 ml vs 100 ml variant guard
+        c1 = normalize_listing(RawProductListing(source_key="gratis", source_name="Gratis Türkiye", name="L'Oréal Paris True Match Fondöten 30ml", brand="L'Oreal Paris", url="https://www.gratis.com/p-1", page_url="https://www.gratis.com/p-1", offers=[RawOffer(price=499.0)], retrieved_at=now_ts), "g")
+        c2 = normalize_listing(RawProductListing(source_key="rossmann_tr", source_name="Rossmann Türkiye", name="L'Oreal Paris True Match Fondöten 30 ml", brand="L'Oreal Paris", url="https://www.rossmann.com.tr/p-2", page_url="https://www.rossmann.com.tr/p-2", offers=[RawOffer(price=519.0)], retrieved_at=now_ts), "r")
+        c3 = normalize_listing(RawProductListing(source_key="eveshop_tr", source_name="Eve Shop", name="L'Oreal Paris True Match Fondöten 100 ml", brand="L'Oreal Paris", url="https://www.eveshop.com.tr/p-3", page_url="https://www.eveshop.com.tr/p-3", offers=[RawOffer(price=999.0)], retrieved_at=now_ts), "e")
+        c_merged, c_dupes, _ = merge_normalized_candidates([c1, c2, c3])
+        self.assertEqual(len(c_merged), 2)
+        self.assertEqual(c_dupes, 1)
+
+        # Centralized planner caps
+        plan = plan_discovery(Brief(category="mechanical keyboard"), [fg_src])
+        self.assertEqual(plan.steps[0].max_pages, DEFAULT_MAX_PAGES_PER_SOURCE)
+        self.assertEqual(plan.steps[0].max_products, DEFAULT_MAX_PRODUCTS_PER_SOURCE)
+
+        # Legacy Watsons row deactivated on start() without deleting ScrapeRunRow history
+        with tempfile.TemporaryDirectory() as tmp:
+            rstore = ResearchStore(Path(tmp) / "watsons_hist.sqlite3")
+            try:
+                rstore.start()
+                sstore = ScrapingStore(rstore.engine)
+                sstore.start()
+                with Session(rstore.engine) as db:
+                    db.add(SourceRow(id="w-old", key="watsons_tr", name="Watsons Türkiye", base_url="https://www.watsons.com.tr", adapter="watsons_tr", enabled=True, categories=["*"], access_method="structured_html", config={}, notes="", is_default=True, availability="restricted", last_test_report={}, created_at=now_ts, updated_at=now_ts))
+                    db.add(ScrapeRunRow(id="run-hist-1", job_id=None, research_id="res-old", source_id="w-old", source_key="watsons_tr", purpose="research", status="restricted", method="category_listing", requests_made=1, products_discovered=0, products_extracted=0, extraction_failures=1, validation_summary={}, detail={}, error="HTTP 403", started_at=now_ts, finished_at=now_ts))
+                    db.commit()
+                sstore.start()
+                active_keys = {s.key for s in sstore.list_sources()}
+                self.assertNotIn("watsons_tr", active_keys)
+                self.assertIn("fiyatgetir", active_keys)
+                with Session(rstore.engine) as db:
+                    w_row = db.get(SourceRow, "w-old")
+                    assert w_row is not None
+                    self.assertFalse(w_row.enabled)
+                    self.assertFalse(w_row.is_default)
+                    self.assertIsNotNone(db.get(ScrapeRunRow, "run-hist-1"))
             finally:
                 rstore.engine.dispose()
 

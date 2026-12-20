@@ -105,8 +105,9 @@ class AkakceAdapter:
         requires_credentials=False,
         default_config={
             "min_interval": 3.0,
-            "max_pages": 1,
-            "detail_limit": 5,
+            "max_pages": 2,
+            "max_products": 12,
+            "detail_limit": 8,
             "category_paths": DEFAULT_CATEGORY_PATHS,
         },
     )
@@ -127,8 +128,8 @@ class AkakceAdapter:
     ) -> SourcePlanStep | None:
         cfg = source.config or {}
         cat_paths = {**DEFAULT_CATEGORY_PATHS, **(cfg.get("category_paths") or {})}
-        max_pages = max(1, min(int(cfg.get("max_pages", 1)), 2))
-        d_limit = max(1, min(int(cfg.get("detail_limit", detail_limit)), 8))
+        max_pages = max(1, min(int(cfg.get("max_pages", 2)), 2))
+        d_limit = max(1, min(int(cfg.get("detail_limit", max(detail_limit, 8))), 10))
         filters = {"budget_try": brief.budget_try, "min_screen_inches": brief.min_screen_inches}
         path = cat_paths.get(brief.category)
         if path:
@@ -207,8 +208,16 @@ class AkakceAdapter:
 
         listings: list[RawProductListing] = []
         seen_urls: set[str] = set()
-        for url in urls:
-            res = await client.get(url, allowed_hosts=hosts, min_interval=min_interval, budget=budget)
+        for page_idx, url in enumerate(urls[: step.max_pages]):
+            if len(listings) >= step.max_products * 2:
+                break
+            try:
+                res = await client.get(url, allowed_hosts=hosts, min_interval=min_interval, budget=budget)
+            except (BudgetExceededError, RobotsDisallowedError, NetworkFetchError, AccessRestrictedError) as exc:
+                if page_idx == 0:
+                    raise
+                notes.append(f"Skipped page {page_idx + 1} ({url}): {exc}")
+                break
             objs = extract_jsonld_objects(res.text)
             found = listings_from_itemlist(
                 objs,

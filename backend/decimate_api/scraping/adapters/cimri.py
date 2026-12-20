@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
+from ...budget_intent import normalized
 from ...research_models import Brief
 from ..html_parse import extract_jsonld_objects, extract_next_data, extract_product_cards, parse_price_try
 from ..http import AccessRestrictedError, BudgetExceededError, NetworkFetchError, RequestBudget, RobotsDisallowedError, ScrapingHttpClient
@@ -27,14 +28,20 @@ from .base import (
 DEFAULT_CATEGORY_PATHS: dict[str, str] = {
     "television": "/televizyon",
     "laptop": "/dizustu-bilgisayar",
+    "gaming laptop": "/oyun-bilgisayari",
     "smartphone": "/cep-telefonlari",
     "headphones": "/kulaklik",
+    "wireless headphones": "/bluetooth-kulaklik",
+    "kablosuz kulaklık": "/bluetooth-kulaklik",
+    "bluetooth headphones": "/bluetooth-kulaklik",
     "monitor": "/monitor",
     "keyboard": "/klavye",
     "mechanical keyboard": "/klavye",
     "gaming keyboard": "/oyuncu-klavyesi",
     "mouse": "/mouse",
     "wireless mouse": "/mouse",
+    "coffee machine": "/kahve-makinesi",
+    "office chair": "/ofis-koltugu",
     "foundation": "/fondoten",
     "fondöten": "/fondoten",
     "mascara": "/maskara",
@@ -56,6 +63,20 @@ DEFAULT_CATEGORY_PATHS: dict[str, str] = {
 }
 
 
+def _resolve_category_path(category: str, queries: list[str], cat_paths: dict[str, str]) -> str | None:
+    keys = [category, *queries]
+    for k in keys:
+        kn = normalized(k).strip()
+        if kn in cat_paths:
+            return cat_paths[kn]
+    for k in keys:
+        kn = normalized(k).strip()
+        for map_key, path in cat_paths.items():
+            if len(map_key) >= 4 and (map_key in kn or kn in map_key):
+                return path
+    return None
+
+
 def _walk_next(node: Any, *, base: str, page_url: str, source: SourceConfigRecord, retrieved_at: Any, out: list[RawProductListing], seen: set[str]) -> None:
     if isinstance(node, dict):
         title = node.get("title") or node.get("name") or node.get("productTitle")
@@ -72,6 +93,10 @@ def _walk_next(node: Any, *, base: str, page_url: str, source: SourceConfigRecor
                     for sp in (node.get("specs") or [])
                     if isinstance(sp, dict) and sp.get("name") and sp.get("value") is not None
                 ]
+                merchant = node.get("merchantName") or node.get("seller") or node.get("storeName")
+                seller = str(merchant).strip() if isinstance(merchant, str) and merchant.strip() else None
+                ext_url = node.get("merchantUrl") or node.get("offerUrl") or node.get("redirectUrl")
+                offer_url = str(ext_url).strip() if isinstance(ext_url, str) and ext_url.startswith(("http://", "https://")) else abs_u
                 out.append(
                     RawProductListing(
                         source_key=source.key,
@@ -82,7 +107,7 @@ def _walk_next(node: Any, *, base: str, page_url: str, source: SourceConfigRecor
                         image_url=img_u,
                         brand=str(node["brandName"]).strip() if isinstance(node.get("brandName"), str) else None,
                         specs=specs,
-                        offers=[RawOffer(price=price, currency="TRY", url=abs_u)],
+                        offers=[RawOffer(price=price, currency="TRY", seller=seller, url=offer_url)],
                         retrieved_at=retrieved_at,
                         detail_level="listing",
                         aggregator=True,
@@ -162,9 +187,10 @@ class CimriAdapter:
     ) -> SourcePlanStep | None:
         cfg = source.config or {}
         cat_paths = {**DEFAULT_CATEGORY_PATHS, **(cfg.get("category_paths") or {})}
-        path = cat_paths.get(brief.category)
+        path = _resolve_category_path(brief.category, queries, cat_paths)
         if not path:
             return None
+        max_pages = max(1, min(int(cfg.get("max_pages", 2)), 2))
         return SourcePlanStep(
             source_key=source.key,
             adapter=self.meta.key,
@@ -173,7 +199,7 @@ class CimriAdapter:
             paths=[path],
             queries=queries[:2],
             filters={"budget_try": brief.budget_try, "min_screen_inches": brief.min_screen_inches},
-            max_pages=1,
+            max_pages=max_pages,
             detail_limit=min(detail_limit, int(cfg.get("detail_limit", 4))),
         )
 
@@ -192,6 +218,14 @@ class CimriAdapter:
             url = urljoin(base + "/", path.lstrip("/"))
             res = await client.get(url, allowed_hosts=self.allowed_hosts(source), min_interval=min_interval, budget=budget)
             listings.extend(_extract_cimri(res.text, base=base, page_url=res.final_url, source=source, retrieved_at=res.retrieved_at))
+            if step.max_pages >= 2 and len(listings) < step.max_products and hasattr(client, "can_fetch"):
+                page2 = f"{url}?page=2"
+                if await client.can_fetch(page2, allowed_hosts=self.allowed_hosts(source)):
+                    try:
+                        res2 = await client.get(page2, allowed_hosts=self.allowed_hosts(source), min_interval=min_interval, budget=budget)
+                        listings.extend(_extract_cimri(res2.text, base=base, page_url=res2.final_url, source=source, retrieved_at=res2.retrieved_at))
+                    except (BudgetExceededError, RobotsDisallowedError, NetworkFetchError, AccessRestrictedError):
+                        break
         notes = [] if listings else ["Category page returned HTTP 200 without extractable product cards."]
         by_url = {item.url: item for item in listings}
         top = rank_listings_for_brief(listings, step.filters.get("budget_try"),

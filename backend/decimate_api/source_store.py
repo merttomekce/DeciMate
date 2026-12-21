@@ -11,9 +11,10 @@ from sqlalchemy.orm import Session
 from pydantic import ValidationError
 
 from .research_models import Research, SourceDocument, SourcePassage, now
+from .scraping.amazon_identity import conflicting_asin
 
 LIVE_MAX_AGE = {"offer": timedelta(days=1), "specification": timedelta(days=30),
-                "review": timedelta(days=30)}
+                "review": timedelta(days=30), "rating": timedelta(days=30)}
 
 
 def current_source(kind: str, mode: str, checked_at: datetime | str) -> bool:
@@ -58,6 +59,8 @@ def record_documents(session: Session | Connection, research: Research, sources:
     for candidate_id, source in sources:
         if not research.confirmed or models.get(candidate_id) != source.model_code:
             raise ValueError("Source requires a confirmed brief and an exact candidate model match.")
+        if source.kind in {"rating", "review"} and conflicting_asin(source.model_code, str(source.source_url)):
+            continue
         row = source.model_dump(mode="json")
         row.update(research_id=research.id, candidate_id=candidate_id)
         document_id = sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
@@ -111,6 +114,7 @@ def read_passages(session: Session, research_id: str, model_code: str,
     ).order_by(documents.c.id, passages.c.position)
     return [passage for row in session.execute(statement).mappings()
             if current_source(row["kind"], row["mode"], row["checked_at"])
+            and not (row["kind"] in {"rating", "review"} and conflicting_asin(model_code, row["source_url"]))
             for passage in [SourcePassage.model_validate(row)]]
 
 

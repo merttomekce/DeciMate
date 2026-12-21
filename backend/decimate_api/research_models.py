@@ -190,7 +190,7 @@ class RequirementEvaluation(BaseModel):
 class SourceDocument(BaseModel):
     source_url: HttpUrl
     model_code: ShortText
-    kind: Literal["review", "offer", "specification"]
+    kind: Literal["review", "rating", "offer", "specification"]
     mode: Literal["fixture", "manual", "live"]
     checked_at: AwareDatetime
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -202,7 +202,7 @@ class SourcePassage(BaseModel):
     candidate_id: str
     model_code: str
     source_url: HttpUrl
-    kind: Literal["review", "offer", "specification"]
+    kind: Literal["review", "rating", "offer", "specification"]
     mode: Literal["fixture", "manual", "live"]
     checked_at: AwareDatetime
     position: int

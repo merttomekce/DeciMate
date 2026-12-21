@@ -18,7 +18,6 @@ function active(role: ModelRole) {
   return sessions[role];
 }
 
-export const hasPrimary = () => !!active("primary");
 
 function endpoint(raw: string) {
   const url = new URL(raw);
@@ -123,6 +122,10 @@ async function run(input: ModelInput, action: string, payload: Record<string, un
       payload: photo && input.mode === "local" ? {} : payload,
       cloud: input.mode === "cloud" ? input : undefined}, signal, stream);
     if (!step.call) return step;
+    if (action === "needs-reply" && step.reviews && step.reviews_signature) {
+      reviews = step.reviews;
+      reviewsSignature = step.reviews_signature;
+    }
     if (input.mode !== "local" || answers.length >= 24) throw new Error("The model call limit was reached.");
     report?.({current: "Waiting for your local model", steps});
     const reply = await local(input, step.call, photo, signal);

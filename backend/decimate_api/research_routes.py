@@ -79,7 +79,7 @@ def research_router(
         if not state.confirmed or not candidate.model_code:
             raise HTTPException(409, "Confirm the brief and supply an exact candidate model code.")
         try:
-            reviews = extract_reviews(page, candidate.model_code)
+            reviews = extract_reviews(page, candidate.model_code, candidate.variants)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         if not reviews:
@@ -104,7 +104,7 @@ def research_router(
     def search(research_id: str, owner: Owner, model_code: str, q: str = Query(min_length=1, max_length=500),
                limit: int = Query(default=5, ge=1, le=20),
                method: Literal["bm25", "semantic"] = "bm25",
-               kind: Literal["review", "offer", "specification"] | None = None) -> list[SourcePassage]:
+               kind: Literal["review", "rating", "offer", "specification"] | None = None) -> list[SourcePassage]:
         if method == "semantic":
             if semantic_search is None:
                 raise HTTPException(503, "Configure DECIMATE_EMBEDDING_DIR to enable semantic retrieval.")

@@ -6,6 +6,7 @@ import re
 
 from ..budget_intent import normalized
 from .models import NormalizedCandidate
+from .amazon_identity import amazon_asin
 
 _STOP = {
     "tv", "smart", "inch", "inches", "in", "4k", "uhd", "led", "hd", "fhd", "the", "and", "with",
@@ -61,6 +62,11 @@ def _volume_sizes(name: str) -> set[str]:
 
 def same_normalized_product(a: NormalizedCandidate, b: NormalizedCandidate) -> bool:
     """True only when identifiers match reliably and key variants (screen size, storage, volume) agree."""
+    # A shared series/CPU token cannot override two distinct Amazon product IDs.
+    a_asins = {code for url in [a.product_url, *a.source_urls] if (code := amazon_asin(url))}
+    b_asins = {code for url in [b.product_url, *b.source_urls] if (code := amazon_asin(url))}
+    if a_asins and b_asins and a_asins != b_asins:
+        return False
     sa, sb = _screen_sizes(a.name), _screen_sizes(b.name)
     if sa and sb and sa != sb:
         return False
@@ -187,6 +193,7 @@ def merge_normalized_candidates(items: list[NormalizedCandidate]) -> tuple[list[
         target.detail_checked_hosts = list(dict.fromkeys([*target.detail_checked_hosts,
                                                           *item.detail_checked_hosts]))
         target.unmapped.extend(item.unmapped)
+        target.ratings.extend(item.ratings)
         existing_reviews = {" ".join(r.text.split()).casefold() for r in target.reviews}
         for review in item.reviews:
             r_norm = " ".join(review.text.split()).casefold()

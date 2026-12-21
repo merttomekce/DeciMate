@@ -313,8 +313,18 @@ def normalize_listing(raw: RawProductListing, source_id: str) -> NormalizedCandi
         else None
     )
 
+    ratings = []
+    if model_code and raw.average_rating is not None and 0 < raw.average_rating <= 5:
+        count = f" ({raw.review_count} rating{'s' if raw.review_count != 1 else ''})" if raw.review_count is not None else ""
+        ratings.append(SourceDocument(
+            source_url=raw.url or raw.page_url, model_code=model_code, kind="rating",
+            mode="live", checked_at=raw.retrieved_at,
+            text=f"{raw.source_name} · {raw.name} [{model_code}] · Average customer rating "
+                 f"(ortalama kullanıcı puanı): {raw.average_rating:g}/5{count}.",
+        ))
     reviews = [SourceDocument(source_url=review.url, model_code=model_code or review.model_code or raw.name,
-                              kind="review", mode="live", checked_at=raw.retrieved_at, text=review.text)
+                              kind="review", mode="live", checked_at=review.checked_at or raw.retrieved_at,
+                              text=review.text)
                for review in deduped_reviews]
     return NormalizedCandidate(
         name=raw.name,
@@ -337,6 +347,7 @@ def normalize_listing(raw: RawProductListing, source_id: str) -> NormalizedCandi
         source_ids=[raw.source_key],
         source_urls=urls,
         offers=offers,
+        ratings=ratings,
         reviews=reviews,
         collected_reviews=deduped_reviews,
         average_review_rating=avg_rating,

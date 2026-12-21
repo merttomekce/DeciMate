@@ -45,6 +45,7 @@ class RawReview(BaseModel):
     date: str | None = None
     title: str | None = None
     verified_purchase: bool | None = None
+    checked_at: datetime | None = None
 
 
 class RawProductListing(BaseModel):
@@ -163,6 +164,7 @@ class NormalizedCandidate(BaseModel):
     source_ids: list[str] = Field(default_factory=list)
     source_urls: list[str] = Field(default_factory=list)
     offers: list[NormalizedOffer] = Field(default_factory=list)
+    ratings: list[SourceDocument] = Field(default_factory=list)
     reviews: list[SourceDocument] = Field(default_factory=list)
     collected_reviews: list[RawReview] = Field(default_factory=list)
     review_summary: str | None = None

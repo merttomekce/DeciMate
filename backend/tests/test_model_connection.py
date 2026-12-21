@@ -21,12 +21,80 @@ from decimate_api.research_adapters import DemoBriefInterpreter, FixtureCatalog
 from decimate_api.research_models import Brief, Candidate, Evidence, Research, SourceDocument, now
 from decimate_api.research_routes import research_router
 from decimate_api.research_store import ResearchStore
+from decimate_api.scraping.engine import DiscoveryCoordinator
+from decimate_api.scraping.http import ScrapingHttpClient
+from decimate_api.scraping.registry import ScrapingStore
 
 BASE = "/api/agent-model"
 TEST_KEY = "dummy-key-never-persist"
 
 
 class ModelConnectionTest(TestCase):
+    def test_review_tool_retrieves_fetches_and_persists_only_selected_product(self):
+        asin = "B0AMZTV055"
+        url = f"https://www.amazon.com.tr/dp/{asin}"
+        tv = Candidate(id="tv", name="LG TV", model_code=asin, product_url=url, evidence=[], note="",
+                       average_review_rating=4.4, review_count=42)
+        other = Candidate(id="other", name="Other TV", model_code="OTHER55", evidence=[], note="")
+        state = Research(request="A TV", confirmed=True, researched=True, mode="model",
+                         brief=Brief(category="television"), candidates=[tv, other])
+        self.store.create(state)
+        self.store.save(state, 1, sources=[
+            (tv.id, SourceDocument(kind="rating", mode="live", model_code=asin, checked_at=now(),
+                                   source_url=url, text="Average rating: 4.4/5 (42 ratings)")),
+            (other.id, SourceDocument(kind="review", mode="live", model_code=other.model_code, checked_at=now(),
+                                      source_url="https://shop.example/r", text="Unrelated complaint")),
+        ])
+        calls, pages = [], []
+
+        def amazon(request):
+            pages.append(request.url.path)
+            if request.url.path == "/robots.txt":
+                return httpx.Response(200, text="User-agent: *\nAllow: /")
+            if "/dp/" in request.url.path:
+                return httpx.Response(200, text='<span id="acrCustomerReviewText">(42)</span>')
+            return httpx.Response(200, text='<li id="R123" data-hook="review">'
+                                  '<span data-hook="review-body">Ekran çok parlak.</span></li>')
+
+        async def complete(connection, system, prompt, *, max_tokens):
+            data = json.loads(prompt)
+            calls.append(data)
+            if system.startswith("You summarize"):
+                return json.dumps({"products": [{"index": 0, "overall_review_sentiment": "positive",
+                                                  "review_summary": "A buyer praises screen brightness.",
+                                                  "confidence": 0.9}]})
+            if data["specialist_analysis_requested"]:
+                hit = next(p for p in data["retrieved_sources"] if p["kind"] == "review")
+                return json.dumps({"intent": "advice", "response": "Ekranı parlak bulunmuş.", "source_ids": [hit["passage_id"]]})
+            return json.dumps({"intent": "reviews", "candidate_ids": ["tv", "tv", "unknown"]})
+
+        registry = ScrapingStore(self.store.engine)
+        registry.start()
+        coordinator = DiscoveryCoordinator(self.store, registry, http_client_factory=lambda:
+            ScrapingHttpClient(transport=httpx.MockTransport(amazon), sleep=lambda _: None))
+        app = FastAPI()
+        app.include_router(agent_model_router(self.store, self.accounts, gateway=SimpleNamespace(complete=complete),
+                                              coordinator=coordinator, sessions=self.sessions))
+        self.client.post(f"{BASE}/session", json={
+            "mode": "local", "base_url": "http://localhost:8001/v1", "model": "test-model",
+        })
+        with TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000)) as client:
+            client.cookies.update(self.client.cookies)
+            for turn in range(2):
+                response = client.post(f"{BASE}/research/{state.id}/needs-reply", json={
+                    "turn_count": turn, "answer": f"{asin} kullanıcı yorumlarını özetle",
+                })
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertIn("#R123", response.json()["needs_turns"][-1]["response"])
+        self.assertEqual(pages, ["/robots.txt", f"/dp/{asin}", f"/product-reviews/{asin}"])
+        self.assertEqual(calls[0]["retrieved_sources"][0]["kind"], "rating")
+        self.assertEqual(calls[1]["products"][0]["reviews"][0]["text"], "Ekran çok parlak.")
+        self.assertNotIn("Unrelated complaint", str(calls))
+        saved = self.store.get(state.id)[0]
+        self.assertIn("screen brightness", saved.candidates[0].review_summary)
+        self.assertIsNone(saved.candidates[1].review_summary)
+        self.assertEqual(self.store.document_counts(state.id)["tv"], {"rating": 1, "review": 1})
+
     def test_chat_receives_price_and_screen_sources_from_live_scan(self) -> None:
         checked = now()
         candidate = Candidate(id="tcl", name="TCL 55P7L", model_code="55P7L", note="", evidence=[

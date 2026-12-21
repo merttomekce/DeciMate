@@ -81,11 +81,7 @@ def discovery_user_router(
         loaded = store.get(research_id, owner)
         if loaded is None:
             raise HTTPException(404, "Research session not found.")
-        result = _build_comparison(loaded[0])
-        counts = store.document_counts(research_id)
-        for candidate in result["candidates"]:
-            candidate["review_documents"] = counts.get(candidate["id"], {}).get("review", 0)
-        return result
+        return _build_comparison(loaded[0])
 
     @router.post("/{research_id}/candidates/{candidate_id}/evidence")
     async def provide_candidate_evidence(

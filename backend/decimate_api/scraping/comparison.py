@@ -92,25 +92,22 @@ def build_comparison(research: Research) -> dict[str, Any]:
             "cells": scr_cells,
         })
 
-    # Customer review insights (kept strictly separate from verified technical specifications)
-    if any(c.review_summary or c.average_review_rating is not None for c in selected):
-        rev_cells: dict[str, Any] = {}
+    if any(c.average_review_rating is not None for c in selected):
+        rating_cells = {}
         for c in selected:
-            if c.review_summary:
-                prefix = f"{c.average_review_rating:g}/5 · " if c.average_review_rating is not None else ""
-                cnt = f" ({c.review_count} reviews)" if c.review_count else ""
-                sent = f"{(c.overall_review_sentiment or '').capitalize()}{cnt}: " if c.overall_review_sentiment else ""
-                rev_cells[c.id] = _cell(f"{prefix}{sent}{c.review_summary}"[:240], "inferred")
-            elif c.average_review_rating is not None:
-                cnt = f" ({c.review_count} ratings)" if c.review_count else ""
-                rev_cells[c.id] = _cell(f"{c.average_review_rating:g}/5{cnt} — no written review text", "inferred")
-            else:
-                rev_cells[c.id] = _cell("No public reviews", "unavailable")
+            if c.average_review_rating is None:
+                rating_cells[c.id] = _cell("Unavailable", "unavailable")
+                continue
+            display = f"{c.average_review_rating:g}/5"
+            if c.review_count:
+                unit = "rating" if c.review_count == 1 else "ratings"
+                display += f" ({c.review_count:,} {unit})"
+            rating_cells[c.id] = _cell(display, "unverified")
         rows.append({
-            "key": "customer_reviews",
-            "label": "Customer reviews",
-            "has_difference": len({v["display"] for v in rev_cells.values()}) > 1,
-            "cells": rev_cells,
+            "key": "rating",
+            "label": "Rating",
+            "has_difference": len({v["display"] for v in rating_cells.values()}) > 1,
+            "cells": rating_cells,
         })
 
     # Dynamic category & brief attributes

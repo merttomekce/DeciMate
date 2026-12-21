@@ -458,7 +458,7 @@ def rank_listings_for_brief(
 
     def _score(item: RawProductListing) -> tuple[int, float]:
         score = 0
-        if item.url and item.url != item.page_url:
+        if item.url and (item.url != item.page_url or item.detail_level == "detail"):
             score += 20
         prices = [o.price for o in item.offers if o.price is not None]
         best_p = min(prices) if prices else None

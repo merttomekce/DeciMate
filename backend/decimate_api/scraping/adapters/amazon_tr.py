@@ -12,7 +12,7 @@ from urllib.parse import quote_plus, urljoin, urlparse
 
 from ...research_models import Brief
 from ..filters import apply_discovered_filters, discover_page_filters
-from ..html_parse import parse_price_try, strip_shipping_and_installment_text
+from ..html_parse import extract_jsonld_objects, parse_price_try, strip_shipping_and_installment_text
 from ..http import (
     AccessRestrictedError,
     BudgetExceededError,
@@ -22,12 +22,15 @@ from ..http import (
     RobotsDisallowedError,
     ScrapingHttpClient,
 )
-from ..models import RawOffer, RawProductListing, RawReview, RawSpec, SourcePlanStep
+from ..models import RawOffer, RawProductListing, RawSpec, SourcePlanStep
+from .amazon_reviews import extract_cards, parse_rating
+from ..amazon_identity import product_asin
 from .base import (
     AdapterMetadata,
     SourceConfigRecord,
     extract_html_table_specs,
     extract_key_value_text_specs,
+    listing_from_product_dict,
     rank_listings_for_brief,
 )
 
@@ -144,32 +147,8 @@ _VAR_SPAN_RE = re.compile(r'id="variation_(?:color|size|style)_name"[^>]*>.*?<sp
 _ACR_POPOVER_RE = re.compile(r'id="acrPopover"[^>]*title="([^"]+)"', re.I)
 _RATING_OUT_OF_RE = re.compile(r'data-hook="rating-out-of-text"[^>]*>(.*?)</span>', re.I | re.S)
 _ACR_COUNT_RE = re.compile(r'id="acrCustomerReviewText"[^>]*>(.*?)</span>', re.I | re.S)
-_REVIEW_BLOCK_RE = re.compile(
-    r'<(?:div|li)[^>]+data-hook="(?:review|mobley-review-content)"[^>]*>(.*?)(?=<(?:div|li)[^>]+data-hook="(?:review|mobley-review-content)"|id="reviews-medley-footer"|</ol>|</body>)',
-    re.I | re.S,
-)
-_REVIEW_BODY_RE = re.compile(r'data-hook="(?:review-body|review-collapsed)"[^>]*>(.*?)</div>', re.I | re.S)
-_REVIEW_STAR_RE = re.compile(r'data-hook="(?:review-star-rating|cmps-review-star-rating)"[^>]*>(.*?)</i>', re.I | re.S)
-_REVIEW_TITLE_RE = re.compile(r'data-hook="review-title"[^>]*>(.*?)</(?:a|span)>', re.I | re.S)
-_REVIEW_DATE_RE = re.compile(r'data-hook="review-date"[^>]*>(.*?)</span>', re.I | re.S)
-_REVIEW_FORMAT_RE = re.compile(r'data-hook="format-strip[^"]*"[^>]*>(.*?)</(?:a|span)>', re.I | re.S)
-_REVIEW_AVP_RE = re.compile(r'data-hook="avp-badge[^"]*"', re.I)
-
-
-def _parse_amazon_rating(raw_text: str | None) -> float | None:
-    if not raw_text:
-        return None
-    clean = _clean_text(raw_text)
-    m_tr = re.search(r"(\d+(?:[.,]\d+)?)\s*$", clean)
-    m_en = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:out of|üzerinden|/)\s*5", clean, re.I)
-    m = m_en or re.search(r"üzerinden\s*(\d+(?:[.,]\d+)?)", clean, re.I) or m_tr
-    if not m:
-        return None
-    try:
-        val = float(m.group(1).replace(",", "."))
-        return round(val, 2) if 0 < val <= 5.0 else None
-    except ValueError:
-        return None
+_CARD_RATING_RE = re.compile(r'class="a-icon-alt">([^<]*(?:üzerinden|out of)[^<]*)<', re.I)
+_CARD_COUNT_RE = re.compile(r'aria-label="([\d.,]+)\s+(?:derecelendirme|ratings?|yorumlar?)"', re.I)
 
 
 def _parse_amazon_review_count(raw_text: str | None) -> int | None:
@@ -180,25 +159,6 @@ def _parse_amazon_review_count(raw_text: str | None) -> int | None:
         return None
     val = int(digits)
     return val if val >= 0 else None
-
-
-def _amazon_format_conflicts(format_text: str, active_variants: list[str]) -> bool:
-    if not format_text or not active_variants:
-        return False
-    fmt_low = format_text.casefold()
-    for part in re.split(r"[|•]", fmt_low):
-        if ":" not in part:
-            continue
-        _, _, fval = part.partition(":")
-        fval_clean = fval.strip()
-        if not fval_clean:
-            continue
-        # Only reject when another active variant label shares the same dimension prefix or differs cleanly.
-        if any(fval_clean == av.strip().casefold() for av in active_variants):
-            continue
-        if len(fval_clean) >= 2 and any(av.strip().casefold() != fval_clean for av in active_variants):
-            return True
-    return False
 
 
 def _clean_text(fragment: str) -> str:
@@ -232,7 +192,7 @@ def _extract_amazon_search_cards(raw_html: str, *, page_url: str, source: Source
         raw_href = html_lib.unescape(link_m.group(1)) if link_m else f"/dp/{asin}"
         # Canonicalize clean /dp/<ASIN> URL without tracking query parameters or sponsored redirect hops.
         dp_url = f"{base}/dp/{asin}"
-        if "/dp/" in raw_href and "/sspa/click" not in raw_href:
+        if link_m and link_m[2].upper() == asin and "/sspa/click" not in raw_href:
             path_part = urlparse(urljoin(base, raw_href)).path
             dp_url = f"{base}{path_part}"
 
@@ -271,6 +231,8 @@ def _extract_amazon_search_cards(raw_html: str, *, page_url: str, source: Source
                     url=dp_url,
                 )
             )
+        rating = _CARD_RATING_RE.search(chunk)
+        count = _CARD_COUNT_RE.search(chunk)
         seen.add(asin)
         out.append(
             RawProductListing(
@@ -282,6 +244,8 @@ def _extract_amazon_search_cards(raw_html: str, *, page_url: str, source: Source
                 image_url=img_url,
                 brand=brand_guess,
                 model_code=asin,
+                average_rating=parse_rating(rating[1]) if rating else None,
+                review_count=_parse_amazon_review_count(count[1]) if count else None,
                 offers=offers,
                 retrieved_at=retrieved_at,
                 detail_level="listing",
@@ -360,7 +324,7 @@ def _enrich_amazon_detail(item: RawProductListing, raw_html: str, final_url: str
     avg_rating = item.average_rating
     acr_m = _ACR_POPOVER_RE.search(raw_html) or _RATING_OUT_OF_RE.search(raw_html)
     if acr_m:
-        parsed_avg = _parse_amazon_rating(acr_m.group(1))
+        parsed_avg = parse_rating(_clean_text(acr_m.group(1)))
         if parsed_avg is not None:
             avg_rating = parsed_avg
     rev_count = item.review_count
@@ -371,36 +335,21 @@ def _enrich_amazon_detail(item: RawProductListing, raw_html: str, final_url: str
             rev_count = parsed_cnt
 
     reviews = list(item.reviews)
-    seen_rev = {" ".join(r.text.split()).casefold() for r in reviews}
-    for r_idx, r_m in enumerate(_REVIEW_BLOCK_RE.finditer(raw_html), 1):
-        block = r_m.group(1)
-        fmt_m = _REVIEW_FORMAT_RE.search(block)
-        if fmt_m and _amazon_format_conflicts(_clean_text(fmt_m.group(1)), variants):
-            continue
-        body_m = _REVIEW_BODY_RE.search(block)
-        if not body_m:
-            continue
-        body_txt = _clean_text(body_m.group(1))
-        if len(body_txt) < 4:
-            continue
-        norm_txt = " ".join(body_txt.split()).casefold()
-        if norm_txt in seen_rev:
-            continue
-        seen_rev.add(norm_txt)
-        star_m = _REVIEW_STAR_RE.search(block)
-        title_m = _REVIEW_TITLE_RE.search(block)
-        date_m = _REVIEW_DATE_RE.search(block)
-        reviews.append(
-            RawReview(
-                url=f"{final_url}#review-{r_idx}",
-                model_code=item.model_code or "",
-                text=body_txt[:1500],
-                rating=_parse_amazon_rating(star_m.group(1)) if star_m else None,
-                title=_clean_text(title_m.group(1))[:160] if title_m else None,
-                date=_clean_text(date_m.group(1))[:80] if date_m else None,
-                verified_purchase=bool(_REVIEW_AVP_RE.search(block)),
-            )
-        )
+    if item.model_code and product_asin(final_url) == item.model_code:
+        reviews.extend(extract_cards(raw_html, final_url, item.model_code, variants))
+        if not reviews:
+            for obj in extract_jsonld_objects(raw_html):
+                if obj.get("@type") != "Product" or (obj.get("asin") or obj.get("sku") or obj.get("model")) != item.model_code:
+                    continue
+                # Bind citations to the checked page, never a recommended product URL.
+                listing = listing_from_product_dict(
+                    {**obj, "url": final_url, "model": item.model_code, "name": item.name},
+                    source_key=item.source_key, source_name=item.source_name,
+                    page_url=final_url, retrieved_at=retrieved_at,
+                )
+                if listing and listing.reviews:
+                    reviews.extend(listing.reviews)
+                    break
 
     offers = list(item.offers)
     if not offers:
@@ -527,6 +476,39 @@ class AmazonTrAdapter:
         self._token_expires_at = now_ts + int(data.get("expires_in") or 3600)
         return tok
 
+    async def _collect_review_pages(
+        self, client: ScrapingHttpClient, items: list[RawProductListing],
+        budget: RequestBudget, min_interval: float, notes: list[str],
+    ) -> None:
+        # Only after the detail pass, so optional reviews cannot consume its budget.
+        for item in items:
+            asin = product_asin(item.page_url)
+            if not asin or item.reviews or item.review_count == 0:
+                continue
+            if item.review_count is None and item.average_rating is None:
+                continue
+            url = f"https://www.amazon.com.tr/product-reviews/{asin}"
+            try:
+                page = await client.get(url, allowed_hosts={"www.amazon.com.tr", "amazon.com.tr"},
+                                        min_interval=min_interval, budget=budget)
+            except (AccessRestrictedError, RobotsDisallowedError, BudgetExceededError) as exc:
+                notes.append(f"review_pages_stopped:{asin}:{exc.kind}")
+                break
+            except NetworkFetchError as exc:
+                notes.append(f"review_page_unavailable:{asin}:{exc.status or exc.kind}")
+                continue
+            if _is_amazon_blocked(page.text) or "/ap/signin" in page.final_url:
+                notes.append(f"review_pages_stopped:{asin}:access_restricted")
+                break
+            if product_asin(page.final_url) != asin:
+                notes.append(f"review_page_mismatch:{asin}")
+                continue
+            item.reviews = extract_cards(page.text, page.final_url, asin, item.variants)
+            for review in item.reviews:
+                review.checked_at = page.retrieved_at
+            if not item.reviews:
+                notes.append(f"no_public_review_text:{asin}")
+
     async def _discover_html(
         self,
         client: ScrapingHttpClient,
@@ -588,8 +570,11 @@ class AmazonTrAdapter:
             step.filters.get("budget_try"),
             step.filters.get("min_screen_inches"),
             step.queries,
-            step.detail_limit,
+            step.max_products,
         ) if step.detail_limit > 0 else []
+        # Prefer rated products within the shortlist of relevant search hits.
+        top.sort(key=lambda item: not (item.review_count or item.average_rating))
+        top = top[:step.detail_limit]
         for item in top:
             if not item.url or "/dp/" not in item.url:
                 continue
@@ -607,7 +592,13 @@ class AmazonTrAdapter:
             if _is_amazon_blocked(d_res.text):
                 notes.append("Detail page presented verification challenge; keeping listing results.")
                 break
+            if product_asin(d_res.final_url) != item.model_code:
+                notes.append(f"detail_asin_mismatch:{item.model_code}")
+                continue
             by_url[item.url] = _enrich_amazon_detail(item, d_res.text, d_res.final_url, d_res.retrieved_at)
+        else:
+            details = [by_url[item.url] for item in top if by_url[item.url].detail_level == "detail"]
+            await self._collect_review_pages(client, details, budget, min_interval, notes)
         return list(by_url.values()), notes
 
     async def discover(
@@ -658,23 +649,29 @@ class AmazonTrAdapter:
         product_url: str,
         budget: RequestBudget,
     ) -> RawProductListing | None:
-        if "/dp/" not in product_url:
+        asin = product_asin(product_url)
+        if not asin or "/dp/" not in product_url:
             return None
         cfg = source.config or {}
-        res = await client.get(product_url, allowed_hosts=self.allowed_hosts(source), min_interval=max(float(cfg.get("min_interval", 3.5)), 2.5), budget=budget)
+        min_interval = max(float(cfg.get("min_interval", 3.5)), 2.5)
+        res = await client.get(product_url, allowed_hosts=self.allowed_hosts(source), min_interval=min_interval, budget=budget)
+        if product_asin(res.final_url) != asin:
+            return None
         if _is_amazon_blocked(res.text):
             raise AccessRestrictedError("Amazon Türkiye product page presented verification challenge.", res.final_url, res.status, stage="detail")
         placeholder = RawProductListing(
             source_key=source.key,
             source_name=source.name,
             name="Product",
+            model_code=asin,
             url=res.final_url,
             page_url=res.final_url,
             retrieved_at=res.retrieved_at,
             aggregator=False,
         )
         enriched = _enrich_amazon_detail(placeholder, res.text, res.final_url, res.retrieved_at)
-        return None if not enriched.specs and not enriched.offers else enriched
+        await self._collect_review_pages(client, [enriched], budget, min_interval, [])
+        return enriched if enriched.specs or enriched.offers or enriched.reviews or enriched.average_rating else None
 
     async def test_connection(
         self,

@@ -155,9 +155,8 @@ def summarize_reviews_deterministically(cand: NormalizedCandidate) -> None:
     drawbacks = [lbl for lbl, cnt in neg_aspects.most_common(4) if cnt >= min_mentions]
 
     avg = cand.average_review_rating
-    if avg is not None and total <= 2:
-        sentiment: Literal["positive", "mixed", "negative"] = "positive" if avg >= 4.0 else ("negative" if avg <= 2.5 else "mixed")
-    elif pos_reviews > neg_reviews * 1.5 and pos_reviews > 0:
+    sentiment: Literal["positive", "mixed", "negative"]
+    if pos_reviews > neg_reviews * 1.5 and pos_reviews > 0:
         sentiment = "positive"
     elif neg_reviews > pos_reviews * 1.5 and neg_reviews > 0:
         sentiment = "negative"
@@ -232,6 +231,7 @@ async def analyze_candidate_reviews(
                     "reviews": [
                         {
                             "rating": rev.rating,
+                            "source_url": rev.url,
                             "text": rev.text[:_MAX_REVIEW_CHARS],
                         }
                         for rev in cand.collected_reviews[:_MAX_REVIEWS_PER_PRODUCT]
@@ -268,15 +268,16 @@ async def analyze_candidate_reviews(
                 continue
             cand.overall_review_sentiment = res.overall_review_sentiment
             summary = " ".join(res.review_summary.split()).strip()
-            if len(cand.collected_reviews) <= 2 and "limited" not in summary.casefold():
-                summary = f"Based on {len(cand.collected_reviews)} collected review(s) (limited sample): {summary}"
-            cand.review_summary = summary[:600]
+            sample = min(len(cand.collected_reviews), _MAX_REVIEWS_PER_PRODUCT)
+            label = "review" if sample == 1 else "reviews"
+            limit = " (limited sample)" if sample <= 2 else ""
+            cand.review_summary = f"Based on {sample} written {label}{limit}. {summary}"[:600]
             cand.positive_aspects = _clean_short_list(res.positive_aspects)
             cand.negative_aspects = _clean_short_list(res.negative_aspects)
             cand.common_complaints = _clean_short_list(res.common_complaints)
             cand.review_analysis_confidence = cap_review_confidence(
                 res.confidence,
-                len(cand.collected_reviews),
+                sample,
                 cand.review_count,
             )
             llm_ok += 1

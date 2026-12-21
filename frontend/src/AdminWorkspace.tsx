@@ -28,7 +28,7 @@ type ProductAudit = Pick<Candidate, "id" | "name" | "status" | "failed_constrain
 };
 type FollowUpField = "category" | "budget" | "screen" | "model" | "revision";
 type RunAudit = {
-  document_counts: Record<string, Partial<Record<"offer" | "specification" | "review", number>>>;
+  document_counts: Record<string, Partial<Record<"offer" | "specification" | "rating" | "review", number>>>;
   confirmed: boolean;
   brief: Pick<Brief, "min_budget_try" | "budget_try" | "min_screen_inches">;
   follow_ups: { field: FollowUpField; answered: boolean }[];
@@ -387,8 +387,8 @@ function AuditPanel({ run, revision, focusOnOpen, onClose, onActivity, onResume 
         <h3>Evidence summary</h3>
         <dl className="shopping-needs">
           <div><dt>Product candidates</dt><dd>{audit.candidates.length}</dd></div>
-          {(["offer", "specification", "review"] as const).map(kind => <div key={kind}>
-            <dt>{{offer: "Offer records", specification: "Specification records", review: "Review records"}[kind]}</dt>
+          {(["offer", "specification", "rating", "review"] as const).map(kind => <div key={kind}>
+            <dt>{{offer: "Offer records", specification: "Specification records", rating: "Rating records", review: "Written reviews"}[kind]}</dt>
             <dd>{Object.values(audit.document_counts).reduce((sum, counts) => sum + (counts[kind] ?? 0), 0)}</dd>
           </div>)}
         </dl>
@@ -425,7 +425,7 @@ function AuditPanel({ run, revision, focusOnOpen, onClose, onActivity, onResume 
               {audit.candidates.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
             </WorkspaceSelect>
           </div>
-          <p>Indexed sources · {audit.document_counts[product.id]?.offer ?? 0} offers · {audit.document_counts[product.id]?.specification ?? 0} specifications · {audit.document_counts[product.id]?.review ?? 0} reviews</p>
+          <p>Indexed sources · {audit.document_counts[product.id]?.offer ?? 0} offers · {audit.document_counts[product.id]?.specification ?? 0} specifications · {audit.document_counts[product.id]?.rating ?? 0} ratings · {audit.document_counts[product.id]?.review ?? 0} written reviews</p>
           <p className="muted">Saved status: {stateLabel[product.status]} · {product.verified_count} of {product.evidence_count} evidence records marked verified</p>
           <h3>Current constraint checks</h3>
           {product.checks?.checks.length ? <ul className="admin-list admin-checks">{product.checks.checks.map((check) => (

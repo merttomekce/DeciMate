@@ -117,7 +117,7 @@
   }
   .auth-layout, .admin-nav ~ :is(section, div), .model-setup, .model-active-row, .model-picker,
   .model-preset, .model-capabilities, .sell-fields, .sell-photo > img, .feature-row, .needs-editor, .needs-groups,
-  .workspace :is(.notice, .error, .market-empty, .empty, .offer-filter), .comparison-finding {
+  .workspace :is(.notice, .error, .market-empty, .empty, .offer-filter) {
     animation: surface-in 285ms var(--motion-arrive) backwards;
   }
   .sell-guide, .research-content > .shopping-results, .shortlist-page .table-scroll {

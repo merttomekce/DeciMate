@@ -87,6 +87,60 @@ class HostedTest(unittest.TestCase):
         self.assertEqual(draft["mode"], "model")
         self.assertEqual(self.send("discover", research=draft).status_code, 409)
 
+    def test_rating_only_lookup_preserves_signed_evidence_without_analyzing_stars(self):
+        from backend.decimate_api.research_models import Candidate, SourceDocument, now
+
+        state = Research(request="TV", mode="model", confirmed=True, researched=True,
+                         brief=Brief(category="television"),
+                         candidates=[Candidate(id="tv", name="LG TV", model_code="TV-55", note="", evidence=[],
+                                               average_review_rating=4.7, review_count=120)])
+        docs = [("tv", SourceDocument(model_code="TV-55", kind="rating", mode="live", checked_at=now(),
+                                      source_url="https://shop.example/product", text="Average rating: 4.7/5 (120 ratings)"))]
+        args = dict(research=state.model_dump(mode="json"), payload={"turn_count": 0, "answer": "TV-55 yorumları?"},
+                    reviews=[(cid, doc.model_dump(mode="json")) for cid, doc in docs],
+                    reviews_signature=source_signature(state.id, docs))
+        answers = ['{"intent":"reviews","candidate_ids":["tv"]}']
+        lookup = self.send("needs-reply", answers=answers, **args)
+        self.assertEqual(lookup.status_code, 200, lookup.text)
+        prompt = json.loads(lookup.json()["call"]["prompt"])
+        rating, = prompt["retrieved_sources"]
+        self.assertEqual(rating["kind"], "rating")
+        answers.append(json.dumps({"intent":"advice", "response":"4.7/5. Yazılı yorum bulunamadı.",
+                                   "source_ids":[rating["passage_id"]]}))
+        response = self.send("needs-reply", answers=answers, **args)
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertEqual(data["reviews_signature"], args["reviews_signature"])
+        product = data["value"]["candidates"][0]
+        self.assertIsNone(product["review_summary"])
+        self.assertIsNone(product["overall_review_sentiment"])
+        self.assertIn("https://shop.example/product", data["value"]["needs_turns"][-1]["response"])
+
+    def test_browser_review_lookup_keeps_new_passages_between_model_calls(self):
+        from backend.decimate_api.research_models import Candidate, SourceDocument, now
+
+        tv = Candidate(id="tv", name="LG TV", model_code="TV-55", note="", evidence=[])
+        state = Research(request="TV", mode="model", confirmed=True, researched=True,
+                         brief=Brief(category="television"), candidates=[tv])
+        doc = SourceDocument(model_code="TV-55", kind="review", mode="live", checked_at=now(),
+                             source_url="https://shop.example/product#A1", text="The sound is clear.")
+        answers = ['{"intent":"reviews","candidate_ids":["tv"]}']
+        args = dict(research=state.model_dump(mode="json"), payload={"turn_count": 0, "answer": "Reviews?"})
+        with patch("backend.decimate_api.model_connection.routes.fetch_missing", return_value=[("tv", doc)]) as fetch:
+            step = self.send("needs-reply", answers=answers, **args).json()
+            self.assertEqual(step["reviews"][0][1]["text"], doc.text)
+            args.update(reviews=step["reviews"], reviews_signature=step["reviews_signature"])
+            answers.append(json.dumps({"products":[{"index":0, "overall_review_sentiment":"positive",
+                                                      "review_summary":"Clear sound.", "confidence":0.8}]}))
+            step = self.send("needs-reply", answers=answers, **args).json()
+            passage = json.loads(step["call"]["prompt"])["retrieved_sources"][0]
+            answers.append(json.dumps({"intent":"advice", "response":"Clear sound.",
+                                       "source_ids":[passage["passage_id"]]}))
+            result = self.send("needs-reply", answers=answers, **args).json()
+            self.assertIn("Clear sound", result["value"]["candidates"][0]["review_summary"])
+            self.assertIn("#A1", result["value"]["needs_turns"][-1]["response"])
+            fetch.assert_awaited_once()
+
     def test_graph(self):
         state = Research(request="Laptop under 35000 TL", mode="model", confirmed=True,
                          brief=Brief(category="laptop", budget_try=35000))

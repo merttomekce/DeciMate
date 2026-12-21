@@ -10,6 +10,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from .decisions import refresh_brand_checks
+from .scraping.amazon_identity import conflicting_asin
 from .listings import listing_library, listings, refresh_availability
 from .research_models import Research, ResearchSummary, SourceDocument, SourcePassage, now
 from .source_store import (current_source, evidence_documents, prune_expired_live_documents,
@@ -217,6 +218,17 @@ class ResearchStore:
             if row is None:
                 return None
             state = Research.model_validate(_buyer_snapshot(row.snapshot))
+            # Older discovery runs could merge sibling Amazon variants by series name.
+            ambiguous = {c.id: c for c in state.candidates if c.average_review_rating is not None
+                         and any(conflicting_asin(c.model_code, url) for url in c.source_urls)}
+            if ambiguous:
+                rows = session.execute(select(documents.c.candidate_id, documents.c.source_url)
+                                       .where(documents.c.research_id == research_id, documents.c.kind == "rating",
+                                              documents.c.candidate_id.in_(ambiguous)))
+                for cid, url in rows:
+                    if conflicting_asin(ambiguous[cid].model_code, url):
+                        ambiguous[cid].average_review_rating = None
+                        ambiguous[cid].review_count = None
             refresh_availability(session, state)
             refresh_brand_checks(state)
             return state, row.revision

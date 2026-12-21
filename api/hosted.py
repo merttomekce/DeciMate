@@ -162,6 +162,19 @@ def evidence_specialist(field):
     return collect
 
 
+def review_snapshot(store, command):
+    """Keep retrieved passage IDs stable across browser model round trips."""
+    with store.engine.connect() as db:
+        rows = db.execute(select(documents).where(documents.c.kind.in_(("review", "rating")))
+                          .order_by(documents.c.candidate_id, documents.c.id)).mappings()
+        found = [(row["candidate_id"], SourceDocument.model_validate(dict(row))) for row in rows]
+    if not found:
+        return {}
+    retained = [(cid, doc) for cid, doc in command.reviews if doc.kind not in ("review", "rating")]
+    updated = retained + found
+    return {"reviews": updated, "reviews_signature": source_signature(command.research.id, updated)}
+
+
 async def workflow(command, gateway, connection, directory, public_origin="https://decimate-eight.vercel.app", emit=None):
     # Reuse the local route handlers and decision graph with an isolated, short-lived store.
     state = command.research
@@ -250,8 +263,10 @@ async def workflow(command, gateway, connection, directory, public_origin="https
 
         sessions = ModelSessions()
         token, _ = sessions.connect(connection, None)
+        # A local browser replays prior answers. Only the first tool call may fetch pages.
+        replay = command.action == "needs-reply" and len(command.answers) >= 2 and isinstance(connection, LocalConnection)
         router = agent_model_router(store, LocalAccounts(directory / "accounts.db"), gateway=gateway,
-                                    sessions=sessions, coordinator=coordinator,
+                                    sessions=sessions, coordinator=None if replay else coordinator,
                                     public_origin=public_origin,
                                     specialists={"specifications": evidence_specialist("screen_inches"),
                                                  "prices": evidence_specialist("price_try")})
@@ -270,7 +285,14 @@ async def workflow(command, gateway, connection, directory, public_origin="https
             raise HTTPException(response.status_code, detail if isinstance(detail, str) else "Check your research input.")
         value = response.json()
         returned_research = Research.model_validate(value["research"] if command.action == "analysis" else value)
-        return {"value": value, "state_signature": evidence_signature(returned_research)}
+        result = {"value": value, "state_signature": evidence_signature(returned_research)}
+        if command.action == "needs-reply":
+            result.update(review_snapshot(store, command))
+        return result
+    except BrowserCall:
+        if command.action == "needs-reply" and command.answers:
+            return {"call": gateway.pending, **review_snapshot(store, command)}
+        raise
     finally:
         store.close()
 

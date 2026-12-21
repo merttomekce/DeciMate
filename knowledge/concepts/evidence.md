@@ -15,6 +15,20 @@ An item in a structured list needs a product type or supporting product data suc
 
 For unrecognized fields, the model returns a short mapping from observed labels to known specification keys. Each mapping is checked separately. Values come from the source, and model-assisted assignments remain inferred. Invalid output can trigger one local retry. Cloud connections make a single attempt. The [activity log](architecture.md#search-activity) distinguishes this optional step from product matching.
 
+## Customer ratings and review questions
+
+A live `rating` document records the observed source average, count when supplied, product URL, model and check time. Ratings and written `review` passages expire after 30 days. Neither is a verified specification. A rating is excluded from written review counts, sentiment analysis and preference evidence. The passage search API accepts `kind=rating`.
+
+In confirmed research, the connected chat model can request `reviews` for up to three visible retail products. The backend limits retrieval to the owner, research, product and model. If no current written review exists, the tool checks enabled product sources within a shared six-request budget. It accepts matching models only. The model cannot supply arbitrary URLs. Hosted lookups use signed evidence URLs and preserve signed sources across browser model calls.
+
+The model summarizes up to 15 distinct written review excerpts per product. A question that shares no words with the text can still retrieve the latest review for each source URL. The saved summary appears in **Customer reviews** in product details. Feature Comparison displays only the average and count in **Rating** when available. A numeric rating alone never generates a written review summary.
+
+## Amazon Türkiye reviews
+
+The public HTML adapter reads aggregate ratings from search cards and product pages. The total counts ratings, including those without text. Within the ranked product set, rated items get priority for the limited detail checks. The adapter reads review cards and matching Product JSON-LD. When a rated detail page has no usable text, discovery and recheck can request the first public `/product-reviews/{ASIN}` page under the same robots, rate and request limits. Access restrictions stop further review requests.
+
+Written reviews are deduplicated and scoped to the product ASIN. A conflicting linked variant is excluded. Products with distinct Amazon identifiers stay separate even when they share a series name. The retriever excludes legacy Amazon rating and review URLs that contradict an ASIN model code. Live passages retain the source page and review anchor. Rating totals alone cannot trigger text analysis. The owner can supply rendered Amazon HTML through the existing review page import endpoint for a matching ASIN. Imported passages remain manual.
+
 ## Budget currency
 
 Explicit foreign amounts in chat are converted to whole TRY for the existing Python comparisons. The input supports USD, EUR, GBP, CHF, CAD, AUD and JPY. The backend reads the [ECB reference feed](https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml) without sending the message and caches rates by hour. The saved summary shows the original amount, rate and observation date. If conversion fails, the conversation requests a retry or a TRY amount. Existing offers and the manual editor use TRY.

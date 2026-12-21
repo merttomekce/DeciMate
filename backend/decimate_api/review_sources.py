@@ -1,4 +1,4 @@
-"""Extract attributable reviews from a supplied product page's JSON-LD."""
+"""Extract attributable reviews from supplied product pages."""
 import json
 from html.parser import HTMLParser
 from urllib.parse import urldefrag, urljoin
@@ -6,6 +6,8 @@ from urllib.parse import urldefrag, urljoin
 from pydantic import BaseModel, Field, HttpUrl, ValidationError
 
 from .research_models import SourceDocument, now
+from .scraping.adapters.amazon_reviews import extract_cards
+from .scraping.amazon_identity import product_asin
 
 
 class ReviewPage(BaseModel):
@@ -44,7 +46,16 @@ def _nodes(value):
                 yield from _nodes(node["@graph"])
 
 
-def extract_reviews(page: ReviewPage, model_code: str) -> list[SourceDocument]:
+def extract_reviews(page: ReviewPage, model_code: str, variants: list[str] | None = None) -> list[SourceDocument]:
+    if page.url.host in {"amazon.com.tr", "www.amazon.com.tr"}:
+        if page.url.username or page.url.password or product_asin(str(page.url)) != model_code:
+            return []
+        base_url = str(page.url).split("?", 1)[0]
+        cards = extract_cards(page.html, base_url, model_code, variants or [])
+        if cards:
+            checked_at = now()
+            return [SourceDocument(source_url=card.url, model_code=model_code, checked_at=checked_at,
+                                   text=card.text, kind="review", mode="manual") for card in cards]
     parser = JsonLdScripts()
     parser.feed(page.html)
     parser.close()

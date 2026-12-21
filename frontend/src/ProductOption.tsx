@@ -753,7 +753,7 @@ export function ProductOption({
                       <strong className="review-rating-value">{item.average_review_rating.toFixed(1)} / 5</strong>
                     )}
                     {item.review_count !== null && item.review_count !== undefined && item.review_count > 0 && (
-                      <span className="muted">{item.review_count.toLocaleString("en-US")} {item.review_count === 1 ? "review" : "reviews"}</span>
+                      <span className="muted">{item.review_count.toLocaleString("en-US")} {item.review_count === 1 ? "rating" : "ratings"}</span>
                     )}
                     {lowReviewConfidence && (
                       <span className="muted">Limited review sample</span>
@@ -787,10 +787,10 @@ export function ProductOption({
               ) : item.average_review_rating !== null && item.average_review_rating !== undefined ? (
                 <p className="muted">
                   Average rating: <strong>{item.average_review_rating.toFixed(1)} / 5</strong>
-                  {item.review_count ? ` (${item.review_count.toLocaleString("en-US")} ratings)` : ""}. Individual written reviews were not publicly accessible on the source page.
+                  {item.review_count ? ` (${item.review_count.toLocaleString("en-US")} ratings)` : ""}. No written reviews were collected.
                 </p>
               ) : (
-                <p className="muted">No public customer reviews were available on the checked source page.</p>
+                <p className="muted">No customer reviews were collected.</p>
               )}
             </section>
           )}

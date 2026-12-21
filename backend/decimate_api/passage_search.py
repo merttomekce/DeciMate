@@ -15,6 +15,8 @@ def _tokens(text: str) -> list[str]:
 def search_passages(passages: list[SourcePassage], query: str, limit: int) -> list[SourcePassage]:
     """Rank matching passages with BM25 (k1=1.2, b=0.75)."""
     terms = set(_tokens(query))
+    if any(term.startswith(("puan", "derecelendirme", "yıldız", "yildiz")) or term in ("ratings", "stars") for term in terms):
+        terms.add("rating")
     documents = [Counter(_tokens(passage.text)) for passage in passages]
     total_length = sum(document.total() for document in documents)
     if not total_length or not terms:

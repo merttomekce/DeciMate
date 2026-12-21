@@ -479,6 +479,21 @@ class AdapterPlannerNormalizationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(str(normalized.reviews[0].source_url), "https://shop.example/reviews/one")
         self.assertIn("#review-2", str(normalized.reviews[1].source_url))
 
+    def test_amazon_sibling_models_keep_distinct_ratings(self):
+        def laptop(asin, variant, rating):
+            url = f"https://www.amazon.com.tr/dp/{asin}"
+            raw = RawProductListing(source_key="amazon_tr", source_name="Amazon Türkiye",
+                                    name=f"ASUS Vivobook Go E1504FA-{variant}", model_code=asin,
+                                    url=url, page_url=url, retrieved_at=utcnow(), average_rating=rating)
+            return normalize_listing(raw, "amazon_tr")
+
+        first = laptop("B0HPW2N7GV", "BQ5647", 4.1)
+        second = laptop("B09B2G82T5", "BQ4417W", 3.5)
+        merged, duplicates, _ = merge_normalized_candidates([first, second])
+        self.assertEqual(duplicates, 0)
+        self.assertEqual([c.average_review_rating for c in merged], [4.1, 3.5])
+        self.assertEqual([c.ratings[0].model_code for c in merged], ["B0HPW2N7GV", "B09B2G82T5"])
+
     def test_product_page_reviews_exclude_other_variants(self) -> None:
         listing = listing_from_product_jsonld([{
             "@type": "Product", "@id": "https://shop.example/tv#55", "name": "TV 55",
@@ -504,6 +519,33 @@ class AdapterPlannerNormalizationTests(unittest.IsolatedAsyncioTestCase):
                                     brand=brand, model_code=sku, url="https://example.com/item",
                                     page_url="https://example.com/item", retrieved_at=utcnow())
             self.assertEqual(normalize_listing(raw, "source").model_code, expected)
+
+    async def test_amazon_ratings_survive_unavailable_reviews(self) -> None:
+        src = SourceConfigRecord(id="a", key="amazon_tr", name="Amazon Türkiye",
+                                 base_url="https://www.amazon.com.tr", adapter="amazon_tr")
+        adapter = get_adapter("amazon_tr")
+        with patch.dict(os.environ, {"DECIMATE_AMAZON_CREATORS_CREDENTIAL_ID": ""}):
+            step = adapter.plan_step(src, Brief(category="television"), ["TV"], 1)
+
+        def handler(request):
+            if request.url.path == "/s":
+                return httpx.Response(200, text=_mock_transport_handler(request).text +
+                                      '<span class="a-icon-alt">5 yıldız üzerinden 4,3</span>'
+                                      '<a aria-label="1.250 derecelendirme"></a>')
+            if "/product-reviews/" in request.url.path:
+                return httpx.Response(status)
+            return _mock_transport_handler(request)
+
+        for status, reason in [(403, "access_restricted"), (404, "404")]:
+            with self.subTest(status=status):
+                client = ScrapingHttpClient(transport=httpx.MockTransport(handler), sleep=lambda _: None)
+                self.addAsyncCleanup(client.aclose)
+                items, notes = await adapter.discover(client, src, step, RequestBudget(3))
+                self.assertIn(reason, notes[-1])
+                item, = items
+                self.assertEqual((item.average_rating, item.review_count), (4.3, 1250))
+                self.assertEqual(item.reviews, [])
+                self.assertIsNone(normalize_listing(item, "a").review_summary)
 
     async def test_adapters_and_amazon_credentials_gate(self) -> None:
         transport = httpx.MockTransport(_mock_transport_handler)
@@ -699,7 +741,8 @@ class DiscoveryE2EAndAdminTests(unittest.TestCase):
     def setUp(self) -> None:
         tmp_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.db_path = tmp_dir / "decimate.sqlite3"
-        transport = httpx.MockTransport(_mock_transport_handler)
+        self.handler = _mock_transport_handler
+        transport = httpx.MockTransport(lambda req: self.handler(req))
         self.app = create_app(
             self.db_path,
             http_client_factory=lambda: ScrapingHttpClient(limiter=HostRateLimiter(), transport=transport, sleep=lambda _: None),
@@ -735,6 +778,69 @@ class DiscoveryE2EAndAdminTests(unittest.TestCase):
                 return body
             time.sleep(0.05)
         self.fail("Timed out waiting for background discovery job to finish.")
+
+    def test_amazon_review_page_discovery_and_recheck(self) -> None:
+        for src in self.admin.get("/api/admin/scraping/sources").json()["sources"]:
+            if src["key"] != "amazon_tr":
+                self.admin.patch(f"/api/admin/scraping/sources/{src['id']}", json={"enabled": False})
+
+        body = "Ekran çok güzel."
+        def handler(request):
+            if "/dp/" in request.url.path:
+                return httpx.Response(200, text=(
+                    '<span id="acrPopover" title="5 yıldız üzerinden 4,4"></span>'
+                    '<span id="acrCustomerReviewText">(42)</span><div id="customerReviews"></div>'
+                ))
+            if request.url.path == "/product-reviews/B0AMZTV055":
+                return httpx.Response(200, text=f"""
+                    <li id="R123" data-hook="review">
+                      <i data-hook="review-star-rating">5 yıldız üzerinden 5,0</i>
+                      <span data-hook="review-body"><span>{body}</span></span> Helpful
+                    </li>
+                    <li data-hook="review"><div data-hook="review-body">{body}</div></li>
+                    <li data-hook="review"><a data-hook="format-strip" href="/dp/B000000099">65 inç</a>
+                      <span data-hook="review-body">Different model</span></li>
+                """)
+            return _mock_transport_handler(request)
+
+        self.handler = handler
+        created = self.customer.post("/api/research", json={"request": "I want a TV for 50000 TL"}).json()
+        rid = created["id"]
+        path = f"/api/research/{rid}"
+        self.assertEqual(self.customer.put(path + "/brief", json=created["brief"]).status_code, 200)
+        with patch.dict(os.environ, {"DECIMATE_AMAZON_CREATORS_CREDENTIAL_ID": ""}):
+            self.assertEqual(self.customer.post(path + "/discover").status_code, 202)
+            result = self._poll_discovery(rid)["research"]
+        self.assertEqual(result["discovery_status"], "completed")
+        tv, = result["candidates"]
+        self.assertEqual(tv["average_review_rating"], 4.4)
+        self.assertEqual(tv["review_count"], 42)
+        self.assertIn("1 collected review", tv["review_summary"])
+        hits = self.customer.get(path + "/passages/search", params={
+            "model_code": tv["model_code"], "kind": "rating", "q": "puanı kaç?",
+        }).json()
+        rating, = hits
+        self.assertIn("4.4/5 (42 ratings)", rating["text"])
+        self.assertEqual(rating["candidate_id"], tv["id"])
+        self.assertEqual(rating["source_url"], "https://www.amazon.com.tr/lg-oled55c4/dp/B0AMZTV055")
+
+        def docs():
+            passages = self.customer.get(path + "/passages", params={"model_code": tv["model_code"]}).json()
+            return [(p["source_url"], p["mode"], p["text"]) for p in passages if p["kind"] == "review"]
+
+        url = "https://www.amazon.com.tr/product-reviews/B0AMZTV055#R123"
+        self.assertEqual(docs(), [(url, "live", body)])
+        body = "Ekran çok güzel. Ses de iyi."
+        self.assertEqual(self.customer.post(path + f"/candidates/{tv['id']}/recheck").status_code, 200)
+        self.assertEqual(docs(), [(url, "live", body)])
+
+        upload = path + f"/candidates/{tv['id']}/review-pages"
+        page = {"url": "https://www.amazon.com.tr/dp/B0AMZTV055?tag=example",
+                "html": '<div data-hook="review" id="R2"><span data-hook="review-body">Nice picture.</span></div>'}
+        self.assertEqual(self.customer.post(upload, json=page).status_code, 200)
+        self.assertIn(("https://www.amazon.com.tr/dp/B0AMZTV055#R2", "manual", "Nice picture."), docs())
+        page["url"] = "https://www.amazon.com.tr/dp/B0AMZTV066"
+        self.assertEqual(self.customer.post(upload, json=page).status_code, 422)
 
     def test_secondhand_photo_review_discovery_chat_and_withdrawal(self) -> None:
         image = BytesIO()

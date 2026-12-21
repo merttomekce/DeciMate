@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import { type ProgressHandler, agentRequest, hasPrimary, modelRequest, photoRequest } from "./hostedModels";
+import { type ProgressHandler, agentRequest, modelRequest, photoRequest } from "./hostedModels";
 import type { Research } from "./research";
 import type { Listing } from "./SecondhandPage";
 
@@ -136,15 +136,7 @@ async function demoFetch(path: string, options: RequestInit & {onActivity?: Prog
     method: "POST", signal: options.signal, headers: {"Content-Type": "application/json"},
     body: JSON.stringify({research, action, target, payload: options.body ? JSON.parse(String(options.body)) : null}),
   });
-  if (!result.ok) return result;
-  if (action === "comparison") {
-    const comparison = await result.json();
-    for (const candidate of comparison.candidates) {
-      candidate.review_documents = hasPrimary() ? entry?.reviews?.filter(row => Array.isArray(row) && row[0] === candidate.id
-        && typeof row[1] === "object" && row[1] !== null && (row[1] as {kind?: string}).kind === "review").length ?? 0 : 0;
-    }
-    return Response.json(comparison);
-  }
+  if (!result.ok || action === "comparison") return result;
   const next: Research = await result.json();
   next.activity = savedActivity;
   persist(next);

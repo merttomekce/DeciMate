@@ -187,6 +187,17 @@ class ReviewExtractionAndAnalysisTests(TestCase):
         self.assertIn("Ses kalitesi", enriched.reviews[0].text)
         self.assertTrue(enriched.reviews[0].verified_purchase)
 
+    def test_amazon_structured_reviews_match_the_product(self) -> None:
+        ts = datetime.now(UTC)
+        url = "https://www.amazon.com.tr/dp/B000000001"
+        item = RawProductListing(source_key="amazon_tr", source_name="Amazon Türkiye",
+                                 name="TV", url=url, page_url=url, model_code="B000000001", retrieved_at=ts)
+        html = """<script type="application/ld+json">[
+            {"@type":"Product","sku":"B000000002","review":{"reviewBody":"Other model"}},
+            {"@type":"Product","sku":"B000000001","review":{"reviewBody":"Ses çok güzel."}}
+        ]</script>"""
+        self.assertEqual([r.text for r in _enrich_amazon_detail(item, html, url, ts).reviews], ["Ses çok güzel."])
+
     def test_review_analyzer_many_few_zero_duplicate_and_malformed_llm(self) -> None:
         ts = datetime.now(UTC)
         # 1. Many positive & negative reviews (deduped across merge)
@@ -278,16 +289,21 @@ class ReviewExtractionAndAnalysisTests(TestCase):
         self.assertLessEqual(norms[1].review_analysis_confidence or 1.0, 0.35)
         self.assertIn("limited sample", (norms[1].review_summary or "").casefold())
 
-        # Comparison table exposes customer_reviews row separately from specs
+
+    def test_comparison_only_shows_rating_and_count(self) -> None:
         cand = _live_candidate("x1", "SoundPro X1 Headphones")
-        cand.review_summary = norms[0].review_summary
-        cand.overall_review_sentiment = norms[0].overall_review_sentiment
+        cand.review_summary = "Good sound."
+        cand.overall_review_sentiment = "positive"
         cand.average_review_rating = 3.6
         cand.review_count = 5
         research = Research(request="headphones", confirmed=True, brief=Brief(category="headphones"), candidates=[cand])
         comp = build_comparison(research)
-        row_keys = [r["key"] for r in comp["rows"]]
-        self.assertIn("customer_reviews", row_keys)
+        rows = {r["key"]: r for r in comp["rows"]}
+        self.assertNotIn("customer_reviews", rows)
+        self.assertEqual(rows["rating"]["label"], "Rating")
+        self.assertEqual(rows["rating"]["cells"][cand.id]["display"], "3.6/5 (5 ratings)")
+        research.candidates[0].average_review_rating = None
+        self.assertNotIn("rating", [r["key"] for r in build_comparison(research)["rows"]])
 
 
 class HistoryDeletionTests(TestCase):

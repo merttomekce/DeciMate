@@ -33,6 +33,7 @@ from .http import (
     RobotsDisallowedError,
     ScrapingHttpClient,
 )
+from .amazon_identity import conflicting_asin
 from .matching import merge_normalized_candidates, same_normalized_product
 from .models import DEFAULT_OVERALL_RESULT_LIMIT, NormalizedCandidate, RawProductListing, SourceExecutionResult
 from .normalize import _is_noisy_unmapped_spec, normalize_listing
@@ -463,7 +464,7 @@ def _merge_into_existing(existing: Candidate, incoming: Candidate,
         existing.review_analysis_confidence = incoming.review_analysis_confidence
         added += 1
     if incoming.average_review_rating is not None and (
-        existing.average_review_rating is None or (incoming.review_count or 0) > (existing.review_count or 0)
+        existing.average_review_rating is None or (incoming.review_count or 0) >= (existing.review_count or 0)
     ):
         existing.average_review_rating = incoming.average_review_rating
     if incoming.review_count is not None and (existing.review_count is None or incoming.review_count > existing.review_count):
@@ -479,6 +480,8 @@ def _matches_existing_domain_candidate(existing: Candidate, incoming: Normalized
         brand=existing.brand,
         model_code=existing.model_code,
         gtin=existing.gtin,
+        product_url=existing.product_url,
+        source_urls=existing.source_urls,
     )
     return same_normalized_product(as_norm, incoming)
 
@@ -770,6 +773,7 @@ class DiscoveryCoordinator:
                         products_extracted=len(listings),
                         extraction_failures=ext_failures,
                         validation_summary={"specs_extracted": spec_count, "reviews_extracted": review_count,
+                                            "ratings_extracted": sum(len(n.ratings) for n in norm_items),
                                             "products_with_reviews": products_with_reviews,
                                             "products_discovered": len(listings), "notes": notes},
                         detail={
@@ -915,8 +919,10 @@ class DiscoveryCoordinator:
             sources_to_save = []
             refreshed_source_hosts: set[tuple[str, str]] = set()
             for norm in merged:
-                existing = next((c for c in latest_state.candidates if _matches_existing_domain_candidate(c, norm)), None)
                 domain_cand = _candidate_to_domain(norm)
+                existing = next((c for c in latest_state.candidates if c.id == domain_cand.id), None)
+                if existing is None:
+                    existing = next((c for c in latest_state.candidates if _matches_existing_domain_candidate(c, norm)), None)
                 if existing is not None:
                     if _merge_into_existing(existing, domain_cand, norm.detail_checked_hosts) > 0:
                         updated_count += 1
@@ -926,7 +932,7 @@ class DiscoveryCoordinator:
 
                 target = existing or domain_cand
                 refreshed_source_hosts.update((target.id, host) for host in norm.detail_checked_hosts)
-                for doc in norm.reviews:
+                for doc in (*norm.ratings, *norm.reviews):
                     if target.model_code:
                         sources_to_save.append((target.id, doc.model_copy(update={"model_code": target.model_code})))
 
@@ -978,6 +984,9 @@ class DiscoveryCoordinator:
                 progress_msg = f"Evaluated {len(latest_state.candidates)} product(s) from configured sources."
 
             latest_state.discovery_job_id = job_id
+            # The overall product cap can drop candidates after reviews were collected.
+            retained_ids = {c.id for c in latest_state.candidates}
+            sources_to_save = [(cid, doc) for cid, doc in sources_to_save if cid in retained_ids]
             if not self.store.save(latest_state, latest_rev, owner, sources=sources_to_save,
                                    refreshed_source_hosts=refreshed_source_hosts):
                 raise RuntimeError("Concurrent update during discovery persistence.")
@@ -1061,11 +1070,13 @@ class DiscoveryCoordinator:
 
         client = self.make_client()
         sources = self.scraping_store.list_sources()
-        urls = [u for u in (cand.product_url, *cand.source_urls) if u]
+        urls = list(dict.fromkeys(u for u in (cand.product_url, *cand.source_urls) if u))
         enriched: list[RawProductListing] = []
         source_id_for_url: dict[str, str] = {}
 
         for url in urls[:3]:
+            if conflicting_asin(cand.model_code, url):
+                continue
             host = (urlparse(url).hostname or "").lower()
             matching_src = next((s for s in sources if (urlparse(s.base_url).hostname or "").lower() == host and s.enabled), None)
             if matching_src is None:
@@ -1098,7 +1109,13 @@ class DiscoveryCoordinator:
                     evidence_ids=[e.id for e in cand.evidence],
                 )
             )
-            if not self.store.save(state, revision, owner):
+            review_sources = [
+                (cand.id, doc.model_copy(update={"model_code": cand.model_code}))
+                for item in merged for doc in (*item.ratings, *item.reviews) if cand.model_code
+            ]
+            refreshed = {(cid, doc.source_url.host) for cid, doc in review_sources
+                         if doc.kind == "review" and doc.source_url.host}
+            if not self.store.save(state, revision, owner, sources=review_sources, refreshed_source_hosts=refreshed):
                 raise RuntimeError("Research changed in another request. Reload and retry.")
             return state
 

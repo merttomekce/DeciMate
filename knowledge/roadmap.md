@@ -24,6 +24,6 @@ Start with the [M1 kickoff](playbooks/first-milestone.md) and use [workstreams](
 
 ## Product comparison
 
-The comparison matrix displays sourced preference findings per product after automatic review analysis. The research audit summarizes indexed research documents by kind and candidate.
+The comparison matrix displays the rating and count when available. Product details retain written review summaries. The research audit summarizes indexed research documents by kind and candidate.
 
 [^proposal]: DeciMate Project Proposal, slides 8–9.

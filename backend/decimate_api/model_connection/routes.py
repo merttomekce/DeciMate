@@ -34,6 +34,9 @@ from .profiles import ModelProfile, ModelProfiles
 from .research import BRIEF_PROMPT, SOURCE_PROMPT, DraftedBrief, ExtractedResearch, ModelResearchInput, ground_candidates
 from .sessions import COOKIE_NAME, ModelSession, ModelSessions, model_cookie
 from .vision import check_vision
+from .review_lookup import (
+    RATING_QUERY, REVIEW_QUERY, fetch_missing, review_passages, review_targets, summarize_retrieved,
+)
 from .shopping_chat import REPLY_PROMPT, ShoppingReply, shopping_context
 
 
@@ -145,12 +148,16 @@ def agent_model_router(
             requested_kinds.append("offer")
         if any(word in lowered for word in ("ekran", "screen", "inç", "inch", "özellik", "ozellik")):
             requested_kinds.append("specification")
-        if any(word in lowered for word in ("yorum", "review", "şikayet", "sikayet", "kurulum")):
+        if RATING_QUERY.search(query) or REVIEW_QUERY.search(query):
+            requested_kinds.append("rating")
+        if REVIEW_QUERY.search(query) or "kurulum" in lowered:
             requested_kinds.append("review")
         found = []
         for candidate in candidates:
             for kind in requested_kinds or [None]:
                 search_query = query
+                if kind == "rating":
+                    search_query += " average rating"
                 if kind == "offer":
                     price = resolve_observation(candidate, "price_try", at=now()).value
                     search_query += f" {price:,.0f} TL" if isinstance(price, (int, float)) else " TL"
@@ -339,12 +346,8 @@ def agent_model_router(
             result = await run_in_threadpool(graph.invoke, {"research": research})
             advice = result["report"].advice
         sources = await run_in_threadpool(relevant_sources, research, owner, payload.answer)
-        text = await call_model(
-            session.connection,
-            REPLY_PROMPT, shopping_context(research, payload.answer, advice,
-                                           retrieved=sources),
-            tokens=1500,
-        )
+        context = shopping_context(research, payload.answer, advice, retrieved=sources)
+        text = await call_model(session.connection, REPLY_PROMPT, context, tokens=1500)
         try:
             reply = cited_reply(ShoppingReply.model_validate_json(model_json(text)), sources)
         except ValidationError:
@@ -354,6 +357,54 @@ def agent_model_router(
         if reply.intent == "source":
             turkish = any(c in payload.answer.casefold() for c in "çğıöşü")
             await run_in_threadpool(respond_to_source, store.engine, research, owner, payload.answer, turkish)
+        elif reply.intent == "reviews" or (
+            reply.intent in ("investigate", "advice") and REVIEW_QUERY.search(payload.answer)
+            and research.confirmed and research.candidates
+        ):
+            visible = [item["id"] for item in json.loads(context)["products"]]
+            requested = reply.candidate_ids or ([reply.candidate_id] if reply.candidate_id else [])
+            targets = review_targets(research, visible, requested, payload.answer)
+            if not targets:
+                record_advice(research, payload.answer, "Choose an available product from the confirmed search to check its reviews.")
+            else:
+                def lookup():
+                    return {c.id: review_passages(store, research.id, owner, c, payload.answer) for c in targets}
+
+                records = await run_in_threadpool(lookup)
+                missing = [c for c in targets if not any(p.kind == "review" for p in records[c.id])]
+                if missing and coordinator:
+                    # Hosted candidate URLs are client-supplied. Fetch only signed evidence URLs.
+                    verified = None
+                    if public_origin:
+                        verified = {
+                            c.id: {str(e.source_url) for e in [*c.attributes, *c.evidence] if e.source_url}
+                            | {str(p.source_url) for p in records[c.id] if p.kind == "rating"}
+                            for c in missing
+                        }
+                    docs = await fetch_missing(coordinator, missing, verified_urls=verified)
+                    if docs:
+                        if not await run_in_threadpool(store.save, research, revision, owner, sources=docs):
+                            raise HTTPException(409, "Research changed in another request. Reload and retry.")
+                        revision += 1
+                        records = await run_in_threadpool(lookup)
+                await summarize_retrieved(client, session.connection, research.brief.category, targets, records)
+                sources = [p for passages in records.values() for p in passages[:4]]
+                details = json.loads(shopping_context(research, payload.answer, advice, investigated=True, retrieved=sources))
+                details["products"] = [item for item in details["products"] if item["id"] in records]
+                details["product_count"] = len(details["products"])
+                text = await call_model(
+                    session.connection,
+                    REPLY_PROMPT + " Review lookup finished. Return advice only for the requested products. "
+                    "If only ratings are available, report them and explicitly state written feedback is unavailable.",
+                    json.dumps(details, ensure_ascii=False), tokens=1500,
+                )
+                try:
+                    explanation = cited_reply(ShoppingReply.model_validate_json(model_json(text)), sources)
+                except ValidationError:
+                    raise HTTPException(502, "The model returned an unreadable review reply.") from None
+                if explanation.intent != "advice" or not explanation.response:
+                    raise HTTPException(502, "The model did not summarize the review lookup.")
+                record_advice(research, payload.answer, explanation.response)
         elif reply.intent == "investigate":
             if not research.confirmed or not research.candidates:
                 record_advice(research, payload.answer, "Confirm your needs and find products so I can check their evidence.")

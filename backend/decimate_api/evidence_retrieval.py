@@ -7,7 +7,7 @@ from .research_models import SourcePassage, now
 from .research_store import ResearchStore
 
 SemanticRetriever = Callable[[str, str, list[SourcePassage], str, int], list[SourcePassage]]
-Kind = Literal["review", "offer", "specification"]
+Kind = Literal["review", "rating", "offer", "specification"]
 
 
 class EvidenceRetriever:

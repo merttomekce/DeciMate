@@ -208,7 +208,6 @@ export interface ComparisonData {
     id: string;
     name: string;
     brand?: string | null;
-    review_documents: number;
     model_code?: string | null;
     image_url?: string | null;
     status: CandidateStatus;

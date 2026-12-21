@@ -19,6 +19,7 @@ export type Listing = Draft & {
   photo?: string;
   id: string;
   mine: boolean;
+  shared?: boolean;
   published: string;
   condition: string;
   price: number;
@@ -75,6 +76,7 @@ function SellForm({ vision, separate, refreshVision, settingsUrl, onPublish }: P
   const [draft, setDraft] = useState(empty);
   const [condition, setCondition] = useState("");
   const [price, setPrice] = useState("");
+  const [shared, setShared] = useState(false);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [analyzed, setAnalyzed] = useState(false);
@@ -107,6 +109,7 @@ function SellForm({ vision, separate, refreshVision, settingsUrl, onPublish }: P
       setDraft(empty);
       setAnalyzed(false);
       setCondition("");
+      setShared(false);
       if (autoDraft && modelId) await analyze(preview);
     } catch (err) { setError(problem(err)); }
     finally { setBusy(""); }
@@ -114,12 +117,12 @@ function SellForm({ vision, separate, refreshVision, settingsUrl, onPublish }: P
 
   async function publish(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!draft.category || !condition) return setError("Choose a category and condition before publishing.");
+    if (!draft.category || !condition) return setError("Choose a category and condition before saving.");
     setError("");
-    setBusy("Publishing…");
+    setBusy(shared ? "Publishing…" : "Saving…");
     try {
       const { id } = await post<{ id: string }>("", {
-        photo: photo.split(",")[1], offer: { ...draft, condition, price: Number(price) },
+        photo: photo.split(",")[1], offer: { ...draft, condition, price: Number(price) }, shared: !demo && shared,
       });
       onPublish(id);
     } catch (err) { setError(problem(err)); setBusy(""); }
@@ -168,9 +171,9 @@ function SellForm({ vision, separate, refreshVision, settingsUrl, onPublish }: P
         {error && <p role="alert" className="error">{error}</p>}
       </div>
       {!photo || busy.startsWith("Reading") ? <div className="sell-guide">
-        <h2>Review before publishing</h2>
+        <h2>Review your listing</h2>
         <p>Check the brand, model and visible features. Add any defects, choose the condition and set your asking price.</p>
-        <p className="muted">{demo ? "Only you can see this demo listing." : "Only published items appear in other shoppers’ research."}</p>
+        <p className="muted">{demo ? "Only you can see this demo listing." : "Listings are saved to your account by default."}</p>
       </div> :
       <div className="sell-fields">
         <h2>{analyzed ? "Check the photo details" : "Product details"}</h2>
@@ -201,8 +204,12 @@ function SellForm({ vision, separate, refreshVision, settingsUrl, onPublish }: P
           <WorkspaceIcon name="plus" />Add feature</button>}
         <label>Asking price (TL)<input name="price" type="number" inputMode="numeric" min="1" max="100000000"
           value={price} onChange={e => setPrice(e.target.value)} required /></label>
-        <small className="muted">{demo ? "This demo saves your photo and details in this browser only." : "The photo and details will be visible to other shoppers and may appear in their AI conversations."}</small>
-        <button className="primary" type="submit" disabled={!!busy}>{demo ? "Save demo listing" : "Publish listing"}</button>
+        {!demo && <label className="check"><input type="checkbox" checked={shared}
+          onChange={event => setShared(event.target.checked)} />Share on the Second Hand marketplace</label>}
+        <small className="muted">{demo ? "This demo saves your photo and details in this browser only." : shared
+          ? "Other shoppers can see the photo and details. The listing may appear in their research."
+          : "Only your account can see the photo and details."}</small>
+        <button className="primary" type="submit" disabled={!!busy}>{demo ? "Save demo listing" : shared ? "Publish listing" : "Save private listing"}</button>
       </div>}
     </fieldset>
   </form>;
@@ -360,7 +367,7 @@ export function SecondhandPage({ signedIn, vision, separate, refreshVision, base
   return <div className="shortlist-page market">
     <header className="shortlist-heading">
       <div>{collection && <small className="muted">Second Hand</small>}<h1>{heading}</h1>
-        {!selling && !listing && !collection && <p className="muted">{demo ? "Explore sample listings or add a listing in this browser." : "Listings from DeciMate members appear alongside store offers in your research."}</p>}
+        {!selling && !listing && !collection && <p className="muted">{demo ? "Explore sample listings or add a listing in this browser." : "Browse listings shared by DeciMate members. Sign in to see your own listings."}</p>}
       </div>
       <div className="actions">
         {shortlist && <a className="action-link" href={link("view=compare")}>Feature Comparison</a>}
@@ -398,7 +405,7 @@ export function SecondhandPage({ signedIn, vision, separate, refreshVision, base
           <span className="demo-thumbnail" aria-label={item.title}><WorkspaceIcon name={item.category === "laptop" ? "laptop" : "television"} /></span> :
           <img loading="lazy" src={demo ? "data:image/jpeg;base64," + item.photo : "/api/listings/" + item.id + "/photo"} alt={item.title} />}</a>
         <div>
-          <small className="muted">{categoryLabel(item.category!)} / {item.condition}</small>
+          <small className="muted">{categoryLabel(item.category!)} / {item.condition}{!demo && item.mine && (item.shared ? " / Shared" : " / Private")}</small>
           <h2>{listing ? item.title : <a href={link("listing=" + item.id)}>{item.title}</a>}</h2>
           <p className="offer-price">{money.format(item.price)}</p>
           <button className="subtle-action" disabled={library.loading || library.saving}
@@ -410,7 +417,7 @@ export function SecondhandPage({ signedIn, vision, separate, refreshVision, base
             <p>{[item.brand, item.model_code].filter(Boolean).join(" ")}</p>
             <p>{item.description}</p>
             <dl>{item.attributes.map((feature, i) => <div key={i}><dt>{feature.name}</dt><dd>{feature.value}</dd></div>)}</dl>
-            <p className="muted">Seller details published {new Date(item.published).toLocaleDateString()}. Specifications are unverified.</p>
+            <p className="muted">Listing added {new Date(item.published).toLocaleDateString()}. Specifications are unverified.</p>
             {item.mine && <button disabled={removing} onClick={() => void withdraw(item.id)}>Withdraw listing</button>}
           </>}
         </div>

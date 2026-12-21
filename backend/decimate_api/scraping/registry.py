@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlparse
 
-from sqlalchemy import JSON, Boolean, DateTime, Engine, Integer, String, Text, select
+from sqlalchemy import JSON, Boolean, DateTime, Engine, Integer, String, Text, delete, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from ..research_models import new_id, now as utcnow
@@ -126,9 +126,9 @@ DEFAULT_SOURCES: list[dict[str, Any]] = [
         "categories": ["*"],
         "access_method": "structured_html",
         "config": {
-            "min_interval": 3.0,
+            "min_interval": 1.5,
             "max_pages": 2,
-            "max_products": 10,
+            "max_products": 32,
             "detail_limit": 10,
             "category_paths": {
                 "television": "/televizyon.html",
@@ -339,8 +339,10 @@ class ScrapingStore:
                     cfg_patch: dict[str, Any] = {}
                     if row.config.get("detail_limit") in (5, 8, None):
                         cfg_patch["detail_limit"] = 10
-                    if row.config.get("max_products") in (12, None):
-                        cfg_patch["max_products"] = 10
+                    if row.config.get("max_products") in (10, 12, None):
+                        cfg_patch["max_products"] = 32
+                    if row.config.get("min_interval") in (3.0, None):
+                        cfg_patch["min_interval"] = 1.5
                     if cfg_patch:
                         row.config = {**row.config, **cfg_patch}
                         row.updated_at = ts
@@ -615,6 +617,13 @@ class ScrapingStore:
         with Session(self.engine) as db:
             row = db.scalar(select(ScrapeJobRow).where(ScrapeJobRow.research_id == research_id).order_by(ScrapeJobRow.started_at.desc()).limit(1))
             return self._job_dict(row) if row else None
+
+    def delete_research_data(self, research_id: str) -> None:
+        """Delete scraping jobs, runs, and agent events scoped strictly to one research session."""
+        with Session(self.engine) as db, db.begin():
+            db.execute(delete(AgentEventRow).where(AgentEventRow.research_id == research_id))
+            db.execute(delete(ScrapeRunRow).where(ScrapeRunRow.research_id == research_id))
+            db.execute(delete(ScrapeJobRow).where(ScrapeJobRow.research_id == research_id))
 
     def list_runs(self, *, research_id: str | None = None, source_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
         with Session(self.engine) as db:

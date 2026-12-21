@@ -83,6 +83,7 @@ def create_app(
         review_model = LocalReviewModel(review_url, environ["DECIMATE_REVIEW_MODEL"])
     api.include_router(research_router(
         store, interpreter or DemoBriefInterpreter(), catalog or FixtureCatalog(), accounts, semantic_search, review_model,
+        on_delete=lambda rid: (coordinator.cancel_discovery(rid), scraping_store.delete_research_data(rid)),
     ))
     api.include_router(discovery_user_router(store, accounts, coordinator, models=models))
     api.include_router(

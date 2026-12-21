@@ -9,7 +9,17 @@ def _latest_choice(research: Research, candidate: Candidate) -> DecisionEvent | 
     return next((
         event for event in reversed(research.history)
         if event.candidate_id == candidate.id
-        and event.kind in ("user_eliminated", "user_shortlisted")
+        and event.kind in ("user_eliminated", "user_shortlisted", "user_matched")
+        and event.id not in reversed_ids
+    ), None)
+
+
+def _latest_manual_status_choice(research: Research, candidate: Candidate) -> DecisionEvent | None:
+    reversed_ids = {event.reverses for event in research.history if event.reverses}
+    return next((
+        event for event in reversed(research.history)
+        if event.candidate_id == candidate.id
+        and event.kind in ("user_eliminated", "user_matched")
         and event.id not in reversed_ids
     ), None)
 
@@ -23,34 +33,65 @@ def is_user_excluded(research: Research, candidate: Candidate) -> bool:
 
 def _evaluate(research: Research, candidate: Candidate) -> None:
     choice = _latest_choice(research, candidate)
+    manual_status = _latest_manual_status_choice(research, candidate)
     if any(r.name == "Brand" for r in research.brief.requirements):
         _restore_catalog_brand(candidate)
-    assessment = assess_compatibility(research.brief, candidate)
-    failed = [check for check in assessment.checks if check.outcome == "fail"]
-    pending = [check for check in assessment.checks if check.outcome == "pending"]
-    status: CandidateStatus
-    if failed:
-        status, reason = "eliminated", " ".join(check.reason for check in failed)
-    elif choice and choice.kind == "user_eliminated":
-        status, reason = "eliminated", choice.reason
-    elif pending:
-        status, reason = "pending", " ".join(check.reason for check in pending)
-    elif choice and choice.kind == "user_shortlisted":
-        status, reason = "shortlisted", choice.reason
+    if candidate.id.startswith("disc-") and not candidate.listing_id:
+        from .scraping.feature_evaluator import evaluate_product_semantics
+        sem = evaluate_product_semantics(research.brief, candidate, request_text=research.request)
+        new_evals = sem.evaluations
+        failed_constraints = sem.failed_constraints
+        pref_matches = sem.preference_matches
+        auto_status: CandidateStatus = "active" if sem.candidate_status == "active" else sem.candidate_status
+        auto_reason = sem.reason
     else:
-        status, reason = "active", "Meets the confirmed hard conditions in the available evidence."
+        assessment = assess_compatibility(research.brief, candidate)
+        failed = [check for check in assessment.checks if check.outcome == "fail"]
+        pending = [check for check in assessment.checks if check.outcome == "pending"]
+        if failed:
+            auto_status, auto_reason = "eliminated", " ".join(check.reason for check in failed)
+        elif pending:
+            auto_status, auto_reason = "pending", " ".join(check.reason for check in pending)
+        else:
+            auto_status, auto_reason = "active", "Meets the confirmed hard conditions in the available evidence."
+        failed_constraints = list(dict.fromkeys(check.constraint for check in failed))
+        pref_matches = matching_preferences(research.brief, candidate)
+        new_evals = build_requirement_evaluations(research.brief, candidate, assessment)
+
+    is_shortlisted = choice is not None and choice.kind == "user_shortlisted"
+    status: CandidateStatus
+    if manual_status and manual_status.kind == "user_eliminated":
+        status, reason = "eliminated", manual_status.reason
+        manual_dec: str | None = "exclude"
+    elif manual_status and manual_status.kind == "user_matched":
+        status = "shortlisted" if is_shortlisted else "active"
+        reason = manual_status.reason or "Confirmed as a match by you."
+        manual_dec = "match"
+    elif auto_status == "eliminated":
+        status, reason = "eliminated", auto_reason
+        manual_dec = None
+    elif auto_status == "pending":
+        status, reason = "pending", auto_reason
+        manual_dec = None
+    elif is_shortlisted:
+        status, reason = "shortlisted", choice.reason
+        manual_dec = None
+    else:
+        status, reason = "active", auto_reason
+        manual_dec = None
+
     candidate.status = status
-    candidate.failed_constraints = list(dict.fromkeys(check.constraint for check in failed))
-    candidate.preference_matches = matching_preferences(research.brief, candidate)
+    candidate.failed_constraints = failed_constraints
+    candidate.preference_matches = pref_matches
     candidate.reason = reason
-    candidate.can_undo = choice is not None
-    candidate.on_shortlist = choice is not None and choice.kind == "user_shortlisted"
-    candidate.dismissed = choice is not None and choice.kind == "user_eliminated"
+    candidate.can_undo = choice is not None or manual_status is not None
+    candidate.on_shortlist = is_shortlisted
+    candidate.dismissed = manual_dec == "exclude"
+    candidate.manual_decision = manual_dec  # type: ignore[assignment]
     prev_times = {
         (ev.requirement, ev.kind, ev.outcome, ev.explanation, tuple(ev.evidence_ids)): ev.evaluated_at
         for ev in candidate.evaluations
     }
-    new_evals = build_requirement_evaluations(research.brief, candidate, assessment)
     for item in new_evals:
         sig = (item.requirement, item.kind, item.outcome, item.explanation, tuple(item.evidence_ids))
         if sig in prev_times:
@@ -251,10 +292,18 @@ def apply_choice(research: Research, candidate: Candidate, decision: DecisionReq
         event = DecisionEvent(
             kind="user_shortlisted", reason=decision.reason or "User added this candidate to the shortlist.",
         )
+    elif decision.action == "match":
+        if candidate.status != "pending" and candidate.manual_decision != "match":
+            raise ValueError("Only pending candidates can be manually moved to match.")
+        if candidate.manual_decision == "match":
+            raise ValueError("This candidate is already marked as a match by you.")
+        event = DecisionEvent(
+            kind="user_matched", reason=decision.reason or "Confirmed as a match by you.",
+        )
     else:
         if candidate.status == "eliminated":
             raise ValueError("This candidate is already eliminated.")
-        event = DecisionEvent(kind="user_eliminated", reason=decision.reason or "")
+        event = DecisionEvent(kind="user_eliminated", reason=decision.reason or "Excluded by user.")
     event.candidate_id = candidate.id
     event.previous_status = before
     event.evidence_ids = _evidence_ids(candidate)

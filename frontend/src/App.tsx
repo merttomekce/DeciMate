@@ -13,7 +13,7 @@ import { ShortlistPage } from "./ShortlistPage";
 import { WorkspaceIcon } from "./WorkspaceIcon";
 import { useModelConnection } from "./useModelConnection";
 import {
-  categoryLabel, chooseResultSource, discoverProducts, draftResearch, listResearch, openResearch, provideCandidateEvidence,
+  categoryLabel, chooseResultSource, deleteResearch, discoverProducts, draftResearch, listResearch, openResearch, provideCandidateEvidence,
   recheckCandidate, replyToNeeds, saveBrief, saveDecision, saveSelection, type Activity, type Brief, type ProductAction,
   type ProvideEvidencePayload, type Research, type ResearchSummary,
 } from "./research";
@@ -160,6 +160,10 @@ function Workspace({ account, onAccountChange }: {
   const [busy, setBusy] = useState<string | null>(loadingSaved);
   const [error, setError] = useState("");
   const [activity, setActivity] = useState<Activity | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<ResearchSummary | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState("");
+  const discoveryAbort = useRef<AbortController | null>(null);
   const modelConnection = useModelConnection();
   const visionConnection = useModelConnection("vision");
   const separate = visionConnection.model?.selected;
@@ -296,6 +300,7 @@ function Workspace({ account, onAccountChange }: {
   useEffect(() => {
     if (demo || !research?.activity || research.activity.finished !== undefined) return;
     const controller = new AbortController();
+    discoveryAbort.current = controller;
     const {signal} = controller;
     setBusy(searching);
     void discoverProducts(research, setActivity, true, signal).then(next => {
@@ -305,9 +310,13 @@ function Workspace({ account, onAccountChange }: {
       setError(error.message);
       setActivity(previous => previous && {...previous, failed: true, finished: Date.now()});
     }).finally(() => {
+      if (discoveryAbort.current === controller) discoveryAbort.current = null;
       if (!signal.aborted) setBusy(null);
     });
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      if (discoveryAbort.current === controller) discoveryAbort.current = null;
+    };
   }, [research, present]);
 
   async function findProducts(current: Research) {
@@ -351,6 +360,33 @@ function Workspace({ account, onAccountChange }: {
     setActivity(null);
     setError("");
     setLocation(null);
+  }
+
+  async function confirmDeleteSession() {
+    const target = pendingDelete;
+    if (!target || deletingId) return;
+    setDeletingId(target.id);
+    setDeleteError("");
+    try {
+      await deleteResearch(target.id);
+      if (!active.current) return;
+      setSessions((previous) => previous.filter((item) => item.id !== target.id));
+      const urlResearchId = new URLSearchParams(window.location.search).get("research");
+      const wasActive = research?.id === target.id || urlResearchId === target.id;
+      if (wasActive) {
+        discoveryAbort.current?.abort();
+        discoveryAbort.current = null;
+        clearResearch();
+        if (onSubPage) navigate(chatPath, true);
+      }
+      setPendingDelete(null);
+    } catch (problem) {
+      if (active.current) {
+        setDeleteError(problem instanceof Error ? problem.message : "Could not delete this conversation. Try again.");
+      }
+    } finally {
+      if (active.current) setDeletingId(null);
+    }
   }
 
   const connected = model?.connected === true;
@@ -432,9 +468,9 @@ function Workspace({ account, onAccountChange }: {
             {historyItems.length ? (
               <ul className="session-list">
                 {historyItems.map((item) => (
-                  <li key={item.id}>
-                    <button className="session" aria-current={(marketMode ? listingId : research?.id) === item.id ? "true" : undefined}
-                      title={item.request} disabled={!marketMode && !!busy} onClick={() => {
+                  <li key={item.id} className={marketMode ? undefined : "session-list-item"}>
+                    <button type="button" className="session" aria-current={(marketMode ? listingId : research?.id) === item.id ? "true" : undefined}
+                      title={item.request} disabled={!marketMode && (!!busy || deletingId === item.id)} onClick={() => {
                         if (marketMode) {
                           navigate(marketLink("listing=" + encodeURIComponent(item.id)));
                           if (window.matchMedia(phoneLayout).matches) setSavedExpanded(false);
@@ -453,6 +489,22 @@ function Workspace({ account, onAccountChange }: {
                         <small>{categoryLabel(item.category)}</small>
                       </span>
                     </button>
+                    {!marketMode && (
+                      <button
+                        type="button"
+                        className="session-delete-btn"
+                        aria-label={`Delete conversation: ${item.request}`}
+                        title="Delete conversation"
+                        disabled={deletingId === item.id}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setDeleteError("");
+                          setPendingDelete(item as ResearchSummary);
+                        }}
+                      >
+                        <WorkspaceIcon name="trash" />
+                      </button>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -551,6 +603,51 @@ function Workspace({ account, onAccountChange }: {
           </div>
         </div>
       </main>
+      {pendingDelete && (
+        <div
+          className="confirm-backdrop"
+          onClick={() => { if (!deletingId) { setPendingDelete(null); setDeleteError(""); } }}
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && !deletingId) {
+              setPendingDelete(null);
+              setDeleteError("");
+            }
+          }}
+        >
+          <div
+            className="confirm-dialog panel"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="delete-session-title"
+            aria-describedby="delete-session-desc"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <h2 id="delete-session-title">Delete conversation?</h2>
+            <p id="delete-session-desc">
+              This will permanently remove <strong>{pendingDelete.request}</strong> and its saved research results from your history.
+            </p>
+            {deleteError && <p className="error" role="alert">{deleteError}</p>}
+            <div className="actions confirm-actions">
+              <button
+                type="button"
+                disabled={Boolean(deletingId)}
+                autoFocus
+                onClick={() => { setPendingDelete(null); setDeleteError(""); }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="danger-button"
+                disabled={Boolean(deletingId)}
+                onClick={() => void confirmDeleteSession()}
+              >
+                {deletingId === pendingDelete.id ? "Deleting…" : "Delete"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -40,6 +40,11 @@ class RawReview(BaseModel):
     url: str
     model_code: str
     text: str
+    rating: float | None = None
+    author: str | None = None
+    date: str | None = None
+    title: str | None = None
+    verified_purchase: bool | None = None
 
 
 class RawProductListing(BaseModel):
@@ -59,6 +64,8 @@ class RawProductListing(BaseModel):
     specs: list[RawSpec] = Field(default_factory=list)
     offers: list[RawOffer] = Field(default_factory=list)
     reviews: list[RawReview] = Field(default_factory=list)
+    average_rating: float | None = None
+    review_count: int | None = None
     retrieved_at: datetime
     detail_level: Literal["listing", "detail"] = "listing"
     aggregator: bool = False
@@ -157,6 +164,15 @@ class NormalizedCandidate(BaseModel):
     source_urls: list[str] = Field(default_factory=list)
     offers: list[NormalizedOffer] = Field(default_factory=list)
     reviews: list[SourceDocument] = Field(default_factory=list)
+    collected_reviews: list[RawReview] = Field(default_factory=list)
+    review_summary: str | None = None
+    overall_review_sentiment: Literal["positive", "mixed", "negative"] | None = None
+    average_review_rating: float | None = None
+    review_count: int | None = None
+    positive_aspects: list[str] = Field(default_factory=list)
+    negative_aspects: list[str] = Field(default_factory=list)
+    common_complaints: list[str] = Field(default_factory=list)
+    review_analysis_confidence: float | None = None
     detail_checked_hosts: list[str] = Field(default_factory=list)
     specs: list[NormalizedSpec] = Field(default_factory=list)
     unmapped: list[UnmappedSpec] = Field(default_factory=list)

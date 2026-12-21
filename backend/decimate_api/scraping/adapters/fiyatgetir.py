@@ -19,7 +19,7 @@ from urllib.parse import quote_plus, urljoin, urlparse
 
 from ...budget_intent import normalized
 from ...research_models import Brief
-from ..html_parse import parse_price_try
+from ..html_parse import extract_jsonld_objects, parse_price_try
 from ..http import (
     AccessRestrictedError,
     BudgetExceededError,
@@ -38,7 +38,7 @@ from ..models import (
     SourcePlanStep,
 )
 from ..redirects import resolve_offer_redirect
-from .base import AdapterMetadata, SourceConfigRecord, rank_listings_for_brief
+from .base import AdapterMetadata, SourceConfigRecord, listing_from_product_jsonld, rank_listings_for_brief
 
 DEFAULT_CATEGORY_PATHS: dict[str, str] = {
     "television": "/products/smarttelevizyon",
@@ -374,6 +374,18 @@ def parse_fiyatgetir_detail_html(
                 seen_sp.add((lbl.casefold(), val.casefold()))
                 specs.append(RawSpec(label=lbl[:60], value=val[:160], origin="structured"))
 
+    jld_detail = listing_from_product_jsonld(
+        extract_jsonld_objects(raw_html),
+        source_key=source.key,
+        source_name=source.name,
+        page_url=page_url,
+        retrieved_at=retrieved_at,
+        aggregator=True,
+    )
+    reviews = list(jld_detail.reviews) if jld_detail else []
+    avg_rating = jld_detail.average_rating if jld_detail else None
+    rev_count = jld_detail.review_count if jld_detail else None
+
     return RawProductListing(
         source_key=source.key,
         source_name=source.name,
@@ -386,6 +398,9 @@ def parse_fiyatgetir_detail_html(
         availability=availability,
         specs=specs,
         offers=offers,
+        reviews=reviews,
+        average_rating=avg_rating,
+        review_count=rev_count,
         retrieved_at=retrieved_at,
         detail_level="detail",
         aggregator=True,

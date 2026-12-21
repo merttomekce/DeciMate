@@ -107,6 +107,14 @@ def shopping_context(research: Research, answer: str, advice: DecisionAdvice | N
             "price_try": {"value": price.value, "issue": price.issue},
             "screen_inches": {"value": screen.value, "issue": screen.issue},
             "preference_matches": item.preference_matches,
+            "evaluation_status": item.evaluation_status,
+            "review_summary": item.review_summary,
+            "overall_review_sentiment": item.overall_review_sentiment,
+            "average_review_rating": item.average_review_rating,
+            "review_count": item.review_count,
+            "positive_aspects": item.positive_aspects[:4],
+            "negative_aspects": item.negative_aspects[:4],
+            "common_complaints": item.common_complaints[:4],
             "attributes": [
                 {"name": fact.name, "value": fact.value, "verification": fact.verification}
                 for fact in item.attributes[:12]

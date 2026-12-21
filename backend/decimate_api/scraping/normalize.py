@@ -20,9 +20,18 @@ AGGREGATOR_HOSTS = set(COMPARISON_HOSTS)
 _NOISY_SPEC_LABEL_RE = re.compile(
     r"(?:veri\s+kategorisi|işleme\s+amaç|isleme\s+amac|çerez|cerez|cookie|kvkk|gizlilik|"
     r"aydınlatma|aydinlatma|kargo|teslimat|iade|taksit|ödeme\s+seçenek|odeme\s+secenek|"
+    r"dönem|donem|aylık\s+tutar|aylik\s+tutar|aylık\s+ödeme|aylik\s+odeme|"
+    r"^\d+x\s*ay$|"
     r"^(?:tags|etiketler|ürün|urun|market|stok\s+durumu|sku|asin|barkod|gtin|ean|category)$)",
     re.I,
 )
+_INSTALLMENT_VALUE_RE = re.compile(r"^\d+(?:[.,]\d+)?\s*(?:tl|try|₺)\s*\*?$", re.I)
+_WEARING_STYLE_VALUE_RE = re.compile(
+    r"\b(?:kulak[\s-]*i[çc]i|in[\s-]*ear|ear[\s-]*buds?|tws|kulak[\s-]*[üu]st[üu]|kulak\s+[üu]zerinde|over[\s-]*ear|on[\s-]*ear|kafa\s+bantl[ıi])\b",
+    re.I,
+)
+_GENERIC_TYPE_LABELS = {"türü", "turu", "tipi", "tip", "type", "style"}
+_BOOL_QUESTION_BLUETOOTH_RE = re.compile(r"\bbluetooth\b.*(?:\?|var\s*m[ıi]|deste[ğg]i)", re.I)
 _NOISY_SPEC_VALUE_RE = re.compile(r"^(?:https?://|[-–—]+$|yok$|n/a$|belirtilmemiş$|belirtilmemis$)|schema\.org", re.I)
 _PROMO_NOTE_RE = re.compile(
     r"(?:en\s+ucuz\s+.+?\s+fiyatlar[ıi]|taksit\s+ve\s+indirimleri\s+ka[çc][ıi]rma|"
@@ -37,6 +46,8 @@ def _is_noisy_unmapped_spec(label: str, value: str) -> bool:
     if not l or not v or len(v) > 120:
         return True
     if _NOISY_SPEC_LABEL_RE.search(l):
+        return True
+    if re.search(r"^\d+\s*x\s*ay", l, re.I) and _INSTALLMENT_VALUE_RE.search(v):
         return True
     if _NOISY_SPEC_VALUE_RE.search(v):
         return True
@@ -74,7 +85,23 @@ def normalize_listing(raw: RawProductListing, source_id: str) -> NormalizedCandi
     if raw.brand and raw.brand.strip():
         specs_to_read.append(RawSpec(label="Brand", value=raw.brand.strip()))
     for sp in specs_to_read:
+        if _BOOL_QUESTION_BLUETOOTH_RE.search(sp.label):
+            val_low = sp.value.strip().casefold()
+            norm_bt = "No" if val_low in ("hayır", "hayir", "no", "false", "yok") else ("Yes" if val_low in ("evet", "yes", "true", "var") else sp.value.strip())
+            unmapped.append(
+                UnmappedSpec(
+                    source_id=source_id,
+                    source_label=disc_source,
+                    source_url=raw.page_url,
+                    raw_name="Bluetooth support",
+                    raw_value=norm_bt,
+                    checked_at=raw.retrieved_at,
+                )
+            )
+            continue
         ckey = canonical_attribute_key(sp.label)
+        if not ckey and sp.label.strip().casefold() in _GENERIC_TYPE_LABELS and _WEARING_STYLE_VALUE_RE.search(sp.value):
+            ckey = "wearing_style"
         if ckey and ckey != "price_try":
             display_val, scalar, unit = normalize_attribute_value(ckey, sp.value)
             if display_val:
@@ -263,9 +290,32 @@ def normalize_listing(raw: RawProductListing, source_id: str) -> NormalizedCandi
                            and len(word) >= 5 and re.search(r"[A-Za-z]", word)
                            and re.search(r"\d", word)), None)
 
+    deduped_reviews = []
+    seen_review_texts: set[str] = set()
+    for review in raw.reviews:
+        clean_text = " ".join(review.text.split())
+        if not clean_text:
+            continue
+        sig = clean_text.casefold()
+        if sig in seen_review_texts:
+            continue
+        seen_review_texts.add(sig)
+        deduped_reviews.append(review.model_copy(update={"text": clean_text}))
+
+    avg_rating = raw.average_rating if (raw.average_rating is not None and 0 < raw.average_rating <= 5) else None
+    if avg_rating is None and deduped_reviews:
+        rated = [r.rating for r in deduped_reviews if r.rating is not None and 0 < r.rating <= 5]
+        if rated:
+            avg_rating = round(sum(rated) / len(rated), 2)
+    rev_count = (
+        max(raw.review_count or 0, len(deduped_reviews))
+        if (raw.review_count is not None or deduped_reviews)
+        else None
+    )
+
     reviews = [SourceDocument(source_url=review.url, model_code=model_code or review.model_code or raw.name,
                               kind="review", mode="live", checked_at=raw.retrieved_at, text=review.text)
-               for review in raw.reviews if review.text.strip()]
+               for review in deduped_reviews]
     return NormalizedCandidate(
         name=raw.name,
         brand=raw.brand,
@@ -288,6 +338,9 @@ def normalize_listing(raw: RawProductListing, source_id: str) -> NormalizedCandi
         source_urls=urls,
         offers=offers,
         reviews=reviews,
+        collected_reviews=deduped_reviews,
+        average_review_rating=avg_rating,
+        review_count=rev_count,
         detail_checked_hosts=[urlparse(raw.page_url).hostname] if raw.detail_level == "detail"
                              and urlparse(raw.page_url).hostname else [],
         specs=specs,

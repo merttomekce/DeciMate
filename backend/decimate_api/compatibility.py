@@ -137,18 +137,37 @@ def build_requirement_evaluations(
 ) -> list[RequirementEvaluation]:
     evaluated_at = at or now()
     url_by_id: dict[str, str] = {}
+    val_by_id: dict[str, str] = {}
     for ev in candidate.evidence:
         if ev.source_url:
             url_by_id[ev.id] = ev.source_url
+        if ev.value is not None:
+            val_by_id[ev.id] = f"{ev.value:g} {ev.unit}".strip() if ev.unit else str(ev.value)
     for attr in candidate.attributes:
         if attr.source_url:
             url_by_id[attr.id] = attr.source_url
+        val_by_id[attr.id] = attr.value
 
+    req_by_name = {attribute_key(r.name): r for r in brief.requirements}
     results: list[RequirementEvaluation] = []
     for check in assessment.checks:
         req_name = check.requirement or ("Budget" if check.constraint == "budget" else "Screen size")
         urls = list(dict.fromkeys(url_by_id[eid] for eid in check.evidence_ids if eid in url_by_id))
         missing = check.reason if check.outcome == "pending" else None
+        req_val: str | None = None
+        if check.constraint == "budget":
+            if brief.min_budget_try and brief.budget_try:
+                req_val = f"{brief.min_budget_try:,}–{brief.budget_try:,} TL"
+            elif brief.budget_try:
+                req_val = f"Up to {brief.budget_try:,} TL"
+            elif brief.min_budget_try:
+                req_val = f"At least {brief.min_budget_try:,} TL"
+        elif check.constraint == "screen" and brief.min_screen_inches:
+            req_val = f"At least {brief.min_screen_inches:g} in"
+        elif matched_req := req_by_name.get(attribute_key(req_name)):
+            req_val = matched_req.value
+        detected_vals = list(dict.fromkeys(val_by_id[eid] for eid in check.evidence_ids if eid in val_by_id))
+        detected = ", ".join(detected_vals[:2]) if detected_vals else ("Unknown" if check.outcome == "pending" else None)
         results.append(RequirementEvaluation(
             requirement=req_name,
             kind="hard",
@@ -157,6 +176,9 @@ def build_requirement_evaluations(
             evidence_ids=list(check.evidence_ids),
             source_urls=urls,
             missing_information=missing,
+            requested_value=req_val,
+            detected_value=detected,
+            result={"pass": "MATCH", "pending": "UNKNOWN", "fail": "CONTRADICT"}[check.outcome],
             evaluated_at=evaluated_at,
         ))
     for need in brief.requirements:
@@ -164,6 +186,7 @@ def build_requirement_evaluations(
             continue
         pref_check = _requirement_check(need, candidate)
         urls = list(dict.fromkeys(url_by_id[eid] for eid in pref_check.evidence_ids if eid in url_by_id))
+        detected_vals = list(dict.fromkeys(val_by_id[eid] for eid in pref_check.evidence_ids if eid in val_by_id))
         results.append(RequirementEvaluation(
             requirement=need.name,
             kind="preference",
@@ -172,6 +195,9 @@ def build_requirement_evaluations(
             evidence_ids=list(pref_check.evidence_ids),
             source_urls=urls,
             missing_information=pref_check.reason if pref_check.outcome == "pending" else None,
+            requested_value=need.value,
+            detected_value=", ".join(detected_vals[:2]) if detected_vals else "Unknown",
+            result={"pass": "MATCH", "pending": "UNKNOWN", "fail": "CONTRADICT"}[pref_check.outcome],
             evaluated_at=evaluated_at,
         ))
     return results

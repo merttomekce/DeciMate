@@ -228,6 +228,20 @@ class ResearchStore:
             )
             return [self._summary(_buyer_snapshot(data)) for data in snapshots if not data.get("test", False)]
 
+    def delete(self, research_id: str, owner: str = "") -> bool:
+        with Session(self.engine) as session, session.begin():
+            row = session.get(ResearchRow, research_id)
+            if row is None or row.owner != owner:
+                return False
+            doc_ids = select(documents.c.id).where(documents.c.research_id == research_id)
+            session.execute(delete(passages).where(passages.c.document_id.in_(doc_ids)))
+            session.execute(delete(documents).where(documents.c.research_id == research_id))
+            session.execute(delete(EvidenceRow).where(EvidenceRow.research_id == research_id))
+            session.execute(delete(CandidateRow).where(CandidateRow.research_id == research_id))
+            session.execute(delete(BriefRevisionRow).where(BriefRevisionRow.research_id == research_id))
+            session.delete(row)
+            return True
+
     @staticmethod
     def _summary(data: dict) -> ResearchSummary:
         items = data.get("candidates", [])

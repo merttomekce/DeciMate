@@ -10,8 +10,8 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from .decisions import refresh_brand_checks
+from .listings import listing_library, listings, private_listing_ids, refresh_availability
 from .scraping.amazon_identity import conflicting_asin
-from .listings import listing_library, listings, refresh_availability
 from .research_models import Research, ResearchSummary, SourceDocument, SourcePassage, now
 from .source_store import (current_source, evidence_documents, prune_expired_live_documents,
                            read_passages, record_documents, replace_live_source_documents, source_tables)
@@ -118,17 +118,25 @@ def _write_shared_rows(connection: Connection | Session, research: Research) -> 
             ))
 
 
-def _buyer_snapshot(data: dict) -> dict:
-    # Older searches could include the buyer's own offers. Preserve decision history.
+def _buyer_snapshot(data: dict, private_ids: set[str]) -> dict:
+    # Older searches may contain listings that are now private or the buyer's own offers.
     candidates = data.get("candidates", [])
-    own_ids = {c["id"] for c in candidates if c.get("own_listing") and c.get("listing_id")}
-    if not own_ids:
+    private_candidates = {c["id"] for c in candidates if c.get("listing_id") in private_ids}
+    hidden = private_candidates | {c["id"] for c in candidates if c.get("own_listing") and c.get("listing_id")}
+    if not hidden:
         return data
     return {
         **data,
-        "candidates": [c for c in candidates if c["id"] not in own_ids],
-        "selection": None if data.get("selection") in own_ids else data.get("selection"),
+        "candidates": [c for c in candidates if c["id"] not in hidden],
+        "selection": None if data.get("selection") in hidden else data.get("selection"),
+        "history": [event for event in data.get("history", []) if event.get("candidate_id") not in private_candidates],
     }
+
+
+def _visible_documents(research_id: str):
+    owner = select(ResearchRow.owner).where(ResearchRow.id == research_id).scalar_subquery()
+    private_candidates = private_listing_ids(owner).with_only_columns("secondhand-" + listings.c.id)
+    return (documents.c.research_id == research_id) & documents.c.candidate_id.not_in(private_candidates)
 
 
 class ResearchStore:
@@ -144,6 +152,11 @@ class ResearchStore:
             Base.metadata.create_all(connection)
             listings.create(connection, checkfirst=True)
             listing_library.create(connection, checkfirst=True)
+            listing_columns = {column["name"] for column in inspect(connection).get_columns(listings.name)}
+            if "shared" not in listing_columns:
+                connection.exec_driver_sql("ALTER TABLE secondhand_listing ADD COLUMN shared BOOLEAN NOT NULL DEFAULT 0")
+            if "withdrawn" not in listing_columns:
+                connection.exec_driver_sql("ALTER TABLE secondhand_listing ADD COLUMN withdrawn BOOLEAN NOT NULL DEFAULT 0")
             columns = connection.exec_driver_sql("PRAGMA table_info(research)").fetchall()
             if not any(column[1] == "owner" for column in columns):
                 connection.exec_driver_sql("ALTER TABLE research ADD COLUMN owner TEXT NOT NULL DEFAULT ''")
@@ -169,7 +182,7 @@ class ResearchStore:
         with Session(self.engine) as session:
             rows = session.execute(select(documents.c.candidate_id, documents.c.kind, documents.c.source_url,
                                           documents.c.checked_at, documents.c.text)
-                                   .where(documents.c.research_id == research_id)
+                                   .where(_visible_documents(research_id))
                                    .order_by(documents.c.checked_at.desc(), documents.c.id)).mappings()
             for row in rows:
                 sources.setdefault(row["candidate_id"], []).append(dict(row))
@@ -180,7 +193,7 @@ class ResearchStore:
         with Session(self.engine) as session:
             rows = session.execute(select(documents.c.candidate_id, documents.c.kind,
                                           documents.c.mode, documents.c.checked_at)
-                                   .where(documents.c.research_id == research_id)
+                                   .where(_visible_documents(research_id))
                                    )
             for candidate_id, kind, mode, checked_at in rows:
                 if current_source(kind, mode, checked_at):
@@ -195,7 +208,9 @@ class ResearchStore:
             ))
             if owned is None:
                 return None
-            return read_passages(session, research_id, model_code, documents, passages)
+            private = {"secondhand-" + identifier for identifier in session.scalars(private_listing_ids(owner))}
+            return [record for record in read_passages(session, research_id, model_code, documents, passages)
+                    if record.candidate_id not in private]
 
     def close(self) -> None:
         self.engine.dispose()
@@ -217,7 +232,8 @@ class ResearchStore:
             row = session.scalar(select(ResearchRow).where(ResearchRow.id == research_id, ResearchRow.owner == owner))
             if row is None:
                 return None
-            state = Research.model_validate(_buyer_snapshot(row.snapshot))
+            private = set(session.scalars(private_listing_ids(owner)))
+            state = Research.model_validate(_buyer_snapshot(row.snapshot, private))
             # Older discovery runs could merge sibling Amazon variants by series name.
             ambiguous = {c.id: c for c in state.candidates if c.average_review_rating is not None
                          and any(conflicting_asin(c.model_code, url) for url in c.source_urls)}
@@ -238,7 +254,8 @@ class ResearchStore:
             snapshots = session.scalars(
                 select(ResearchRow.snapshot).where(ResearchRow.owner == owner).order_by(ResearchRow.updated_at.desc()),
             )
-            return [self._summary(_buyer_snapshot(data)) for data in snapshots if not data.get("test", False)]
+            private = set(session.scalars(private_listing_ids(owner)))
+            return [self._summary(_buyer_snapshot(data, private)) for data in snapshots if not data.get("test", False)]
 
     def delete(self, research_id: str, owner: str = "") -> bool:
         with Session(self.engine) as session, session.begin():
@@ -281,7 +298,10 @@ class ResearchStore:
     def get_for_audit(self, research_id: str) -> tuple[Research, str] | None:
         with Session(self.engine) as session:
             row = session.execute(select(ResearchRow.snapshot, ResearchRow.owner).where(ResearchRow.id == research_id)).one_or_none()
-            return (Research.model_validate(row.snapshot), row.owner) if row else None
+            if row is None:
+                return None
+            private = set(session.scalars(private_listing_ids(row.owner)))
+            return Research.model_validate(_buyer_snapshot(row.snapshot, private)), row.owner
 
     def save(self, research: Research, revision: int, owner: str = "", *,
              sources: list[tuple[str, SourceDocument]] | None = None,

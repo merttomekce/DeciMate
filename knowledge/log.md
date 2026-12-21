@@ -2,6 +2,10 @@
 
 ## 2026-12-21
 
+- Added five rotating [Research examples](../DESIGN.md#application) to the empty composer. Chromium checks covered a complete loop, focus, typed and example input, mobile wrapping and the static reduced-motion hint.
+
+- **Fix**. Made [account listings](concepts/evidence.md#second-hand-offers) private by default and required explicit marketplace sharing on creation. Tests covered guest and second-account access, photo access, the listing library, and saved research and passages after migration.
+
 - **Feature Comparison**. Removed User experience and its automatic model request. The Rating row shows the average and count. Written review summaries remain in product details and chat.
 
 - **Rating retrieval and review questions**. Added separate live rating documents, passage search and audit counts. Connected shopping chat can request model-scoped review lookup, fetch missing reviews through enabled adapters and save summaries in product details. Hosted browser calls preserve signed review evidence. See [the evidence contract](concepts/evidence.md#customer-ratings-and-review-questions).

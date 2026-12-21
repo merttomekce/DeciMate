@@ -464,6 +464,28 @@ button.session:disabled { color: var(--sidebar-muted); }
   padding: 0.75rem;
 }
 .composer-label { margin: 0.1rem 0.5rem 0.6rem; }
+.request-field { position: relative; min-width: 0; }
+.request-hint { display: none; }
+.request textarea:focus::placeholder { opacity: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .request textarea::placeholder { opacity: 0; }
+  .request textarea:placeholder-shown:not(:focus) + .request-hint {
+    display: block;
+    position: absolute;
+    inset: calc(0.8rem + 1px);
+    overflow: hidden;
+    pointer-events: none;
+    user-select: none;
+    white-space: pre-wrap;
+    color: var(--muted);
+  }
+  .request-hint::after {
+    content: "";
+    border-inline-end: 2px solid var(--brand);
+    animation: hint-caret 1.1s ease-in-out infinite;
+  }
+  @keyframes hint-caret { 50% { opacity: 0.2; } }
+}
 .request textarea {
   display: block;
   min-height: 6.25rem;

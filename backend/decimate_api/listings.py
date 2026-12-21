@@ -1,9 +1,9 @@
-"""Published offers are shared. Drafts and account details are never part of the catalog."""
+"""Account listings and explicitly shared second-hand offers."""
 import re
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import JSON, Column, Integer, LargeBinary, MetaData, String, Table, select
+from sqlalchemy import JSON, Boolean, Column, Integer, LargeBinary, MetaData, String, Table, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
@@ -18,6 +18,8 @@ listings = Table(
     Column("category", String, nullable=False, index=True),
     Column("price", Integer, nullable=False),
     Column("published", String, nullable=False),
+    Column("shared", Boolean, nullable=False, server_default="0"),
+    Column("withdrawn", Boolean, nullable=False, server_default="0"),
     Column("details", JSON, nullable=False),
     Column("photo", LargeBinary, nullable=False),
 )
@@ -28,8 +30,19 @@ listing_library = Table(
     Column("viewed", String),
     Column("saved", String),
 )
-fields = (listings.c.id, listings.c.owner, listings.c.published, listings.c.details)
+fields = (listings.c.id, listings.c.owner, listings.c.published, listings.c.details, listings.c.shared)
 ListingCategory = Literal["television", "laptop", "monitor", "headphones", "smartphone"]
+
+
+def visible_to(viewer: str):
+    access = listings.c.shared.is_(True)
+    if viewer:
+        access = access | (listings.c.owner == viewer)
+    return listings.c.withdrawn.is_(False) & access
+
+
+def private_listing_ids(owner: str):
+    return select(listings.c.id).where(listings.c.shared.is_(False), listings.c.owner != owner)
 
 
 class Feature(BaseModel):
@@ -82,7 +95,7 @@ def matching_offers(engine: Engine, research: Research, owner: str, question: st
     if not research.confirmed or research.test or brief.category == "other":
         return []
     query = select(listings.c.id, listings.c.details).where(
-        listings.c.category == brief.category, listings.c.owner != owner,
+        listings.c.category == brief.category, listings.c.owner != owner, visible_to(""),
     )
     if brief.budget_try:
         query = query.where(listings.c.price <= brief.budget_try)
@@ -143,7 +156,7 @@ def refresh_availability(session: Session, research: Research) -> None:
     saved = {c.listing_id: c for c in research.candidates if c.listing_id and not c.withdrawn}
     if not saved:
         return
-    active = set(session.scalars(select(listings.c.id).where(listings.c.id.in_(saved))))
+    active = set(session.scalars(select(listings.c.id).where(listings.c.id.in_(saved), listings.c.withdrawn.is_(False))))
     at = now()
     for identifier, candidate in saved.items():
         if identifier not in active:

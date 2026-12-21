@@ -11,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import Engine
 
-from .listings import Draft, ListingCategory, Offer, fields, listing_library, listings
+from .listings import Draft, ListingCategory, Offer, fields, listing_library, listings, visible_to
 from .local_accounts import AccountSession, LocalAccounts, require_local_request
 from .model_connection.gateway import ImageUnsupported, ModelGateway, ModelUnavailable, model_json
 from .model_connection.sessions import VISION_COOKIE, ModelSessions, model_cookie
@@ -34,6 +34,7 @@ class Photo(BaseModel):
 
 class Publish(Photo):
     offer: Offer
+    shared: bool = False
 
 
 def clean_photo(encoded: str) -> bytes:
@@ -126,7 +127,7 @@ def listing_router(engine: Engine, accounts: LocalAccounts, sessions: ModelSessi
         with engine.begin() as conn:
             conn.execute(listings.insert().values(
                 id=identifier, owner=owner, published=now().isoformat(), category=payload.offer.category,
-                price=payload.offer.price, details=payload.offer.model_dump(), photo=jpeg,
+                price=payload.offer.price, details=payload.offer.model_dump(), photo=jpeg, shared=payload.shared,
             ))
         return identifier
 
@@ -139,7 +140,7 @@ def listing_router(engine: Engine, accounts: LocalAccounts, sessions: ModelSessi
     def browse(request: Request, category: ListingCategory | None = None, listing: str | None = None,
                mine: bool = False, offset: int = Query(default=0, ge=0)):
         owner = accounts.owner(request)
-        query = select(*fields)
+        query = select(*fields).where(visible_to(owner))
         if listing:
             query = query.where(listings.c.id == listing)
         if category:
@@ -148,7 +149,7 @@ def listing_router(engine: Engine, accounts: LocalAccounts, sessions: ModelSessi
             query = query.where(listings.c.owner == owner)
         with engine.connect() as conn:
             rows = conn.execute(query.order_by(listings.c.published.desc()).offset(offset).limit(25)).all()
-        return {"items": [dict(**row.details, id=row.id, published=row.published, mine=row.owner == owner)
+        return {"items": [dict(**row.details, id=row.id, published=row.published, mine=row.owner == owner, shared=row.shared)
                           for row in rows[:24]], "more": len(rows) > 24}
 
     def viewer(request: Request, response: Response) -> str:
@@ -169,14 +170,15 @@ def listing_router(engine: Engine, accounts: LocalAccounts, sessions: ModelSessi
     def read_library(viewer_id: Viewer):
         query = select(*fields, library.viewed, library.saved).join(
             listing_library, library.listing_id == listings.c.id,
-        ).where(library.viewer == viewer_id)
+        ).where(library.viewer == viewer_id, visible_to(viewer_id))
         with engine.connect() as conn:
             recent = conn.execute(query.where(library.viewed.is_not(None))
                                   .order_by(library.viewed.desc()).limit(24)).all()
             saved = conn.execute(query.where(library.saved.is_not(None)).order_by(library.saved.desc())).all()
         return {
             "recent": [{"id": r.id, "title": r.details["title"], "category": r.details["category"]} for r in recent],
-            "saved": [dict(**r.details, id=r.id, published=r.published, mine=r.owner == viewer_id) for r in saved],
+            "saved": [dict(**r.details, id=r.id, published=r.published, mine=r.owner == viewer_id, shared=r.shared)
+                      for r in saved],
         }
 
     @router.put("/{identifier}/library/{action}", status_code=204)
@@ -187,16 +189,17 @@ def listing_router(engine: Engine, accounts: LocalAccounts, sessions: ModelSessi
                 conn.execute(listing_library.update().where(key).values(saved=None))
                 conn.execute(listing_library.delete().where(key, library.viewed.is_(None)))
                 return
-            if not conn.scalar(select(listings.c.id).where(listings.c.id == identifier)):
+            if not conn.scalar(select(listings.c.id).where(listings.c.id == identifier, visible_to(viewer_id))):
                 raise HTTPException(404, "Listing unavailable.")
             update = {"viewed" if action == "view" else "saved": now().isoformat()}
             statement = insert(listing_library).values(viewer=viewer_id, listing_id=identifier, **update)
             conn.execute(statement.on_conflict_do_update(index_elements=[library.viewer, library.listing_id], set_=update))
 
     @router.get("/{identifier}/photo")
-    def photo(identifier: str):
+    def photo(identifier: str, request: Request):
+        owner = accounts.owner(request)
         with engine.connect() as conn:
-            jpeg = conn.scalar(select(listings.c.photo).where(listings.c.id == identifier))
+            jpeg = conn.scalar(select(listings.c.photo).where(listings.c.id == identifier, visible_to(owner)))
         if jpeg is None:
             raise HTTPException(404, "Listing unavailable.")
         return Response(jpeg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
@@ -204,9 +207,9 @@ def listing_router(engine: Engine, accounts: LocalAccounts, sessions: ModelSessi
     @router.delete("/{identifier}", status_code=204)
     def withdraw(identifier: str, account: Seller) -> Response:
         with engine.begin() as conn:
-            result = conn.execute(listings.delete().where(
-                listings.c.id == identifier, listings.c.owner == account.account.id,
-            ))
+            result = conn.execute(listings.update().where(
+                listings.c.id == identifier, listings.c.owner == account.account.id, listings.c.withdrawn.is_(False),
+            ).values(withdrawn=True, photo=b"", details={}, price=0))
             if not result.rowcount:
                 raise HTTPException(404, "Listing unavailable.")
             conn.execute(listing_library.delete().where(library.listing_id == identifier))

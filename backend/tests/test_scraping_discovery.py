@@ -16,11 +16,13 @@ import httpx
 from PIL import Image
 from fastapi.testclient import TestClient
 
+from decimate_api.listings import listing_passages, matching_offers
 from decimate_api.local_accounts import LocalAccounts
 from decimate_api.main import create_app
 from decimate_api.model_connection.config import CloudConnection
 from decimate_api.model_connection.gateway import ModelGateway
-from decimate_api.research_models import Brief, Candidate, Evidence, Requirement
+from decimate_api.research_models import Brief, Candidate, Evidence, Requirement, Research
+from decimate_api.research_store import ResearchStore
 from decimate_api.scraping.adapters import get_adapter
 from decimate_api.scraping.adapters.base import SourceConfigRecord, listing_from_product_jsonld
 from decimate_api.scraping.attributes import canonical_attribute_key, normalize_attribute_value, parse_bool_text
@@ -736,6 +738,75 @@ class DiscoveryE2EAndAdminTests(unittest.TestCase):
             time.sleep(0.05)
         self.fail("Timed out waiting for background discovery job to finish.")
 
+    def test_secondhand_listing_is_private_by_default(self) -> None:
+        image = BytesIO()
+        Image.new("RGB", (80, 60)).save(image, "PNG")
+        offer = {"title": "Personal laptop", "category": "laptop", "condition": "Good", "price": 10000}
+        path = "/api/listings"
+        guest = self.enterContext(TestClient(self.app, base_url="http://localhost:5173", client=("127.0.0.1", 50004)))
+        response = self.admin.post(path, json={"offer": offer, "photo": base64.b64encode(image.getvalue()).decode()})
+        self.assertEqual(response.status_code, 201, response.text)
+        identifier = response.json()["id"]
+        detail = f"{path}?listing={identifier}"
+        photo = f"{path}/{identifier}/photo"
+        action = f"{path}/{identifier}/library/"
+        for viewer in (guest, self.customer):
+            with self.subTest(viewer=viewer):
+                self.assertEqual(viewer.get(path).json()["items"], [])
+                self.assertEqual(viewer.get(detail).json()["items"], [])
+                self.assertEqual(viewer.get(photo).status_code, 404)
+                self.assertEqual(viewer.put(action + "save").status_code, 404)
+                self.assertEqual(viewer.put(action + "view").status_code, 404)
+                self.assertEqual(viewer.get(path + "/library").json(), {"recent": [], "saved": []})
+        item = self.admin.get(detail).json()["items"][0]
+        self.assertTrue(item["mine"])
+        self.assertFalse(item["shared"])
+        self.assertEqual(self.admin.get(photo).status_code, 200)
+        self.assertEqual(self.admin.put(action + "save").status_code, 204)
+        self.assertEqual(self.admin.get(path + "/library").json()["saved"], [item])
+
+    def test_legacy_secondhand_listing_becomes_private_in_saved_research(self) -> None:
+        image = BytesIO()
+        Image.new("RGB", (80, 60)).save(image, "PNG")
+        offer = {"title": "Legacy laptop", "category": "laptop", "condition": "Good", "price": 10000,
+                 "model_code": "LEGACY-10"}
+        path = "/api/listings"
+        response = self.admin.post(path, json={"offer": offer, "photo": base64.b64encode(image.getvalue()).decode(),
+                                               "shared": True})
+        self.assertEqual(response.status_code, 201, response.text)
+        identifier = response.json()["id"]
+        self.assertEqual(self.customer.put(f"{path}/{identifier}/library/save").status_code, 204)
+
+        store = ResearchStore(self.db_path)
+        self.addCleanup(store.close)
+        owner = self.customer.get("/api/account/session").json()["account"]["id"]
+        state = Research(request="Find a laptop", brief=Brief(category="laptop"), confirmed=True)
+        state.candidates = matching_offers(store.engine, state, owner)
+        self.assertEqual([c.listing_id for c in state.candidates], [identifier])
+        state.candidates[0].on_shortlist = True
+        state.selection = state.candidates[0].id
+        store.create(state, owner)
+        store.save(state, 1, owner, sources=listing_passages(state, "http://localhost:5173"))
+        self.assertTrue(store.list_passages(state.id, owner, offer["model_code"]))
+
+        with store.engine.begin() as conn:
+            conn.exec_driver_sql("ALTER TABLE secondhand_listing DROP COLUMN shared")
+            conn.exec_driver_sql("ALTER TABLE secondhand_listing DROP COLUMN withdrawn")
+        store.start()
+
+        self.assertEqual(self.customer.get(path).json()["items"], [])
+        self.assertEqual(self.customer.get(path + "/library").json()["saved"], [])
+        self.assertEqual(self.admin.get(path).json()["items"][0]["id"], identifier)
+        saved = self.customer.get(f"/api/research/{state.id}").json()
+        self.assertEqual(saved["candidates"], [])
+        self.assertIsNone(saved["selection"])
+        self.assertEqual(store.list_passages(state.id, owner, offer["model_code"]), [])
+        self.assertEqual(store.document_counts(state.id), {})
+        self.assertEqual(matching_offers(store.engine, state.model_copy(update={"candidates": []}), owner), [])
+        self.assertEqual(self.admin.delete(f"{path}/{identifier}").status_code, 204)
+        self.assertEqual(self.customer.get(f"/api/research/{state.id}").json()["candidates"], [])
+        self.assertEqual(store.list_passages(state.id, owner, offer["model_code"]), [])
+
     def test_secondhand_photo_review_discovery_chat_and_withdrawal(self) -> None:
         image = BytesIO()
         Image.new("RGB", (80, 60)).save(image, "PNG")
@@ -744,7 +815,7 @@ class DiscoveryE2EAndAdminTests(unittest.TestCase):
         draft = {"title": "LG", "category": "television", "model_code": "OLED55C4",
                  "attributes": [{"name": "Panel", "value": "OLED"}]}
         offer = {**draft, "title": "LG 55 used", "condition": "Good", "price": 25500}
-        publish = {**photo, "offer": offer}
+        publish = {**photo, "offer": offer, "shared": True}
         path = "/api/listings"
         guest = self.enterContext(TestClient(self.app, base_url="http://localhost:5173", client=("127.0.0.1", 50004)))
         self.assertEqual(guest.post(path, json=publish).status_code, 401)

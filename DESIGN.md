@@ -10,6 +10,8 @@ This document records shared design guidance for the landing page and the applic
 
 ## Application
 
+- In the empty Research composer, cycle through five buying requests with a typewriter effect. Hide the hint on focus and while the field has a value. Keep the field size fixed during typing and show a single static example for reduced motion.
+
 - In product results, distinguish matches from products the user saved. Lead with the product, price and verified highlights. Show missing or conflicting information beside the result. Keep the checks, correction tools and source links under **Details & sources**.
 
 - In **Your search**, show one value per line with plain labels. Collapse repeated budget and screen limits, preserve different targets, and distinguish must-haves from optional preferences. Keep raw fields available in the admin audit.

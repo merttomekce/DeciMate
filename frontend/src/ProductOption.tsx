@@ -24,7 +24,7 @@ const COMPARISON_NAMES = new Set(["akakce", "akakçe", "fiyatgetir"]);
 const INVALID_RETAILER_HOST_RE = /(?:mystagingwebsite\.com|\.staging\.|^example\.(?:com|org|net)$|\.invalid$|\.local$|^localhost$)/i;
 const PROMO_NOTE_RE = /(?:en\s+ucuz\s+.+?\s+fiyatlar[ıi]|taksit\s+ve\s+indirimleri\s+ka[çc][ıi]rma|akak[çc]e'?de\s+kar[şs][ıi]la[şs]t[ıi]r|fiyatlar[ıi]n[ıi]\s+kar[şs][ıi]la[şs]t[ıi]r)/i;
 const HIDDEN_SPEC_KEYS = new Set(["seller_offer", "original_price", "discount_pct", "availability", "variants", "tags", "category", "brand"]);
-const NOISY_SPEC_LABEL_RE = /(veri\s+kategorisi|işleme\s+amaç|isleme\s+amac|çerez|cerez|cookie|kvkk|gizlilik|aydınlatma|kargo|teslimat|iade|taksit|^(?:tags|etiketler|ürün|urun|market|stok\s+durumu|sku|asin|barkod|gtin|ean)$)/i;
+const NOISY_SPEC_LABEL_RE = /(veri\s+kategorisi|işleme\s+amaç|isleme\s+amac|çerez|cerez|cookie|kvkk|gizlilik|aydınlatma|kargo|teslimat|iade|taksit|dönem|donem|aylık\s+tutar|aylik\s+tutar|^\d+\s*x\s*ay|^(?:tags|etiketler|ürün|urun|market|stok\s+durumu|sku|asin|barkod|gtin|ean)$)/i;
 
 function readable(text: string) {
   return text.replaceAll("_", " ").replace(/\s+/g, " ").trim();
@@ -374,8 +374,13 @@ export function ProductOption({
   const price = item.evidence.find((fact) => fact.field === "price_try");
   const screen = item.evidence.find((fact) => fact.field === "screen_inches");
   const checks = item.evaluations ?? [];
-  const pending = [...new Set(checks.filter(c => c.kind === "hard" && c.outcome === "pending")
-    .map(c => checkName(c.requirement)))];
+  const hardChecks = checks.filter(c => c.kind === "hard");
+  const evalResult = (check: RequirementEvaluation): "MATCH" | "UNKNOWN" | "CONTRADICT" =>
+    check.result ?? (check.outcome === "pass" ? "MATCH" : check.outcome === "fail" ? "CONTRADICT" : "UNKNOWN");
+  const matchedChecks = hardChecks.filter(c => evalResult(c) === "MATCH");
+  const unknownChecks = hardChecks.filter(c => evalResult(c) === "UNKNOWN");
+  const contradictedChecks = hardChecks.filter(c => evalResult(c) === "CONTRADICT");
+  const pending = [...new Set(unknownChecks.map(c => checkName(c.requirement)))];
   const offerInfo = resolveOffersAndProvenance(item, price);
   const cleanSpecs = buildCleanSpecs(item, screen);
   const origPriceAttr = item.original_price_try && price?.value && item.original_price_try > price.value
@@ -388,13 +393,38 @@ export function ProductOption({
   const identifiers = [item.brand, item.model_code && /[A-Za-z]/.test(item.model_code) ? item.model_code : null].filter(value =>
     value && !item.name.toLowerCase().includes(value.toLowerCase()));
   const detailsId = "details-" + item.id;
-  const status = item.dismissed ? "Excluded by you" : selected ? "Your choice" : {
-    pending: "Needs checking", eliminated: "Not a match", active: "Matches your search", shortlisted: "Shortlisted",
-  }[item.status];
+  const evalBadge = item.evaluation_status ?? (
+    item.status === "eliminated" ? "EXCLUDE"
+      : item.status === "pending" ? "PENDING"
+        : hardChecks.length > 0 ? "MATCH" : null
+  );
+  const status = item.dismissed ? "Excluded by you" : selected ? "Your choice" : evalBadge === "MATCH"
+    ? (item.status === "shortlisted" ? "MATCH · Shortlisted" : "MATCH · All requested features confirmed")
+    : evalBadge === "PENDING"
+      ? "PENDING · Needs verification"
+      : evalBadge === "EXCLUDE"
+        ? "EXCLUDE · Feature mismatch"
+        : {
+          pending: "Needs checking", eliminated: "Not a match", active: "Matches your search", shortlisted: "Shortlisted",
+        }[item.status];
   const fields = pending.map(name => name === "Price" || name === "Screen size" ? name.toLowerCase() : name);
   const reason = item.status === "pending" && pending.length
     ? `Verify ${new Intl.ListFormat("en").format(fields)} before choosing.`
     : !canChoose ? readable(item.reason) : "";
+  const fmtCheckChip = (check: RequirementEvaluation) => {
+    const lbl = checkName(check.requirement);
+    const det = check.detected_value && check.detected_value !== "Unknown" ? ` (${check.detected_value})` : "";
+    return `${lbl}${det}`;
+  };
+  const sentimentLabel = item.overall_review_sentiment === "positive"
+    ? "Positive"
+    : item.overall_review_sentiment === "negative"
+      ? "Negative"
+      : item.overall_review_sentiment === "mixed"
+        ? "Mixed"
+        : null;
+  const lowReviewConfidence = (item.review_analysis_confidence !== null && item.review_analysis_confidence !== undefined && item.review_analysis_confidence < 0.55)
+    || (item.review_count !== null && item.review_count !== undefined && item.review_count > 0 && item.review_count <= 2);
   const sourceSummary = (() => {
     if (offerInfo.comparisonDiscoverySources.length > 0) {
       return `Price discovered via ${formatList(offerInfo.comparisonDiscoverySources)}.`;
@@ -445,7 +475,9 @@ export function ProductOption({
       </div>
       {item.listing_id && !item.withdrawn && <small>Condition and specifications are reported by the seller.</small>}
       <div className="product-fit">
-        <strong className={"state " + item.status}>{status}</strong>
+        <strong className={"state " + item.status}>
+          {status}{item.manual_decision === "match" ? " · confirmed by you" : ""}
+        </strong>
         {reason && <span>{reason}</span>}
         {conflicts.length > 0 && <span>Sources disagree on {conflicts.join(", ")}.</span>}
         {item.preference_matches.length > 0 && <span>Matches your preferences for {item.preference_matches.map(readable).join(", ")}.</span>}
@@ -455,6 +487,28 @@ export function ProductOption({
           </span>
         )}
       </div>
+      {!item.dismissed && hardChecks.length > 0 && (
+        <dl className="feature-eval-summary" aria-label="Feature match summary">
+          {matchedChecks.length > 0 && (
+            <div className="eval-row eval-match">
+              <dt>Matched</dt>
+              <dd>{[...new Set(matchedChecks.map(fmtCheckChip))].join(", ")}</dd>
+            </div>
+          )}
+          {unknownChecks.length > 0 && (
+            <div className="eval-row eval-unknown">
+              <dt>Unknown</dt>
+              <dd>{[...new Set(unknownChecks.map(c => checkName(c.requirement)))].join(", ")}</dd>
+            </div>
+          )}
+          {contradictedChecks.length > 0 && (
+            <div className="eval-row eval-contradict">
+              <dt>Contradicted</dt>
+              <dd>{[...new Set(contradictedChecks.map(fmtCheckChip))].join(", ")}</dd>
+            </div>
+          )}
+        </dl>
+      )}
       {!item.listing_id && offerInfo.directOffers.length > 1 && (
         <ul className="card-direct-offers" aria-label="Direct retailer offers">
           {offerInfo.directOffers.map((off) => (
@@ -500,6 +554,16 @@ export function ProductOption({
           <button disabled={busy} onClick={() => onProductAction(item.id, "undo")}>Restore to results</button>
         ) : (
           <>
+            {item.status === "pending" && (
+              <button disabled={busy} onClick={() => onProductAction(item.id, "match", "Confirmed as a match by you.")}>
+                Mark as match
+              </button>
+            )}
+            {item.manual_decision === "match" && (
+              <button className="subtle-action" disabled={busy} onClick={() => onProductAction(item.id, "undo")}>
+                Undo match
+              </button>
+            )}
             {item.on_shortlist ? (
               <button disabled={busy} onClick={() => onProductAction(item.id, "undo")}>Remove from shortlist</button>
             ) : (
@@ -546,7 +610,15 @@ export function ProductOption({
                 return (
                   <li key={name}>
                     <strong>{name}</strong>
-                    <span>{failed ? "Doesn’t match" : unknown ? "Needs checking" : "Matches"}</span>
+                    <span className={failed ? "check-badge check-contradict" : unknown ? "check-badge check-unknown" : "check-badge check-match"}>
+                      {failed ? "CONTRADICT" : unknown ? "UNKNOWN" : "MATCH"}
+                    </span>
+                    {group[0]?.requested_value && (
+                      <small>
+                        Requested: {group[0].requested_value}
+                        {group[0].detected_value ? ` · Detected: ${group[0].detected_value}` : ""}
+                      </small>
+                    )}
                     {[...new Set(group.map(checkExplanation))].map(text => <small key={text}>{text}</small>)}
                     {urls.map(url => <a key={url} href={url} target="_blank" rel="noreferrer">{sourceName(url)}</a>)}
                   </li>
@@ -662,6 +734,63 @@ export function ProductOption({
                     </a>
                   ) : "Direct store link unavailable."}
                 </p>
+              )}
+            </section>
+          )}
+
+          {!item.listing_id && (
+            <section className="detail-section review-summary-section">
+              <h4>Customer reviews</h4>
+              {item.review_summary ? (
+                <div className="review-summary-card">
+                  <div className="review-summary-meta">
+                    {sentimentLabel && (
+                      <span className={"review-sentiment sentiment-" + item.overall_review_sentiment}>
+                        {sentimentLabel}
+                      </span>
+                    )}
+                    {item.average_review_rating !== null && item.average_review_rating !== undefined && (
+                      <strong className="review-rating-value">{item.average_review_rating.toFixed(1)} / 5</strong>
+                    )}
+                    {item.review_count !== null && item.review_count !== undefined && item.review_count > 0 && (
+                      <span className="muted">{item.review_count.toLocaleString("en-US")} {item.review_count === 1 ? "review" : "reviews"}</span>
+                    )}
+                    {lowReviewConfidence && (
+                      <span className="muted">Limited review sample</span>
+                    )}
+                  </div>
+                  <p className="review-summary-text">{item.review_summary}</p>
+                  {(item.positive_aspects?.length || item.negative_aspects?.length || item.common_complaints?.length) ? (
+                    <dl className="review-aspects-list">
+                      {item.positive_aspects && item.positive_aspects.length > 0 && (
+                        <div>
+                          <dt>Praised</dt>
+                          <dd>{item.positive_aspects.join(", ")}</dd>
+                        </div>
+                      )}
+                      {item.negative_aspects && item.negative_aspects.length > 0 && (
+                        <div>
+                          <dt>Drawbacks</dt>
+                          <dd>{item.negative_aspects.join(", ")}</dd>
+                        </div>
+                      )}
+                      {item.common_complaints && item.common_complaints.length > 0 && (
+                        <div>
+                          <dt>Common concerns</dt>
+                          <dd>{item.common_complaints.join(", ")}</dd>
+                        </div>
+                      )}
+                    </dl>
+                  ) : null}
+                  <small className="muted">Derived from customer reviews — separate from verified technical specifications.</small>
+                </div>
+              ) : item.average_review_rating !== null && item.average_review_rating !== undefined ? (
+                <p className="muted">
+                  Average rating: <strong>{item.average_review_rating.toFixed(1)} / 5</strong>
+                  {item.review_count ? ` (${item.review_count.toLocaleString("en-US")} ratings)` : ""}. Individual written reviews were not publicly accessible on the source page.
+                </p>
+              ) : (
+                <p className="muted">No public customer reviews were available on the checked source page.</p>
               )}
             </section>
           )}

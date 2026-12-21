@@ -38,6 +38,7 @@ def research_router(
     store: ResearchStore, interpreter: BriefInterpreter, catalog: ResearchCatalog, accounts: LocalAccounts,
     semantic_search: Callable[[str, str, list[SourcePassage], str, int], list[SourcePassage]] | None = None,
     review_model: Classifier | None = None,
+    on_delete: Callable[[str], None] | None = None,
 ) -> APIRouter:
     graph = build_research_graph()
     retriever = EvidenceRetriever(store, semantic_search)
@@ -134,6 +135,15 @@ def research_router(
     @router.get("/{research_id}")
     def get_session(research_id: str, owner: Owner) -> Research:
         return load(research_id, owner)[0]
+
+    @router.delete("/{research_id}", status_code=204)
+    def delete_session(research_id: str, request: Request, owner: Owner) -> Response:
+        if not store.delete(research_id, owner):
+            raise HTTPException(404, "Research session not found.")
+        if on_delete is not None:
+            on_delete(research_id)
+        request.state.audit_target = research_id
+        return Response(status_code=204)
 
     @router.post("/{research_id}/needs-reply")
     def answer_needs(research_id: str, payload: NeedsAnswer, owner: Owner) -> Research:

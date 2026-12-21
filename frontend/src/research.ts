@@ -65,6 +65,9 @@ export interface RequirementEvaluation {
   evidence_ids: string[];
   source_urls: string[];
   missing_information?: string | null;
+  requested_value?: string | null;
+  detected_value?: string | null;
+  result?: "MATCH" | "UNKNOWN" | "CONTRADICT" | null;
   evaluated_at: string;
 }
 
@@ -109,12 +112,22 @@ export interface Candidate {
   attributes: AttributeEvidence[];
   evaluations?: RequirementEvaluation[];
   preference_matches: string[];
+  evaluation_status?: "MATCH" | "PENDING" | "EXCLUDE" | null;
+  review_summary?: string | null;
+  overall_review_sentiment?: "positive" | "mixed" | "negative" | null;
+  average_review_rating?: number | null;
+  review_count?: number | null;
+  positive_aspects?: string[];
+  negative_aspects?: string[];
+  common_complaints?: string[];
+  review_analysis_confidence?: number | null;
   status: CandidateStatus;
   failed_constraints: Constraint[];
   reason: string;
   can_undo: boolean;
   on_shortlist: boolean;
   dismissed: boolean;
+  manual_decision?: "match" | "exclude" | null;
 }
 
 export interface ResearchSummary {
@@ -255,6 +268,10 @@ function json(method: "POST" | "PUT", payload: object): RequestInit {
 }
 
 export const listResearch = (signal: AbortSignal) => request<ResearchSummary[]>("", { signal });
+export async function deleteResearch(id: string): Promise<void> {
+  const response = await apiFetch(base + "/" + encodeURIComponent(id), { method: "DELETE" });
+  await check(response);
+}
 export async function openResearch(id: string, signal?: AbortSignal) {
   if (!demo) return discoveryState(id, signal);
   return request<Research>("/" + encodeURIComponent(id), { signal });
@@ -266,7 +283,7 @@ export const saveBrief = (id: string, brief: Brief, version?: number) =>
   request<Research>("/" + id + "/brief" + (version === undefined ? "" : "?version=" + version), json("PUT", brief));
 export const chooseResultSource = (id: string, source: string) =>
   request<Research>("/" + id + "/result-source/" + encodeURIComponent(source), { method: "PUT" });
-export type ProductAction = "eliminate" | "shortlist" | "undo";
+export type ProductAction = "eliminate" | "shortlist" | "match" | "undo";
 export const saveDecision = (id: string, candidateId: string, action: ProductAction, reason?: string) =>
   request<Research>("/" + id + "/candidates/" + encodeURIComponent(candidateId) + "/decision", json("POST", { action, reason }));
 export const saveSelection = (id: string, candidateId: string | null) =>

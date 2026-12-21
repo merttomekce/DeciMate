@@ -13,6 +13,7 @@ from ..research_models import AttributeEvidence, Evidence, Research, new_id, now
 from ..research_store import ResearchStore
 from .attributes import canonical_attribute_key, normalize_attribute_value
 from .engine import DiscoveryCoordinator
+from .feature_evaluator import evaluate_candidates_with_llm
 
 
 class ProvideEvidenceIn(BaseModel):
@@ -87,10 +88,11 @@ def discovery_user_router(
         return result
 
     @router.post("/{research_id}/candidates/{candidate_id}/evidence")
-    def provide_candidate_evidence(
+    async def provide_candidate_evidence(
         research_id: str,
         candidate_id: str,
         payload: ProvideEvidenceIn,
+        request: Request,
         owner: Owner,
     ) -> Research:
         loaded = store.get(research_id, owner)
@@ -150,6 +152,13 @@ def discovery_user_router(
         if url_str not in cand.source_urls:
             cand.source_urls.append(url_str)
         _record_evaluation(state, cand)
+        await evaluate_candidates_with_llm(
+            coordinator.gateway,
+            _model_conn(request),
+            state.brief,
+            [cand],
+            request_text=state.request,
+        )
         if not store.save(state, revision, owner):
             raise HTTPException(409, "Research changed in another request. Reload and retry.")
         return state

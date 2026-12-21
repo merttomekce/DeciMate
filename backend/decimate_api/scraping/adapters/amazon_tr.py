@@ -22,7 +22,7 @@ from ..http import (
     RobotsDisallowedError,
     ScrapingHttpClient,
 )
-from ..models import RawOffer, RawProductListing, RawSpec, SourcePlanStep
+from ..models import RawOffer, RawProductListing, RawReview, RawSpec, SourcePlanStep
 from .base import (
     AdapterMetadata,
     SourceConfigRecord,
@@ -141,6 +141,64 @@ _PO_ROW_RE = re.compile(r'<tr[^>]+class="[^"]*po-[^"]*"[^>]*>(.*?)</tr>', re.I |
 _TD_RE = re.compile(r"<td[^>]*>(.*?)</td>", re.I | re.S)
 _DETAIL_BULLET_RE = re.compile(r'id="detailBullets_feature_div"[^>]*>(.*?)</div>', re.I | re.S)
 _VAR_SPAN_RE = re.compile(r'id="variation_(?:color|size|style)_name"[^>]*>.*?<span[^>]+class="[^"]*selection[^"]*"[^>]*>(.*?)</span>', re.I | re.S)
+_ACR_POPOVER_RE = re.compile(r'id="acrPopover"[^>]*title="([^"]+)"', re.I)
+_RATING_OUT_OF_RE = re.compile(r'data-hook="rating-out-of-text"[^>]*>(.*?)</span>', re.I | re.S)
+_ACR_COUNT_RE = re.compile(r'id="acrCustomerReviewText"[^>]*>(.*?)</span>', re.I | re.S)
+_REVIEW_BLOCK_RE = re.compile(
+    r'<(?:div|li)[^>]+data-hook="(?:review|mobley-review-content)"[^>]*>(.*?)(?=<(?:div|li)[^>]+data-hook="(?:review|mobley-review-content)"|id="reviews-medley-footer"|</ol>|</body>)',
+    re.I | re.S,
+)
+_REVIEW_BODY_RE = re.compile(r'data-hook="(?:review-body|review-collapsed)"[^>]*>(.*?)</div>', re.I | re.S)
+_REVIEW_STAR_RE = re.compile(r'data-hook="(?:review-star-rating|cmps-review-star-rating)"[^>]*>(.*?)</i>', re.I | re.S)
+_REVIEW_TITLE_RE = re.compile(r'data-hook="review-title"[^>]*>(.*?)</(?:a|span)>', re.I | re.S)
+_REVIEW_DATE_RE = re.compile(r'data-hook="review-date"[^>]*>(.*?)</span>', re.I | re.S)
+_REVIEW_FORMAT_RE = re.compile(r'data-hook="format-strip[^"]*"[^>]*>(.*?)</(?:a|span)>', re.I | re.S)
+_REVIEW_AVP_RE = re.compile(r'data-hook="avp-badge[^"]*"', re.I)
+
+
+def _parse_amazon_rating(raw_text: str | None) -> float | None:
+    if not raw_text:
+        return None
+    clean = _clean_text(raw_text)
+    m_tr = re.search(r"(\d+(?:[.,]\d+)?)\s*$", clean)
+    m_en = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:out of|üzerinden|/)\s*5", clean, re.I)
+    m = m_en or re.search(r"üzerinden\s*(\d+(?:[.,]\d+)?)", clean, re.I) or m_tr
+    if not m:
+        return None
+    try:
+        val = float(m.group(1).replace(",", "."))
+        return round(val, 2) if 0 < val <= 5.0 else None
+    except ValueError:
+        return None
+
+
+def _parse_amazon_review_count(raw_text: str | None) -> int | None:
+    if not raw_text:
+        return None
+    digits = re.sub(r"\D", "", _clean_text(raw_text))
+    if not digits:
+        return None
+    val = int(digits)
+    return val if val >= 0 else None
+
+
+def _amazon_format_conflicts(format_text: str, active_variants: list[str]) -> bool:
+    if not format_text or not active_variants:
+        return False
+    fmt_low = format_text.casefold()
+    for part in re.split(r"[|•]", fmt_low):
+        if ":" not in part:
+            continue
+        _, _, fval = part.partition(":")
+        fval_clean = fval.strip()
+        if not fval_clean:
+            continue
+        # Only reject when another active variant label shares the same dimension prefix or differs cleanly.
+        if any(fval_clean == av.strip().casefold() for av in active_variants):
+            continue
+        if len(fval_clean) >= 2 and any(av.strip().casefold() != fval_clean for av in active_variants):
+            return True
+    return False
 
 
 def _clean_text(fragment: str) -> str:
@@ -252,7 +310,16 @@ def _enrich_amazon_detail(item: RawProductListing, raw_html: str, final_url: str
 
     # Technical spec tables
     for k, v in [(s.label, s.value) for s in extract_html_table_specs(raw_html)]:
-        if len(k) <= 50 and "müşteri yorum" not in k.casefold() and "en çok satan" not in k.casefold():
+        k_low = k.casefold()
+        if (
+            len(k) <= 50
+            and "müşteri yorum" not in k_low
+            and "en çok satan" not in k_low
+            and "dönem" not in k_low
+            and "aylık tutar" not in k_low
+            and "taksit" not in k_low
+            and not re.match(r"^\d+\s*x\s*ay", k_low)
+        ):
             add_spec(k, v, "structured")
 
     # Detail bullets
@@ -289,6 +356,52 @@ def _enrich_amazon_detail(item: RawProductListing, raw_html: str, final_url: str
         if vt and vt not in variants:
             variants.append(vt)
 
+    # Extract publicly accessible aggregate rating & review count (no auth bypass).
+    avg_rating = item.average_rating
+    acr_m = _ACR_POPOVER_RE.search(raw_html) or _RATING_OUT_OF_RE.search(raw_html)
+    if acr_m:
+        parsed_avg = _parse_amazon_rating(acr_m.group(1))
+        if parsed_avg is not None:
+            avg_rating = parsed_avg
+    rev_count = item.review_count
+    cnt_m = _ACR_COUNT_RE.search(raw_html)
+    if cnt_m:
+        parsed_cnt = _parse_amazon_review_count(cnt_m.group(1))
+        if parsed_cnt is not None:
+            rev_count = parsed_cnt
+
+    reviews = list(item.reviews)
+    seen_rev = {" ".join(r.text.split()).casefold() for r in reviews}
+    for r_idx, r_m in enumerate(_REVIEW_BLOCK_RE.finditer(raw_html), 1):
+        block = r_m.group(1)
+        fmt_m = _REVIEW_FORMAT_RE.search(block)
+        if fmt_m and _amazon_format_conflicts(_clean_text(fmt_m.group(1)), variants):
+            continue
+        body_m = _REVIEW_BODY_RE.search(block)
+        if not body_m:
+            continue
+        body_txt = _clean_text(body_m.group(1))
+        if len(body_txt) < 4:
+            continue
+        norm_txt = " ".join(body_txt.split()).casefold()
+        if norm_txt in seen_rev:
+            continue
+        seen_rev.add(norm_txt)
+        star_m = _REVIEW_STAR_RE.search(block)
+        title_m = _REVIEW_TITLE_RE.search(block)
+        date_m = _REVIEW_DATE_RE.search(block)
+        reviews.append(
+            RawReview(
+                url=f"{final_url}#review-{r_idx}",
+                model_code=item.model_code or "",
+                text=body_txt[:1500],
+                rating=_parse_amazon_rating(star_m.group(1)) if star_m else None,
+                title=_clean_text(title_m.group(1))[:160] if title_m else None,
+                date=_clean_text(date_m.group(1))[:80] if date_m else None,
+                verified_purchase=bool(_REVIEW_AVP_RE.search(block)),
+            )
+        )
+
     offers = list(item.offers)
     if not offers:
         pm = _OFFSCREEN_PRICE_RE.search(raw_html)
@@ -306,6 +419,9 @@ def _enrich_amazon_detail(item: RawProductListing, raw_html: str, final_url: str
             "description": desc,
             "specs": specs,
             "offers": offers,
+            "reviews": reviews,
+            "average_rating": avg_rating,
+            "review_count": rev_count if rev_count is not None else (len(reviews) if reviews else None),
             "availability": avail,
             "variants": variants[:20],
             "detail_level": "detail",

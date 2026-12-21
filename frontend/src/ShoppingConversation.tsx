@@ -304,7 +304,7 @@ function ProductResults({
       {filtered.length > 0 && (
         <>
           <section className="results-group" aria-label="Matches">
-            <h3>Matches <span className="muted">({matches.length})</span></h3>
+            <h3>MATCH <span className="muted">({matches.length})</span></h3>
             {matches.length ? (
               <>
                 <div className="shopping-products">{matches.slice(0, visibleMatches).map(option)}</div>
@@ -323,8 +323,8 @@ function ProductResults({
             )}
           </section>
 
-          {awaitingEvidence.length > 0 && <section className="results-group" aria-label="Needs checking">
-            <h3>Needs checking <span className="muted">({awaitingEvidence.length})</span></h3>
+          {awaitingEvidence.length > 0 && <section className="results-group" aria-label="Pending verification">
+            <h3>PENDING <span className="muted">({awaitingEvidence.length})</span></h3>
             <div className="shopping-products">{awaitingEvidence.slice(0, visiblePending).map(option)}</div>
             {awaitingEvidence.length > visiblePending && (
               <button
@@ -346,7 +346,7 @@ function ProductResults({
 
           {excluded.length > 0 && (
             <details className="shopping-excluded">
-              <summary>Excluded ({excluded.length})</summary>
+              <summary>EXCLUDE ({excluded.length})</summary>
               <div className="shopping-products">{excluded.map(option)}</div>
             </details>
           )}

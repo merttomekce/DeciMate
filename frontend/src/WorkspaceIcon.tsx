@@ -22,6 +22,7 @@ const shapes = {
   laptop: <><path d="M5 16V6a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v10M5 16l-2 3h18l-2-3z" /></>,
   headphones: <><path d="M4 14v-2a8 8 0 0 1 16 0v2" /><rect x="4" y="12" width="4" height="7" rx="1.5" /><rect x="16" y="12" width="4" height="7" rx="1.5" /></>,
   smartphone: <><rect x="7" y="3" width="10" height="18" rx="2" /><path d="M11 17.5h2" /></>,
+  trash: <><path d="M4 7h16M9 7V4.5a.5.5 0 0 1 .5-.5h5a.5.5 0 0 1 .5.5V7m-9 0 1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13M10 11v6m4-6v6" /></>,
 } satisfies Record<string, ReactNode>;
 
 export function WorkspaceIcon({ name }: { name: keyof typeof shapes }) {

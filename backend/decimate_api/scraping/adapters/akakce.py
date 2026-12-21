@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import html as html_lib
 import re
 from typing import Any
@@ -105,9 +106,9 @@ class AkakceAdapter:
         supports_keyword_search=True,
         requires_credentials=False,
         default_config={
-            "min_interval": 3.0,
+            "min_interval": 1.5,
             "max_pages": 2,
-            "max_products": 10,
+            "max_products": 32,
             "detail_limit": 10,
             "category_paths": DEFAULT_CATEGORY_PATHS,
         },
@@ -129,8 +130,9 @@ class AkakceAdapter:
     ) -> SourcePlanStep | None:
         cfg = source.config or {}
         cat_paths = {**DEFAULT_CATEGORY_PATHS, **(cfg.get("category_paths") or {})}
-        max_pages = max(1, min(int(cfg.get("max_pages", 2)), 2))
-        d_limit = max(1, min(int(cfg.get("detail_limit", max(detail_limit, 10))), 10))
+        max_pages = max(1, min(int(cfg.get("max_pages", 2)), 3))
+        d_limit = max(1, min(int(cfg.get("detail_limit", max(detail_limit, 10))), 16))
+        max_products = max(10, min(int(cfg.get("max_products", 32)), 60))
         filters: dict[str, Any] = {"budget_try": brief.budget_try, "min_screen_inches": brief.min_screen_inches}
         brand_val = next(
             (req.value.strip() for req in brief.requirements if req.name.strip().casefold() == "brand" and req.value.strip()),
@@ -161,6 +163,7 @@ class AkakceAdapter:
                 queries=kw_queries[:2],
                 filters=filters,
                 max_pages=1,
+                max_products=max_products,
                 detail_limit=d_limit,
             )
         path = cat_paths.get(brief.category)
@@ -168,6 +171,8 @@ class AkakceAdapter:
             paths = [path]
             if max_pages >= 2 and path.endswith(".html"):
                 paths.append(path[:-5] + ",2.html")
+            if max_pages >= 3 and path.endswith(".html"):
+                paths.append(path[:-5] + ",3.html")
             return SourcePlanStep(
                 source_key=source.key,
                 adapter=self.meta.key,
@@ -177,6 +182,7 @@ class AkakceAdapter:
                 queries=base_queries,
                 filters=filters,
                 max_pages=max_pages,
+                max_products=max_products,
                 detail_limit=d_limit,
             )
         return SourcePlanStep(
@@ -186,7 +192,8 @@ class AkakceAdapter:
             category=brief.category,
             queries=base_queries,
             filters=filters,
-            max_pages=1,
+            max_pages=max_pages,
+            max_products=max_products,
             detail_limit=d_limit,
         )
 
@@ -227,16 +234,19 @@ class AkakceAdapter:
         budget: RequestBudget,
     ) -> tuple[list[RawProductListing], list[str]]:
         cfg = source.config or {}
-        min_interval = max(float(cfg.get("min_interval", 3.0)), 2.5)
+        min_interval = max(float(cfg.get("min_interval", 1.5)), 1.2)
         hosts = self.allowed_hosts(source)
         base = source.base_url.rstrip("/")
         notes: list[str] = []
 
-        urls = (
-            [urljoin(base + "/", p.lstrip("/")) for p in step.paths]
-            if step.method == "category_listing"
-            else [f"{base}/arama/?q={quote_plus(q)}" for q in step.queries[:2]]
-        )
+        if step.method == "category_listing":
+            urls = [urljoin(base + "/", p.lstrip("/")) for p in step.paths]
+        else:
+            urls = []
+            for q in step.queries[:2]:
+                urls.append(f"{base}/arama/?q={quote_plus(q)}")
+                if step.max_pages >= 2:
+                    urls.append(f"{base}/arama/?q={quote_plus(q)}&p=2")
 
         listings: list[RawProductListing] = []
         seen_urls: set[str] = set()
@@ -251,21 +261,22 @@ class AkakceAdapter:
                 notes.append(f"Skipped page {page_idx + 1} ({url}): {exc}")
                 break
             objs = extract_jsonld_objects(res.text)
-            found = listings_from_itemlist(
+            ld_found = listings_from_itemlist(
                 objs,
                 source_key=source.key,
                 source_name=source.name,
                 page_url=res.final_url,
                 retrieved_at=res.retrieved_at,
                 aggregator=True,
-            ) or _cards_to_listings(
+            )
+            card_found = _cards_to_listings(
                 res.text,
                 page_url=res.final_url,
                 source_key=source.key,
                 source_name=source.name,
                 retrieved_at=res.retrieved_at,
             )
-            for item in found:
+            for item in (*ld_found, *card_found):
                 if item.url not in seen_urls:
                     seen_urls.add(item.url)
                     listings.append(item)
@@ -297,22 +308,26 @@ class AkakceAdapter:
             except AccessRestrictedError:
                 raise
             merged_item = self._merge_detail(item, d_res.text, d_res.final_url, d_res.retrieved_at, source)
-            # Validate/resolve direct retailer URLs on enriched offers (0 HTTP requests when already direct)
-            for off in merged_item.offers[:6]:
-                if off.url:
+            # Validate/resolve direct retailer URLs concurrently (0 HTTP requests when already direct)
+            sem = asyncio.Semaphore(4)
+
+            async def _resolve_one(off: RawOffer) -> None:
+                if not off.url:
+                    return
+                async with sem:
                     off.original_url = off.original_url or off.url
-                    rr = await resolve_offer_redirect(client, off.url, expected_seller=off.seller, min_interval=0.6, budget=budget)
+                    rr = await resolve_offer_redirect(client, off.url, expected_seller=off.seller, min_interval=0.5, budget=budget)
                     if rr.verified and rr.resolved_url:
                         off.url = rr.resolved_url
                         off.redirect_type = rr.redirect_type
                     elif rr.redirect_type != "direct":
                         off.url = None
                         off.redirect_type = rr.redirect_type
+
+            await asyncio.gather(*(_resolve_one(off) for off in merged_item.offers[:6]))
             by_url[item.url] = merged_item
             enriched_urls.add(item.url)
         enriched = [by_url[u] for u in enriched_urls]
-        if len(enriched) >= 3:
-            return enriched, notes
         return enriched + [it for u, it in by_url.items() if u not in enriched_urls], notes
 
     async def enrich_url(

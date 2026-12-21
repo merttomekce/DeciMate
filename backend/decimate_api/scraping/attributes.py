@@ -186,12 +186,41 @@ CANONICAL_ATTRIBUTES: dict[str, AttributeSpec] = {
         _spec("camera", "Camera", "text", None, "camera", "main camera", "rear camera", "kamera", "ana kamera", "arka kamera", "kamera çözünürlüğü"),
         _spec("noise_cancellation", "Noise cancellation", "bool", None, "anc", "noise cancellation", "noise cancelling", "active noise cancellation", "gürültü engelleme", "aktif gürültü engelleme"),
         _spec("connectivity", "Connectivity", "text", None, "connectivity", "connection", "wireless", "bluetooth", "bağlantı", "baglanti", "kablosuz"),
-        _spec("comfort", "Comfort / fit", "text", None, "comfort", "fit", "form factor", "tasarım", "kullanım tipi", "kulaklık tipi"),
+        _spec("connector", "Connector", "text", None, "connector", "port", "charging port", "interface", "konnektör", "konnektor", "bağlantı noktası", "giriş tipi", "şarj girişi", "sarj girisi", "usb-c", "type-c", "lightning"),
+        _spec(
+            "wearing_style",
+            "Wearing style / form factor",
+            "text",
+            None,
+            "wearing style",
+            "ear placement",
+            "headphone form factor",
+            "fit type",
+            "headphone type",
+            "form factor",
+            "form faktörü",
+            "form faktoru",
+            "kulaklık form faktörü",
+            "kulaklik form faktoru",
+            "kulak yerleştirme",
+            "kulak yerlestirme",
+            "kulaklığın kulağa yerleşimi",
+            "kulakligin kulaga yerlesimi",
+            "kulaklık tipi",
+            "kulaklik tipi",
+            "kullanım tipi",
+            "kullanim tipi",
+            "kulaklık türü",
+            "kulaklik turu",
+            "model türü",
+            "model turu",
+        ),
+        _spec("comfort", "Comfort / fit", "text", None, "comfort", "fit", "tasarım"),
         _spec("microphone", "Microphone", "bool", None, "microphone", "mic", "mikrofon"),
         _spec("water_resistance", "Water resistance", "text", None, "water resistance", "ip rating", "suya dayanıklılık"),
         _spec("response_time", "Response time", "number", "ms", "response time", "tepki süresi", "tepki suresi"),
         _spec("ergonomics", "Ergonomics", "text", None, "ergonomics", "pivot", "yükseklik ayarı"),
-        _spec("weight", "Weight", "number", "kg", "weight", "product weight", "ağırlık", "agirlik", "ürün ağırlığı", "cihaz ağırlığı"),
+        _spec("weight", "Weight", "number", "kg", "weight", "product weight", "ağırlık", "agirlik", "ürün ağırlığı", "ürünün ağırlığı", "urunun agirligi", "cihaz ağırlığı", "cihazın ağırlığı"),
         _spec("width", "Width", "number", "cm", "width", "genişlik", "genislik", "en"),
         _spec("height", "Height", "number", "cm", "height", "yükseklik", "yukseklik"),
         _spec("depth", "Depth", "number", "cm", "depth", "derinlik"),
@@ -228,7 +257,7 @@ CATEGORY_ATTRIBUTES: dict[Category, tuple[str, ...]] = {
     "television": ("screen_inches", "resolution", "panel_type", "refresh_rate", "hdmi_2_1", "vrr", "hdr", "operating_system", "width", "color"),
     "laptop": ("processor", "gpu", "ram", "storage", "screen_inches", "refresh_rate", "battery_life", "weight", "operating_system", "color"),
     "smartphone": ("processor", "camera", "screen_inches", "display", "battery_capacity", "ram", "storage", "connectivity", "operating_system", "color"),
-    "headphones": ("noise_cancellation", "connectivity", "battery_life", "comfort", "weight", "microphone", "water_resistance", "color"),
+    "headphones": ("wearing_style", "noise_cancellation", "connectivity", "battery_life", "comfort", "weight", "microphone", "water_resistance", "color"),
     "monitor": ("screen_inches", "resolution", "panel_type", "refresh_rate", "response_time", "hdmi_2_1", "vrr", "hdr", "color"),
     "mechanical keyboard": ("switch_type", "connectivity", "keyboard_layout", "hot_swappable", "color", "brand"),
     "gaming keyboard": ("switch_type", "connectivity", "keyboard_layout", "hot_swappable", "color", "brand"),
@@ -255,7 +284,8 @@ CATEGORY_ATTRIBUTES: dict[Category, tuple[str, ...]] = {
 
 _EXACT_ONLY_ALIASES = {
     "screen", "display", "ekran", "form", "size", "tone", "etki", "renk", "doku", "yapı",
-    "stock", "stok", "use", "switch", "layout", "spf",
+    "stock", "stok", "use", "switch", "layout", "spf", "numara", "bluetooth", "wireless",
+    "kablosuz", "hdmi", "kamera", "pil", "batarya",
 }
 
 _TRUE_WORDS = {"yes", "true", "var", "evet", "destekliyor", "mevcut", "supported", "1", "on", "aktif"}
@@ -401,6 +431,41 @@ _TEXT_VOLUME_RE = re.compile(r"\b(\d+(?:[.,]\d+)?\s*(?:ml|fl\.?\s*oz|gr|g))\b", 
 _TEXT_SPF_RE = re.compile(r"\bSPF\s*(\d{1,3})\+?\b", re.IGNORECASE)
 _TEXT_SHADE_RE = re.compile(r"(?:\bno\.?\s*[:#]?\s*([0-9]{1,3}[A-Za-z]?(?:\s+[A-Za-zÇĞİÖŞÜçğıöşü]+){0,2})|\b(?:shade|ton)\s*[:#]\s*([A-Za-z0-9ÇĞİÖŞÜçğıöşü\s-]{2,24}))", re.IGNORECASE)
 _TEXT_SWITCH_RE = re.compile(r"\b(red|brown|blue|black|yellow|green|silver|linear|tactile|clicky|outemu|cherry|gateron|optical|optik|mekanik|mechanical)\s+switch(?:es)?\b", re.IGNORECASE)
+_TEXT_LAYOUT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\b(?:t[üu]rk[çc]e\s*q|turkish\s*q|tr\s*q|q\s*tr)\b", re.IGNORECASE), "Turkish Q"),
+    (re.compile(r"\b(?:t[üu]rk[çc]e\s*f|turkish\s*f|tr\s*f)\b", re.IGNORECASE), "Turkish F"),
+    (re.compile(r"\b(?:us\s*ansi|english\s*us|ingilizce\s*q|qwerty\s*us)\b", re.IGNORECASE), "English US"),
+    (re.compile(r"\b(?:uk\s*iso)\b", re.IGNORECASE), "UK ISO"),
+)
+_TEXT_CONNECTOR_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\b(?:usb[\s-]*type[\s-]*c|usb[\s-]*c|type[\s-]*c)\b", re.IGNORECASE), "USB-C"),
+    (re.compile(r"\blightning\b", re.IGNORECASE), "Lightning"),
+    (re.compile(r"\bmicro[\s-]*usb\b", re.IGNORECASE), "Micro-USB"),
+    (re.compile(r"\b3\.5\s*mm\b", re.IGNORECASE), "3.5 mm"),
+)
+_TEXT_WATER_NOT_RE = re.compile(r"\b(?:not\s+waterproof|non[- ]waterproof|su\s+ge[çc]irmez\s+de[ğg]il|ipx0)\b", re.IGNORECASE)
+_TEXT_IP_RE = re.compile(r"\b(ip[x\d]\d)\b", re.IGNORECASE)
+_TEXT_WATER_YES_RE = re.compile(r"\b(?:waterproof|su\s+ge[çc]irmez|water[- ]resistant|suya\s+dayan[ıi]kl[ıi])\b", re.IGNORECASE)
+# Strip switch stems & brand/model names that accidentally contain standalone color words.
+_COLOR_FALSE_CONTEXT_RE = re.compile(
+    r"\b(?:(?:red|k[ıi]rm[ıi]z[ıi]|blue|mavi|brown|kahverengi|black|siyah|yellow|sar[ıi]|green|ye[şs]il|silver|g[üu]m[üu][şs]|white|beyaz)\s+switch(?:es)?|"
+    r"redmi|redragon|redmagic|blackberry|blackshark|blackview|bluetooth|blu[- ]?ray|blue\s+yeti|greenwood|silverstone|goldmaster|whiteboard)\b",
+    re.IGNORECASE,
+)
+_TEXT_COLOR_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\b(?:red|k[ıi]rm[ıi]z[ıi])\b", re.IGNORECASE), "Red"),
+    (re.compile(r"\b(?:black|siyah)\b", re.IGNORECASE), "Black"),
+    (re.compile(r"\b(?:white|beyaz)\b", re.IGNORECASE), "White"),
+    (re.compile(r"\b(?:blue|mavi)\b", re.IGNORECASE), "Blue"),
+    (re.compile(r"\b(?:green|ye[şs]il)\b", re.IGNORECASE), "Green"),
+    (re.compile(r"\b(?:gray|grey|gri)\b", re.IGNORECASE), "Gray"),
+    (re.compile(r"\b(?:silver|g[üu]m[üu][şs])\b", re.IGNORECASE), "Silver"),
+    (re.compile(r"\b(?:pink|pembe)\b", re.IGNORECASE), "Pink"),
+    (re.compile(r"\b(?:purple|mor)\b", re.IGNORECASE), "Purple"),
+    (re.compile(r"\b(?:yellow|sar[ıi])\b", re.IGNORECASE), "Yellow"),
+    (re.compile(r"\b(?:beige|bej)\b", re.IGNORECASE), "Beige"),
+    (re.compile(r"\b(?:brown|kahverengi)\b", re.IGNORECASE), "Brown"),
+)
 
 
 def extract_structured_text_specs(title: str, description: str | None = None) -> list[tuple[str, str]]:
@@ -452,7 +517,14 @@ def extract_structured_text_specs(title: str, description: str | None = None) ->
     if concerns:
         add("Suitable skin concerns", ", ".join(concerns[:4]))
 
-    # General electronics / keyboard facts explicitly stated in product titles
+    # General electronics / keyboard / headphone facts explicitly stated in product titles
+    if re.search(r"\b(?:kulak[\s-]*i[çc]i|in[\s-]*ear|ear[\s-]*buds?|tws)\b", combined, re.IGNORECASE):
+        add("Wearing style / form factor", "In-ear")
+    elif re.search(r"\b(?:kulak[\s-]*[üu]st[üu]|kulak\s+[üu]zerinde|over[\s-]*ear|kafa\s+bantl[ıi])\b", combined, re.IGNORECASE):
+        add("Wearing style / form factor", "Over-ear")
+    elif re.search(r"\bon[\s-]*ear\b", combined, re.IGNORECASE):
+        add("Wearing style / form factor", "On-ear")
+
     if re.search(r"\b(?:kablosuz|wireless)\b", combined, re.IGNORECASE):
         if re.search(r"\bbluetooth\b", combined, re.IGNORECASE):
             add("Connectivity", "Wireless / Bluetooth")
@@ -470,4 +542,23 @@ def extract_structured_text_specs(title: str, description: str | None = None) ->
         add("Switch type", "Mechanical")
     if re.search(r"\bhot[- ]?swap\w*\b", combined, re.IGNORECASE):
         add("Hot-swappable", "Yes")
+    for pat, val in _TEXT_LAYOUT_RULES:
+        if pat.search(combined):
+            add("Keyboard layout", val)
+            break
+    for pat, val in _TEXT_CONNECTOR_RULES:
+        if pat.search(combined):
+            add("Connector", val)
+            break
+    if _TEXT_WATER_NOT_RE.search(combined):
+        add("Water resistance", "Not waterproof")
+    elif ip_m := _TEXT_IP_RE.search(combined):
+        add("Water resistance", ip_m.group(1).upper())
+    elif _TEXT_WATER_YES_RE.search(combined):
+        add("Water resistance", "Waterproof")
+    color_safe = _COLOR_FALSE_CONTEXT_RE.sub(" ", title or "")
+    for pat, val in _TEXT_COLOR_RULES:
+        if pat.search(color_safe):
+            add("Color", val)
+            break
     return found

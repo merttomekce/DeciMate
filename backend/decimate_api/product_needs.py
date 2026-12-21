@@ -19,7 +19,18 @@ _NAMES = {
     "refresh rate": ("yenileme hızı", "yenileme hizi"),
     "panel technology": ("panel", "panel type", "display type", "display technology", "panel tipi", "ekran teknolojisi"),
     "connectivity": ("connection", "connection type", "bağlantı", "baglanti", "bağlantı tipi"),
+    "wearing style": (
+        "wearing style / form factor", "wearing_style", "ear placement", "headphone form factor",
+        "fit type", "headphone type", "form factor", "form faktörü", "form faktoru",
+        "kulaklık form faktörü", "kulaklik form faktoru", "kulak yerleştirme", "kulak yerlestirme",
+        "kulaklığın kulağa yerleşimi", "kulakligin kulaga yerlesimi", "kulaklık tipi", "kulaklik tipi",
+        "kullanım tipi", "kullanim tipi", "kulaklık türü", "kulaklik turu", "model türü", "model turu",
+        "türü", "turu",
+    ),
+    "connector": ("port", "charging port", "interface", "konnektör", "konnektor", "bağlantı noktası", "giriş tipi", "şarj girişi", "sarj girisi"),
     "switch type": ("switch", "switches", "anahtar tipi", "switch tipi"),
+    "keyboard layout": ("layout", "klavye düzeni", "klavye duzeni", "tuş dizilimi", "tus dizilimi"),
+    "water resistance": ("ip rating", "suya dayanıklılık", "su geçirmezlik"),
     "finish": ("bitiş", "bitis", "makeup finish"),
     "coverage": ("kapatıcılık", "kapaticilik", "örtücülük"),
     "skin type": ("cilt tipi", "uygun cilt tipi"),
@@ -89,12 +100,30 @@ _CONNECTIVITY_PATTERNS = (
     (re.compile(r"\b(?:bluetooth)\b"), "Bluetooth"),
     (re.compile(r"\b(?:wired|kablolu)\b"), "Wired"),
 )
+_WEARING_STYLE_PATTERNS = (
+    (re.compile(r"\b(?:kulak[\s-]*i[çc]i|in[\s-]*ear|ear[\s-]*buds?|tws)\b"), "In-ear"),
+    (re.compile(r"\b(?:kulak[\s-]*[üu]st[üu]|kulak\s+[üu]zerinde|over[\s-]*ear|kafa\s+bantl[ıi])\b"), "Over-ear"),
+    (re.compile(r"\bon[\s-]*ear\b"), "On-ear"),
+)
 _SWITCH_PATTERNS = (
     (re.compile(r"\b(?:red\s+switch|kırmızı\s+switch)\b"), "Red switch"),
     (re.compile(r"\b(?:brown\s+switch|kahverengi\s+switch)\b"), "Brown switch"),
     (re.compile(r"\b(?:blue\s+switch|mavi\s+switch)\b"), "Blue switch"),
     (re.compile(r"\b(?:mechanical\s+switch\w*|mekanik\s+switch\w*|mechanical\s+keyboard|mekanik\s+klavye)\b"), "Mechanical"),
 )
+_CONNECTOR_PATTERNS = (
+    (re.compile(r"\b(?:usb[\s-]*type[\s-]*c|usb[\s-]*c|type[\s-]*c)\b"), "USB-C"),
+    (re.compile(r"\blightning\b"), "Lightning"),
+    (re.compile(r"\bmicro[\s-]*usb\b"), "Micro-USB"),
+    (re.compile(r"\b3\.5\s*mm\b"), "3.5 mm"),
+)
+_LAYOUT_PATTERNS = (
+    (re.compile(r"\b(?:turkish\s*q|türkçe\s*q|turkce\s*q|tr\s*q)\b"), "Turkish Q"),
+    (re.compile(r"\b(?:turkish\s*f|türkçe\s*f|turkce\s*f)\b"), "Turkish F"),
+    (re.compile(r"\b(?:us\s*ansi|english\s*us)\b"), "English US"),
+)
+_WATER_PATTERN = re.compile(r"\b(?:waterproof|water[- ]resistant|su\s+geçirmez|su\s+gecirmez|suya\s+dayanıklı|suya\s+dayanikli|ip[x\d]\d)\b")
+_ANC_PATTERN = re.compile(r"\b(?:anc|noise\s+cancell\w*|gürültü\s+engelleme\w*|gurultu\s+engelleme\w*)\b")
 _FINISH_PATTERNS = (
     (re.compile(r"\b(?:semi[- ]matte|yarı\s+mat|yari\s+mat|natural\s+matte|doğal\s+mat|matte|mat\s+bitiş\w*|mat\s+görünüm\w*|\bmat\b(?=\s+(?:fondöten|fondoten|ruj|pudra|allık|bitiş|makeup|finish|foundation|lipstick|powder)))"), "Matte"),
     (re.compile(r"\b(?:dewy|ıslak\s+bitiş\w*|islak\s+bitis\w*|ışıltılı\s+bitiş\w*)"), "Dewy"),
@@ -113,7 +142,7 @@ _SKIN_TYPE_PATTERNS = (
     (re.compile(r"\b(?:all\s+skin\s+types|tüm\s+cilt\s+tipleri\w*)"), "All skin types"),
 )
 _SPF_PATTERN = re.compile(r"\bspf\s*(\d{1,3})\+?\b")
-_REQUIRED = re.compile(r"\b(?:must|required|only|mutlaka|şart|zorunlu|olmalı|olmasın|sığmalı|sığsın)\b")
+_REQUIRED = re.compile(r"\b(?:must|required|only|sadece|yalnızca|yalnizca|mutlaka|şart|zorunlu|olmalı|olmasın|sığmalı|sığsın)\b")
 _PREFERRED = re.compile(r"\b(?:prefer\w*|ideally|nice to have|tercihen|olsa iyi|şart değil|zorunlu değil|optional)\b")
 _MAXIMUM = re.compile(r"\b(?:at most|no wider than|up to|max(?:imum)?|maksimum|en fazla|geçmesin|aşmasın|sığmalı|sığsın)\b")
 _MINIMUM = re.compile(r"\b(?:at least|min(?:imum)?|en az)\b")
@@ -228,12 +257,39 @@ def parse_optional_needs(request: str) -> tuple[list[str], list[Requirement]]:
             ctx = _near(text, m.start(), m.end())
             items.append(Requirement(name="Connectivity", value=val, required=not _PREFERRED.search(ctx)))
             break
+    for pattern, val in _WEARING_STYLE_PATTERNS:
+        m = pattern.search(text)
+        if m and not _REMOVED.search(_near(text, m.start(), m.end())) and not re.search(r"\b(?:no|not|instead of)\s*$", text[:m.start()]):
+            ctx = _near(text, m.start(), m.end())
+            items.append(Requirement(name="Wearing style", value=val, required=not _PREFERRED.search(ctx)))
+            break
     for pattern, val in _SWITCH_PATTERNS:
         m = pattern.search(text)
         if m and not _REMOVED.search(_near(text, m.start(), m.end())):
             ctx = _near(text, m.start(), m.end())
             items.append(Requirement(name="Switch type", value=val, required=not _PREFERRED.search(ctx)))
             break
+    for pattern, val in _CONNECTOR_PATTERNS:
+        m = pattern.search(text)
+        if m and not _REMOVED.search(_near(text, m.start(), m.end())) and not re.search(r"\b(?:no|not|instead of)\s*$", text[:m.start()]):
+            ctx = _near(text, m.start(), m.end())
+            items.append(Requirement(name="Connector", value=val, required=not _PREFERRED.search(ctx)))
+            break
+    for pattern, val in _LAYOUT_PATTERNS:
+        m = pattern.search(text)
+        if m and not _REMOVED.search(_near(text, m.start(), m.end())):
+            ctx = _near(text, m.start(), m.end())
+            items.append(Requirement(name="Keyboard layout", value=val, required=not _PREFERRED.search(ctx)))
+            break
+    water_m = _WATER_PATTERN.search(text)
+    if water_m and not _REMOVED.search(_near(text, water_m.start(), water_m.end())):
+        ctx = _near(text, water_m.start(), water_m.end())
+        val = water_m[0].upper() if water_m[0].lower().startswith("ip") else "Waterproof"
+        items.append(Requirement(name="Water resistance", value=val, required=not _PREFERRED.search(ctx)))
+    anc_m = _ANC_PATTERN.search(text)
+    if anc_m and not _REMOVED.search(_near(text, anc_m.start(), anc_m.end())) and not re.search(r"\b(?:no|not|without)\s*$", text[:anc_m.start()]):
+        ctx = _near(text, anc_m.start(), anc_m.end())
+        items.append(Requirement(name="Noise cancellation", value="Yes", required=not _PREFERRED.search(ctx)))
     for pattern, val in _FINISH_PATTERNS:
         m = pattern.search(text)
         if m and not _REMOVED.search(_near(text, m.start(), m.end())):

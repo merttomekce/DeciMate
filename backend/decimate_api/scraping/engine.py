@@ -21,6 +21,8 @@ from .adapters import get_adapter
 from .adapters.base import rank_listings_for_brief
 from .classifier import classify_unmapped_specs
 from .diagnostics import ScrapeDiagnosticsTracker, classify_scraping_exception, validate_raw_listings
+from .feature_evaluator import evaluate_candidates_with_llm
+from .review_analyzer import analyze_candidate_reviews
 from .http import (
     AccessRestrictedError,
     BudgetExceededError,
@@ -311,6 +313,14 @@ def _candidate_to_domain(item: NormalizedCandidate) -> Candidate:
         note=item.note[:240],
         evidence=evidence,
         attributes=attributes,
+        review_summary=item.review_summary,
+        overall_review_sentiment=item.overall_review_sentiment,
+        average_review_rating=item.average_review_rating,
+        review_count=item.review_count,
+        positive_aspects=[p[:240] for p in item.positive_aspects[:6]],
+        negative_aspects=[p[:240] for p in item.negative_aspects[:6]],
+        common_complaints=[p[:240] for p in item.common_complaints[:6]],
+        review_analysis_confidence=item.review_analysis_confidence,
     )
 
 
@@ -444,6 +454,20 @@ def _merge_into_existing(existing: Candidate, incoming: Candidate,
             attr_sigs.add(sig)
             existing.attributes.append(attr)
             added += 1
+    if incoming.review_summary and (not existing.review_summary or (incoming.review_count or 0) >= (existing.review_count or 0)):
+        existing.review_summary = incoming.review_summary
+        existing.overall_review_sentiment = incoming.overall_review_sentiment
+        existing.positive_aspects = list(incoming.positive_aspects)
+        existing.negative_aspects = list(incoming.negative_aspects)
+        existing.common_complaints = list(incoming.common_complaints)
+        existing.review_analysis_confidence = incoming.review_analysis_confidence
+        added += 1
+    if incoming.average_review_rating is not None and (
+        existing.average_review_rating is None or (incoming.review_count or 0) > (existing.review_count or 0)
+    ):
+        existing.average_review_rating = incoming.average_review_rating
+    if incoming.review_count is not None and (existing.review_count is None or incoming.review_count > existing.review_count):
+        existing.review_count = incoming.review_count
     return added
 
 
@@ -485,6 +509,11 @@ class DiscoveryCoordinator:
     def is_running(self, research_id: str) -> bool:
         task = self._tasks.get(research_id)
         return task is not None and not task.done()
+
+    def cancel_discovery(self, research_id: str) -> None:
+        task = self._tasks.pop(research_id, None)
+        if task is not None and not task.done():
+            task.cancel()
 
     async def start_discovery(
         self,
@@ -575,232 +604,233 @@ class DiscoveryCoordinator:
                 progress_message=f"Checking second-hand listings and {len(plan.steps)} web source(s) for {state.brief.category}...",
             )
 
-            # Step 2: Execute planned website adapters politely
+            # Step 2: Execute planned website adapters concurrently across distinct hosts (bounded)
             client = self.make_client()
             sources_by_key = {s.key: s for s in sources}
             all_normalized: list[NormalizedCandidate] = []
             source_results: list[SourceExecutionResult] = []
             had_success = False
+            source_sem = asyncio.Semaphore(4)
 
-            for step in plan.steps:
+            async def _run_source(step_idx: int, step: Any) -> tuple[int, bool, list[NormalizedCandidate], SourceExecutionResult] | None:
                 src = sources_by_key[step.source_key]
                 adapter = get_adapter(src.adapter)
                 if adapter is None:
-                    continue
-                seq += 1
-                progress(f"Checking {adapter.meta.name}")
-                s_start = utcnow()
-                req_start = client.requests_made
-                budget = RequestBudget(step.max_pages * 2 + step.detail_limit * 3 + 8)
-                listings: list[RawProductListing] = []
-                notes: list[str] = []
-                empty_result = False
-                status = "operational"
-                error_msg: str | None = None
-                error_kind: str | None = None
-                stage = "search"
-                rejected_products: list[dict[str, str]] = []
-                norm_items: list[NormalizedCandidate] = []
-                diag = ScrapeDiagnosticsTracker(
-                    website_name=src.name,
-                    source_key=src.key,
-                    search_query=step.queries[0] if step.queries else step.category,
-                    scraper_type="generic" if src.adapter == "generic" else ("official_api" if step.method == "api_search" else "site_specific"),
-                )
-                diag.record("scraper_initialization", expected_content_found=True)
-                diag.record("search_request_creation", request_url=src.base_url, expected_content_found=True)
+                    return None
+                async with source_sem:
+                    progress(f"Checking {adapter.meta.name}")
+                    s_start = utcnow()
+                    req_start = client.requests_made
+                    budget = RequestBudget(step.max_pages * 2 + step.detail_limit * 3 + 12)
+                    listings: list[RawProductListing] = []
+                    notes: list[str] = []
+                    empty_result = False
+                    status = "operational"
+                    error_msg: str | None = None
+                    error_kind: str | None = None
+                    stage = "search"
+                    rejected_products: list[dict[str, str]] = []
+                    norm_items: list[NormalizedCandidate] = []
+                    src_ok = False
+                    diag = ScrapeDiagnosticsTracker(
+                        website_name=src.name,
+                        source_key=src.key,
+                        search_query=step.queries[0] if step.queries else step.category,
+                        scraper_type="generic" if src.adapter == "generic" else ("official_api" if step.method == "api_search" else "site_specific"),
+                    )
+                    diag.record("scraper_initialization", expected_content_found=True)
+                    diag.record("search_request_creation", request_url=src.base_url, expected_content_found=True)
 
-                try:
-                    raw_listings, notes = await adapter.discover(client, src, step, budget)
-                    meta = client.last_fetch_meta
-                    diag.record(
-                        "search_request_execution",
-                        request_url=str(meta.get("final_url") or meta.get("url") or src.base_url),
-                        http_status=meta.get("status") if isinstance(meta.get("status"), int) else None,
-                        content_type=str(meta.get("content_type") or ""),
-                        expected_content_found=bool(raw_listings),
-                    )
-                    diag.record(
-                        "search_result_retrieval",
-                        request_url=str(meta.get("final_url") or src.base_url),
-                        http_status=meta.get("status") if isinstance(meta.get("status"), int) else None,
-                        content_type=str(meta.get("content_type") or ""),
-                        expected_content_found=bool(raw_listings),
-                        results_discovered=len(raw_listings),
-                    )
-                    diag.record("page_rendering", expected_content_found=True, results_discovered=len(raw_listings))
-                    listings, rejected_products = validate_raw_listings(raw_listings)
-                    listings = _dedupe_source_listings(listings)
-                    if len(listings) > step.max_products:
-                        listings = rank_listings_for_brief(
-                            listings,
-                            state.brief.budget_try,
-                            state.brief.min_screen_inches,
-                            step.queries,
-                            step.max_products,
-                        )
-                    diag.record(
-                        "product_element_discovery",
-                        results_discovered=len(raw_listings),
-                        products_extracted=len(listings),
-                        expected_content_found=bool(listings),
-                    )
-                    diag.record(
-                        "product_information_extraction",
-                        results_discovered=len(raw_listings),
-                        products_extracted=len(listings),
-                        expected_content_found=bool(listings),
-                        error_classification=None if listings else "empty_search_results",
-                        failure_reason=None if listings else ("; ".join(notes) or "Zero valid products remained after validation."),
-                    )
-                    if not listings:
-                        empty_result = True
-                        status = "error"
-                        stage = "product_information_extraction"
-                        error_kind = "empty_search_results"
-                        error_msg = "; ".join(notes) if notes else "No valid product records extracted."
-                    else:
-                        for item in listings:
-                            try:
-                                norm_items.append(normalize_listing(item, src.id))
-                            except Exception as n_exc:  # noqa: BLE001
-                                rejected_products.append({"name": item.name[:80], "url": item.url, "reason": f"normalization_error:{type(n_exc).__name__}"})
+                    try:
+                        raw_listings, notes = await adapter.discover(client, src, step, budget)
+                        meta = client.last_fetch_meta
                         diag.record(
-                            "product_normalization",
+                            "search_request_execution",
+                            request_url=str(meta.get("final_url") or meta.get("url") or src.base_url),
+                            http_status=meta.get("status") if isinstance(meta.get("status"), int) else None,
+                            content_type=str(meta.get("content_type") or ""),
+                            expected_content_found=bool(raw_listings),
+                        )
+                        diag.record(
+                            "search_result_retrieval",
+                            request_url=str(meta.get("final_url") or src.base_url),
+                            http_status=meta.get("status") if isinstance(meta.get("status"), int) else None,
+                            content_type=str(meta.get("content_type") or ""),
+                            expected_content_found=bool(raw_listings),
+                            results_discovered=len(raw_listings),
+                        )
+                        diag.record("page_rendering", expected_content_found=True, results_discovered=len(raw_listings))
+                        listings, rejected_products = validate_raw_listings(raw_listings)
+                        listings = _dedupe_source_listings(listings)
+                        if len(listings) > step.max_products:
+                            listings = rank_listings_for_brief(
+                                listings,
+                                state.brief.budget_try,
+                                state.brief.min_screen_inches,
+                                step.queries,
+                                step.max_products,
+                            )
+                        diag.record(
+                            "product_element_discovery",
                             results_discovered=len(raw_listings),
                             products_extracted=len(listings),
-                            products_normalized=len(norm_items),
-                            expected_content_found=bool(norm_items),
-                            error_classification=None if norm_items else "product_normalization_failure",
-                            failure_reason=None if norm_items else "All extracted listings failed normalization.",
+                            expected_content_found=bool(listings),
                         )
-                        if norm_items:
-                            stage = "completed"
-                            had_success = True
-                            diag.record("final_result_delivery", products_extracted=len(listings), products_normalized=len(norm_items), expected_content_found=True)
+                        diag.record(
+                            "product_information_extraction",
+                            results_discovered=len(raw_listings),
+                            products_extracted=len(listings),
+                            expected_content_found=bool(listings),
+                            error_classification=None if listings else "empty_search_results",
+                            failure_reason=None if listings else ("; ".join(notes) or "Zero valid products remained after validation."),
+                        )
+                        if not listings:
+                            empty_result = True
+                            status = "error"
+                            stage = "product_information_extraction"
+                            error_kind = "empty_search_results"
+                            error_msg = "; ".join(notes) if notes else "No valid product records extracted."
+                        else:
+                            for item in listings:
+                                try:
+                                    norm_items.append(normalize_listing(item, src.id))
+                                except Exception as n_exc:  # noqa: BLE001
+                                    rejected_products.append({"name": item.name[:80], "url": item.url, "reason": f"normalization_error:{type(n_exc).__name__}"})
+                            diag.record(
+                                "product_normalization",
+                                results_discovered=len(raw_listings),
+                                products_extracted=len(listings),
+                                products_normalized=len(norm_items),
+                                expected_content_found=bool(norm_items),
+                                error_classification=None if norm_items else "product_normalization_failure",
+                                failure_reason=None if norm_items else "All extracted listings failed normalization.",
+                            )
+                            if norm_items:
+                                stage = "completed"
+                                src_ok = True
+                                diag.record("final_result_delivery", products_extracted=len(listings), products_normalized=len(norm_items), expected_content_found=True)
+                            else:
+                                status = "error"
+                                stage = "product_normalization"
+                                error_kind = "product_normalization_failure"
+                                error_msg = "All extracted listings failed normalization."
+                    except (CredentialsMissingError, RobotsDisallowedError, AccessRestrictedError, BudgetExceededError, NetworkFetchError) as exc:
+                        meta = client.last_fetch_meta
+                        error_kind, error_msg = classify_scraping_exception(
+                            exc,
+                            http_status=getattr(exc, "status", None) or (meta.get("status") if isinstance(meta.get("status"), int) else None),
+                        )
+                        stage = getattr(exc, "stage", "search_request_execution")
+                        diag.record(
+                            stage,
+                            request_url=str(getattr(exc, "url", None) or meta.get("final_url") or src.base_url),
+                            http_status=getattr(exc, "status", None),
+                            content_type=str(meta.get("content_type") or ""),
+                            expected_content_found=False,
+                            error_classification=error_kind,
+                            failure_reason=error_msg,
+                        )
+                        if isinstance(exc, CredentialsMissingError):
+                            status = "credentials_required"
+                        elif isinstance(exc, RobotsDisallowedError):
+                            status = "robots_blocked"
+                        elif isinstance(exc, AccessRestrictedError):
+                            status = "temporarily_unavailable" if exc.status in (429, 503) else "restricted"
+                        elif isinstance(exc, BudgetExceededError):
+                            status = "partial" if listings else "error"
+                            if listings:
+                                src_ok = True
                         else:
                             status = "error"
-                            stage = "product_normalization"
-                            error_kind = "product_normalization_failure"
-                            error_msg = "All extracted listings failed normalization."
-                except (CredentialsMissingError, RobotsDisallowedError, AccessRestrictedError, BudgetExceededError, NetworkFetchError) as exc:
-                    meta = client.last_fetch_meta
-                    error_kind, error_msg = classify_scraping_exception(
-                        exc,
-                        http_status=getattr(exc, "status", None) or (meta.get("status") if isinstance(meta.get("status"), int) else None),
-                    )
-                    stage = getattr(exc, "stage", "search_request_execution")
-                    diag.record(
-                        stage,
-                        request_url=str(getattr(exc, "url", None) or meta.get("final_url") or src.base_url),
-                        http_status=getattr(exc, "status", None),
-                        content_type=str(meta.get("content_type") or ""),
-                        expected_content_found=False,
-                        error_classification=error_kind,
-                        failure_reason=error_msg,
-                    )
-                    if isinstance(exc, CredentialsMissingError):
-                        status = "credentials_required"
-                    elif isinstance(exc, RobotsDisallowedError):
-                        status = "robots_blocked"
-                    elif isinstance(exc, AccessRestrictedError):
-                        status = "temporarily_unavailable" if exc.status in (429, 503) else "restricted"
-                    elif isinstance(exc, BudgetExceededError):
-                        status = "partial" if listings else "error"
-                        if listings:
-                            had_success = True
-                    else:
+                    except Exception as exc:  # noqa: BLE001
                         status = "error"
-                except Exception as exc:  # noqa: BLE001
-                    status = "error"
-                    stage = "product_information_extraction"
-                    error_kind, error_msg = classify_scraping_exception(exc)
-                    diag.record(stage, expected_content_found=False, error_classification=error_kind, failure_reason=error_msg)
+                        stage = "product_information_extraction"
+                        error_kind, error_msg = classify_scraping_exception(exc)
+                        diag.record(stage, expected_content_found=False, error_classification=error_kind, failure_reason=error_msg)
 
-                reqs_used = client.requests_made - req_start
-                s_end = utcnow()
-                duration_ms = max(0, int((s_end - s_start).total_seconds() * 1000))
-                ext_failures = 0 if listings else (1 if status == "error" else 0)
-                spec_count = sum(len(l.specs) for l in listings)
-                review_count = sum(len(l.reviews) for l in listings)
-                products_with_reviews = sum(bool(l.reviews) for l in listings)
-                applied_filters = [n.removeprefix("applied_filter:") for n in notes if n.startswith("applied_filter:")]
-                unsupported_filters = [n.removeprefix("unsupported_filter:") for n in notes if n.startswith("unsupported_filter:")]
+                    reqs_used = client.requests_made - req_start
+                    s_end = utcnow()
+                    duration_ms = max(0, int((s_end - s_start).total_seconds() * 1000))
+                    ext_failures = 0 if listings else (1 if status == "error" else 0)
+                    spec_count = sum(len(l.specs) for l in listings)
+                    review_count = sum(len(l.reviews) for l in listings)
+                    products_with_reviews = sum(bool(l.reviews) for l in listings)
+                    applied_filters = [n.removeprefix("applied_filter:") for n in notes if n.startswith("applied_filter:")]
+                    unsupported_filters = [n.removeprefix("unsupported_filter:") for n in notes if n.startswith("unsupported_filter:")]
 
-                self.scraping_store.record_source_run(
-                    src.id,
-                    job_id=job_id,
-                    research_id=research_id,
-                    purpose="research",
-                    status=status,
-                    method=step.method,
-                    requests_made=reqs_used,
-                    products_discovered=len(listings),
-                    products_extracted=len(listings),
-                    extraction_failures=ext_failures,
-                    validation_summary={"specs_extracted": spec_count, "reviews_extracted": review_count,
-                                        "products_with_reviews": products_with_reviews,
-                                        "products_discovered": len(listings), "notes": notes},
-                    detail={
-                        "queries": step.queries,
-                        "paths": step.paths,
-                        "scraping_strategy": step.scraping_strategy,
-                        "stage": stage,
-                        "error_kind": error_kind,
-                        "error_classification": error_kind,
-                        "duration_ms": duration_ms,
-                        "products_normalized": len(norm_items),
-                        "rejected_products": rejected_products[:20],
-                        "applied_filters": applied_filters,
-                        "unsupported_filters": unsupported_filters,
-                        "notes": notes,
-                        "stages": diag.to_list(),
-                    },
-                    error=error_msg,
-                    cooldown_minutes=self.cooldown_minutes,
-                    started_at=s_start,
-                    finished_at=s_end,
-                )
-                event_status = (
-                    "completed"
-                    if listings
-                    else "no_products"
-                    if empty_result
-                    else ("blocked" if status in ("restricted", "robots_blocked") else "failed")
-                )
-                self.scraping_store.record_agent_event(
-                    job_id=job_id,
-                    research_id=research_id,
-                    seq=seq,
-                    step=f"source_scraping:{src.key}",
-                    agent_name=f"Adapter:{adapter.meta.name}",
-                    parent_step="research_planner",
-                    status=event_status,
-                    input_data={
-                        "source_key": src.key,
-                        "method": step.method,
-                        "scraping_strategy": step.scraping_strategy,
-                        "queries": step.queries,
-                        "paths": step.paths,
-                    },
-                    output_data={
-                        "products_extracted": len(listings),
-                        "specs_extracted": spec_count,
-                        "stage": stage,
-                        "duration_ms": duration_ms,
-                        "applied_filters": applied_filters,
-                        "unsupported_filters": unsupported_filters,
-                        "notes": notes,
-                    },
-                    tools_called=[f"http.get:{src.key}" if step.method != "api_search" else f"api.search:{src.key}"],
-                    sources_retrieved=[{"source_key": src.key, "url": src.base_url, "count": len(listings)}],
-                    validation={"valid_products": len(listings), "failures": ext_failures},
-                    error=error_msg,
-                    started_at=s_start,
-                    finished_at=s_end,
-                )
-                source_results.append(
-                    SourceExecutionResult(
+                    self.scraping_store.record_source_run(
+                        src.id,
+                        job_id=job_id,
+                        research_id=research_id,
+                        purpose="research",
+                        status=status,
+                        method=step.method,
+                        requests_made=reqs_used,
+                        products_discovered=len(listings),
+                        products_extracted=len(listings),
+                        extraction_failures=ext_failures,
+                        validation_summary={"specs_extracted": spec_count, "reviews_extracted": review_count,
+                                            "products_with_reviews": products_with_reviews,
+                                            "products_discovered": len(listings), "notes": notes},
+                        detail={
+                            "queries": step.queries,
+                            "paths": step.paths,
+                            "scraping_strategy": step.scraping_strategy,
+                            "stage": stage,
+                            "error_kind": error_kind,
+                            "error_classification": error_kind,
+                            "duration_ms": duration_ms,
+                            "products_normalized": len(norm_items),
+                            "rejected_products": rejected_products[:20],
+                            "applied_filters": applied_filters,
+                            "unsupported_filters": unsupported_filters,
+                            "notes": notes,
+                            "stages": diag.to_list(),
+                        },
+                        error=error_msg,
+                        cooldown_minutes=self.cooldown_minutes,
+                        started_at=s_start,
+                        finished_at=s_end,
+                    )
+                    event_status = (
+                        "completed"
+                        if listings
+                        else "no_products"
+                        if empty_result
+                        else ("blocked" if status in ("restricted", "robots_blocked") else "failed")
+                    )
+                    self.scraping_store.record_agent_event(
+                        job_id=job_id,
+                        research_id=research_id,
+                        seq=step_idx,
+                        step=f"source_scraping:{src.key}",
+                        agent_name=f"Adapter:{adapter.meta.name}",
+                        parent_step="research_planner",
+                        status=event_status,
+                        input_data={
+                            "source_key": src.key,
+                            "method": step.method,
+                            "scraping_strategy": step.scraping_strategy,
+                            "queries": step.queries,
+                            "paths": step.paths,
+                        },
+                        output_data={
+                            "products_extracted": len(listings),
+                            "specs_extracted": spec_count,
+                            "stage": stage,
+                            "duration_ms": duration_ms,
+                            "applied_filters": applied_filters,
+                            "unsupported_filters": unsupported_filters,
+                            "notes": notes,
+                        },
+                        tools_called=[f"http.get:{src.key}" if step.method != "api_search" else f"api.search:{src.key}"],
+                        sources_retrieved=[{"source_key": src.key, "url": src.base_url, "count": len(listings)}],
+                        validation={"valid_products": len(listings), "failures": ext_failures},
+                        error=error_msg,
+                        started_at=s_start,
+                        finished_at=s_end,
+                    )
+                    sr = SourceExecutionResult(
                         source_key=src.key,
                         status=status,
                         method=step.method,
@@ -817,7 +847,18 @@ class DiscoveryCoordinator:
                         error=error_msg,
                         notes=notes,
                     )
-                )
+                    return step_idx, src_ok, norm_items, sr
+
+            run_coros = [_run_source(seq + i + 1, st) for i, st in enumerate(plan.steps)]
+            seq += len(plan.steps)
+            results = await asyncio.gather(*run_coros)
+            for item_res in results:
+                if item_res is None:
+                    continue
+                _, src_ok, norm_items, sr = item_res
+                if src_ok:
+                    had_success = True
+                source_results.append(sr)
                 all_normalized.extend(norm_items)
 
             await client.aclose()
@@ -851,11 +892,18 @@ class DiscoveryCoordinator:
                 finished_at=utcnow(),
             )
 
-            # Step 4: Cross-source product matching, deduplication, and deterministic evaluation
+            # Step 4: Cross-source product matching, deduplication, review analysis, and semantic/LLM evaluation
             seq += 1
             progress("Matching products to your requirements")
             eval_t0 = utcnow()
             merged, dupes_merged, conflicts_flagged = merge_normalized_candidates(all_normalized)
+
+            rev_meta = await analyze_candidate_reviews(
+                self.gateway,
+                connection,
+                state.brief.category,
+                merged,
+            )
 
             loaded_latest = self.store.get(research_id, owner)
             if loaded_latest is None:
@@ -903,6 +951,14 @@ class DiscoveryCoordinator:
                 latest_state.researched = True
                 latest_state.refresh_pending = False
 
+            eval_meta = await evaluate_candidates_with_llm(
+                self.gateway,
+                connection,
+                latest_state.brief,
+                latest_state.candidates,
+                request_text=latest_state.request,
+            )
+
             if local:
                 complete_research(latest_state, local, source_label="DeciMate second-hand listings")
                 created_cands.extend(local)
@@ -942,8 +998,10 @@ class DiscoveryCoordinator:
                     "candidates_updated": updated_count,
                     "conflicts_flagged": conflicts_flagged,
                     "total_candidates": len(latest_state.candidates),
+                    "review_analysis": rev_meta,
+                    "feature_evaluation": eval_meta,
                 },
-                tools_called=["matching.merge", "compatibility.assess_compatibility", "decisions.evaluate"],
+                tools_called=["matching.merge", "review_analyzer.analyze", "feature_evaluator.evaluate", "compatibility.assess_compatibility", "decisions.evaluate"],
                 sources_retrieved=[{"source_key": r.source_key, "status": r.status, "count": r.products_extracted} for r in source_results],
                 validation={"conflicts_flagged": conflicts_flagged},
                 error=job_error,
@@ -1027,9 +1085,11 @@ class DiscoveryCoordinator:
             norms = [normalize_listing(r, source_id_for_url.get(r.page_url, r.source_key)) for r in enriched]
             await classify_unmapped_specs(self.gateway, connection, state.brief.category, [], norms)
             merged, _, _ = merge_normalized_candidates(norms)
+            await analyze_candidate_reviews(self.gateway, connection, state.brief.category, merged)
             for m in merged:
                 _merge_into_existing(cand, _candidate_to_domain(m))
             _record_evaluation(state, cand)
+            await evaluate_candidates_with_llm(self.gateway, connection, state.brief, [cand], request_text=state.request)
             state.history.append(
                 DecisionEvent(
                     kind="evidence_collected",

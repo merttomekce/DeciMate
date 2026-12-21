@@ -187,11 +187,45 @@ def merge_normalized_candidates(items: list[NormalizedCandidate]) -> tuple[list[
         target.detail_checked_hosts = list(dict.fromkeys([*target.detail_checked_hosts,
                                                           *item.detail_checked_hosts]))
         target.unmapped.extend(item.unmapped)
-        existing_reviews = {(str(r.source_url), r.text) for r in target.reviews}
+        existing_reviews = {" ".join(r.text.split()).casefold() for r in target.reviews}
         for review in item.reviews:
-            if (str(review.source_url), review.text) not in existing_reviews:
-                existing_reviews.add((str(review.source_url), review.text))
+            r_norm = " ".join(review.text.split()).casefold()
+            if r_norm and r_norm not in existing_reviews:
+                existing_reviews.add(r_norm)
                 target.reviews.append(review)
+
+        existing_raw_reviews = {" ".join(r.text.split()).casefold() for r in target.collected_reviews}
+        for rev in item.collected_reviews:
+            r_norm = " ".join(rev.text.split()).casefold()
+            if r_norm and r_norm not in existing_raw_reviews:
+                existing_raw_reviews.add(r_norm)
+                target.collected_reviews.append(rev)
+
+        same_source = bool(set(target.source_ids) & set(item.source_ids))
+        if item.average_review_rating is not None and 0 < item.average_review_rating <= 5:
+            if target.average_review_rating is None:
+                target.average_review_rating = item.average_review_rating
+                target.review_count = max(item.review_count or 0, len(target.collected_reviews)) or None
+            elif not same_source:
+                w1 = target.review_count or len(target.collected_reviews) or 1
+                w2 = item.review_count or len(item.collected_reviews) or 1
+                target.average_review_rating = round(
+                    (target.average_review_rating * w1 + item.average_review_rating * w2) / (w1 + w2),
+                    2,
+                )
+                target.review_count = max(w1 + w2, len(target.collected_reviews))
+            else:
+                target.review_count = max(
+                    target.review_count or 0,
+                    item.review_count or 0,
+                    len(target.collected_reviews),
+                ) or None
+        elif item.review_count is not None or target.collected_reviews:
+            target.review_count = max(
+                target.review_count or 0,
+                item.review_count or 0,
+                len(target.collected_reviews),
+            ) or None
 
     conflicts_count = 0
     for cand in merged:

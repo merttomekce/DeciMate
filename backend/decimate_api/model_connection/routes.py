@@ -25,6 +25,7 @@ from ..preference_reviews import REVIEW_PROMPT, SemanticRetriever, preference_re
 from ..research_store import ResearchStore
 from ..structured_passages import passage_specialist
 from ..scraping.engine import DiscoveryCoordinator
+from ..scraping.feature_evaluator import evaluate_candidates_with_llm
 from .catalog import CloudCatalogRequest, ModelCatalog, catalog_adapter
 from .config import CloudConnection, ConnectionStatus, LocalConnection, ModelConnection, ModelRole, connection_adapter, is_loopback
 from .discovery import DiscoverSources, DiscoveryUnavailable
@@ -412,6 +413,14 @@ def agent_model_router(
             await run_in_threadpool(record_reply, research, payload, field, reply.brief or Brief())
             if reply.response and research.brief_version != previous_version and not research.budget_conversion:
                 research.needs_turns[-1].response = reply.response
+            if research.brief_version != previous_version and research.candidates:
+                await evaluate_candidates_with_llm(
+                    client,
+                    session.connection,
+                    research.brief,
+                    research.candidates,
+                    request_text=f"{research.request} {payload.answer}",
+                )
         if not await run_in_threadpool(store.save, research, revision, owner):
             raise HTTPException(409, "Research changed in another request. Reload and retry.")
         return research

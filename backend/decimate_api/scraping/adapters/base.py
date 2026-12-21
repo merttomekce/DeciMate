@@ -197,6 +197,53 @@ def _parse_additional_properties(props: Any) -> list[RawSpec]:
     return out
 
 
+def _parse_rating_value(value: Any, best_rating: Any = 5) -> float | None:
+    if value is None:
+        return None
+    try:
+        raw = float(str(value).strip().replace(",", "."))
+    except ValueError:
+        return None
+    if raw <= 0:
+        return None
+    try:
+        best = float(str(best_rating).strip().replace(",", ".")) if best_rating is not None else 5.0
+    except ValueError:
+        best = 5.0
+    if best > 5.0:
+        raw = (raw / best) * 5.0
+    if 0 < raw <= 5.0:
+        return round(raw, 2)
+    return None
+
+
+def _parse_review_count(value: Any) -> int | None:
+    if value is None:
+        return None
+    digits = re.sub(r"\D", "", str(value))
+    if not digits:
+        return None
+    count = int(digits)
+    return count if count >= 0 else None
+
+
+def _variant_tokens_conflict(product_name: str, reviewed_name: str) -> bool:
+    """Reject a review when itemReviewed.name specifies a conflicting capacity/size/screen variant."""
+    if not product_name or not reviewed_name:
+        return False
+    p_low, r_low = product_name.casefold(), reviewed_name.casefold()
+    for pat in (
+        r"\b(\d{2,4}\s*(?:gb|tb))\b",
+        r"\b(\d{2}\s*(?:inç|inc|inch|\"|″))\b",
+        r"\b(\d{1,4}\s*(?:ml|gr|g))\b",
+    ):
+        p_vals = {re.sub(r"\s+", "", m) for m in re.findall(pat, p_low)}
+        r_vals = {re.sub(r"\s+", "", m) for m in re.findall(pat, r_low)}
+        if p_vals and r_vals and p_vals != r_vals:
+            return True
+    return False
+
+
 def listing_from_product_dict(
     obj: dict[str, Any],
     *,
@@ -217,7 +264,18 @@ def listing_from_product_dict(
     model = str(obj.get("model") or obj.get("mpn") or sku or "").strip() or None
     gtin = str(obj.get("gtin13") or obj.get("gtin14") or obj.get("gtin12") or obj.get("gtin8") or obj.get("gtin") or "").strip() or None
     desc = html_lib.unescape(str(obj.get("description") or "")).strip() or None
+    agg_raw = obj.get("aggregateRating")
+    if isinstance(agg_raw, list) and agg_raw:
+        agg_raw = agg_raw[0]
+    average_rating: float | None = None
+    review_count: int | None = None
+    if isinstance(agg_raw, dict):
+        average_rating = _parse_rating_value(agg_raw.get("ratingValue"), agg_raw.get("bestRating", 5))
+        review_count = _parse_review_count(agg_raw.get("reviewCount"))
+        if review_count is None:
+            review_count = _parse_review_count(agg_raw.get("ratingCount"))
     reviews: list[RawReview] = []
+    seen_review_texts: set[str] = set()
     raw_reviews = obj.get("review")
     if isinstance(raw_reviews, dict):
         raw_reviews = [raw_reviews]
@@ -234,13 +292,44 @@ def listing_from_product_dict(
                         continue
                 elif not obj.get("@id") or reviewed.get("@id") != obj["@id"]:
                     continue
+                reviewed_name = str(reviewed.get("name") or "").strip()
+                if reviewed_name and _variant_tokens_conflict(name, reviewed_name):
+                    continue
             body = review.get("reviewBody")
-            if not isinstance(body, str) or not body.strip():
+            if not isinstance(body, str):
                 continue
+            clean_body = html_lib.unescape(body).strip()
+            if not clean_body:
+                continue
+            norm_body = " ".join(clean_body.split()).casefold()
+            if norm_body in seen_review_texts:
+                continue
+            seen_review_texts.add(norm_body)
             review_url = _abs_url(url, review.get("url") or review.get("@id")) or f"{url}#review-{index}"
             if urlparse(review_url).hostname != urlparse(url).hostname:
                 review_url = f"{url}#review-{index}"
-            reviews.append(RawReview(url=review_url, model_code=model or sku or "", text=body.strip()))
+            r_rating_obj = review.get("reviewRating")
+            r_rating: float | None = None
+            if isinstance(r_rating_obj, dict):
+                r_rating = _parse_rating_value(r_rating_obj.get("ratingValue"), r_rating_obj.get("bestRating", 5))
+            r_author = _name_of(review.get("author"))
+            r_date = str(review.get("datePublished") or "").strip() or None
+            r_title = html_lib.unescape(str(review.get("name") or review.get("headline") or "")).strip() or None
+            reviews.append(
+                RawReview(
+                    url=review_url,
+                    model_code=model or sku or "",
+                    text=clean_body,
+                    rating=r_rating,
+                    author=r_author,
+                    date=r_date,
+                    title=r_title,
+                )
+            )
+    if average_rating is None and reviews:
+        rated = [r.rating for r in reviews if r.rating is not None]
+        if rated:
+            average_rating = round(sum(rated) / len(rated), 2)
     return RawProductListing(
         source_key=source_key,
         source_name=source_name,
@@ -255,6 +344,8 @@ def listing_from_product_dict(
         specs=_parse_additional_properties(obj.get("additionalProperty")),
         offers=_parse_offers(obj.get("offers"), page_url),
         reviews=reviews,
+        average_rating=average_rating,
+        review_count=review_count if review_count is not None else (len(reviews) if reviews else None),
         retrieved_at=retrieved_at,
         detail_level=detail_level,
         aggregator=aggregator,

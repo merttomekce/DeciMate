@@ -20,8 +20,9 @@ BRIEF_FIELDS = (
     "with name, value, required, comparison) for color, size, dimensions, memory, materials, or any other stated attribute. "
     "For a single exclusive brand use name Brand, its exact name as value, required true and comparison match. "
     "A preferred brand is optional. Do not repeat budget or minimum screen size as attributes. "
-    "Keep measurement units in value. Use comparison match, at_most, or at_least. Set required true only for explicit must-haves; "
-    "treat unspecified and optional attributes as nonblocking and omit them if not provided. "
+    "Keep measurement units in value. Use comparison match, at_most, or at_least. Set required true for any product feature the user explicitly asks for "
+    "(such as color, connectivity, connector, switch type, layout, water resistance, size, or material), and set required false only when the user explicitly marks it optional "
+    "(e.g. preferably, ideally, nice to have, tercihen, olsa iyi olur). Omit attributes that were not mentioned. "
     "A minimum price is a lower bound only. Keep the maximum null unless the user states a maximum or a range. "
     "Respect explicit hard requirements. Leave unspecified or approximate limits null and record soft targets as preferences. "
 )

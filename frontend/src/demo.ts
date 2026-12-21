@@ -114,6 +114,11 @@ async function demoFetch(path: string, options: RequestInit & {onActivity?: Prog
     persist(next, result.reviews, result.reviews_signature, nextStateSignature);
     return Response.json(action === "discover" ? {job: {status: next.discovery_status}, research: next} : next);
   }
+  if (options.method === "DELETE" && id && !operation) {
+    if (!entry) return Response.json({detail: "Research session not found."}, {status: 404});
+    save("history", history.filter(item => item.id !== id));
+    return new Response(null, {status: 204});
+  }
   if (!options.method || options.method === "GET") {
     if (!id) return Response.json(history.map(item => ({
       id: item.id, request: item.request, category: item.brief.category,

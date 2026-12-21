@@ -57,7 +57,7 @@ EvidenceField = Literal["price_try", "screen_inches"]
 EventKind = Literal[
     "brief_confirmed", "brief_changed", "research_completed", "candidate_added", "candidate_evaluated",
     "evidence_collected",
-    "user_eliminated", "user_shortlisted", "decision_reversed",
+    "user_eliminated", "user_shortlisted", "user_matched", "decision_reversed",
     "final_selected", "final_cleared",
 ]
 NeedsField = Literal["category", "budget", "screen", "model", "revision"]
@@ -171,7 +171,20 @@ class RequirementEvaluation(BaseModel):
     evidence_ids: list[str] = Field(default_factory=list)
     source_urls: list[str] = Field(default_factory=list)
     missing_information: str | None = None
+    requested_value: str | None = None
+    detected_value: str | None = None
+    result: Literal["MATCH", "UNKNOWN", "CONTRADICT"] | None = None
     evaluated_at: datetime = Field(default_factory=now)
+
+    @model_validator(mode="after")
+    def _sync_result(self) -> "RequirementEvaluation":
+        if self.result is None:
+            self.result = {
+                "pass": "MATCH",
+                "pending": "UNKNOWN",
+                "fail": "CONTRADICT",
+            }[self.outcome]
+        return self
 
 
 class SourceDocument(BaseModel):
@@ -271,12 +284,32 @@ class Candidate(BaseModel):
     attributes: list[AttributeEvidence] = Field(default_factory=list)
     evaluations: list[RequirementEvaluation] = Field(default_factory=list)
     preference_matches: list[ShortText] = Field(default_factory=list)
+    review_summary: str | None = None
+    overall_review_sentiment: Literal["positive", "mixed", "negative"] | None = None
+    average_review_rating: float | None = Field(default=None, ge=0, le=5)
+    review_count: int | None = Field(default=None, ge=0)
+    positive_aspects: list[ShortText] = Field(default_factory=list)
+    negative_aspects: list[ShortText] = Field(default_factory=list)
+    common_complaints: list[ShortText] = Field(default_factory=list)
+    review_analysis_confidence: float | None = Field(default=None, ge=0, le=1)
     status: CandidateStatus = "active"
     failed_constraints: list[Constraint] = Field(default_factory=list)
     reason: str = ""
     can_undo: bool = False
     on_shortlist: bool = False
     dismissed: bool = False
+    manual_decision: Literal["match", "exclude"] | None = None
+
+    @computed_field
+    @property
+    def evaluation_status(self) -> Literal["MATCH", "PENDING", "EXCLUDE"] | None:
+        if self.status == "eliminated":
+            return "EXCLUDE"
+        if self.status == "pending":
+            return "PENDING"
+        if self.status in ("active", "shortlisted"):
+            return "MATCH" if any(ev.kind == "hard" for ev in self.evaluations) else None
+        return None
 
     @model_validator(mode="after")
     def _sync_provenance_and_availability(self) -> "Candidate":
@@ -372,13 +405,13 @@ class ResearchSummary(BaseModel):
 
 
 class DecisionRequest(BaseModel):
-    action: Literal["eliminate", "shortlist", "undo"]
+    action: Literal["eliminate", "shortlist", "match", "undo"]
     reason: ShortText | None = None
 
     @model_validator(mode="after")
     def require_reason(self) -> "DecisionRequest":
         if self.action == "eliminate" and self.reason is None:
-            raise ValueError("Give a reason for eliminating a candidate.")
+            self.reason = "Excluded by user."
         return self
 
 

@@ -16,7 +16,7 @@ def build_comparison(research: Research) -> dict[str, Any]:
     cat_keys = list(category_attributes(research.brief.category))
     req_keys = [canonical_attribute_key(r.name) or r.name.casefold() for r in research.brief.requirements]
     observed_keys = [
-        attr.key or canonical_attribute_key(attr.name) or attr.name.casefold()
+        attr.key or ("wearing_style" if attr.name.casefold() in ("türü", "turu", "tipi") else canonical_attribute_key(attr.name)) or attr.name.casefold()
         for c in selected
         for attr in c.attributes
         if attr.key not in ("seller_offer", "original_price", "discount_pct", "variants")
@@ -92,6 +92,27 @@ def build_comparison(research: Research) -> dict[str, Any]:
             "cells": scr_cells,
         })
 
+    # Customer review insights (kept strictly separate from verified technical specifications)
+    if any(c.review_summary or c.average_review_rating is not None for c in selected):
+        rev_cells: dict[str, Any] = {}
+        for c in selected:
+            if c.review_summary:
+                prefix = f"{c.average_review_rating:g}/5 · " if c.average_review_rating is not None else ""
+                cnt = f" ({c.review_count} reviews)" if c.review_count else ""
+                sent = f"{(c.overall_review_sentiment or '').capitalize()}{cnt}: " if c.overall_review_sentiment else ""
+                rev_cells[c.id] = _cell(f"{prefix}{sent}{c.review_summary}"[:240], "inferred")
+            elif c.average_review_rating is not None:
+                cnt = f" ({c.review_count} ratings)" if c.review_count else ""
+                rev_cells[c.id] = _cell(f"{c.average_review_rating:g}/5{cnt} — no written review text", "inferred")
+            else:
+                rev_cells[c.id] = _cell("No public reviews", "unavailable")
+        rows.append({
+            "key": "customer_reviews",
+            "label": "Customer reviews",
+            "has_difference": len({v["display"] for v in rev_cells.values()}) > 1,
+            "cells": rev_cells,
+        })
+
     # Dynamic category & brief attributes
     for key in spec_keys:
         cells: dict[str, Any] = {}
@@ -99,7 +120,10 @@ def build_comparison(research: Research) -> dict[str, Any]:
         for c in selected:
             matches = [
                 a for a in c.attributes
-                if (a.key and a.key == key) or canonical_attribute_key(a.name) == key or a.name.casefold() == key
+                if (a.key and a.key == key)
+                or canonical_attribute_key(a.name) == key
+                or a.name.casefold() == key
+                or (key == "wearing_style" and a.name.casefold() in ("türü", "turu", "tipi"))
             ]
             if not matches:
                 cells[c.id] = _cell("Unavailable", "unavailable")
